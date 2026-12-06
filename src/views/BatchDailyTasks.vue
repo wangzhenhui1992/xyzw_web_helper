@@ -254,11 +254,7 @@
                   :key="gameToken.id"
                 >
                   <div class="token-row">
-                    <n-checkbox
-                      :value="gameToken.id"
-                      :label="gameToken.name"
-                      style="flex: 1"
-                    >
+                    <n-checkbox :value="gameToken.id" style="flex: 1">
                       <div class="token-item">
                         <span>{{ gameToken.name }}</span>
                         <n-tag
@@ -675,6 +671,31 @@
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   批量功法残卷赠送
+                </n-button>
+              </n-space>
+            </n-tab-pane>
+            <n-tab-pane name="periodic" tab="周期奖励">
+              <n-space>
+                <n-button
+                  size="small"
+                  @click="batchClaimWeeklyRewards"
+                  :disabled="isRunning || selectedTokens.length === 0"
+                >
+                  领取周常奖励
+                </n-button>
+                <n-button
+                  size="small"
+                  @click="batchClaimActivityRewards"
+                  :disabled="isRunning || selectedTokens.length === 0"
+                >
+                  领取活动奖励
+                </n-button>
+                <n-button
+                  size="small"
+                  @click="batchCheckMonthlyProgress"
+                  :disabled="isRunning || selectedTokens.length === 0"
+                >
+                  检查月度进度
                 </n-button>
               </n-space>
             </n-tab-pane>
@@ -3079,6 +3100,7 @@ import {
   createTasksHangUp,
   createTasksItem,
   createTasksLegacy,
+  createTasksPeriodic,
   createTasksStore,
   createTasksTower,
   createTasksXuanwuBlessing,
@@ -3825,6 +3847,15 @@ const taskGroupDefinitions = [
     name: "legacy",
     label: "功法",
     tasks: ["batchLegacyClaim", "batchLegacyGiftSendEnhanced"],
+  },
+  {
+    name: "periodic",
+    label: "周期奖励",
+    tasks: [
+      "batchClaimWeeklyRewards",
+      "batchClaimActivityRewards",
+      "batchCheckMonthlyProgress",
+    ],
   },
   {
     name: "monthly",
@@ -4708,6 +4739,9 @@ function getScheduledTask(taskName) {
     batcharenafight,
     batchTopUpFish,
     batchTopUpArena,
+    batchClaimWeeklyRewards,
+    batchClaimActivityRewards,
+    batchCheckMonthlyProgress,
     batchClaimFreeEnergy,
     skinChallenge,
     legion_storebuygoods,
@@ -5978,12 +6012,14 @@ const releaseConnectionSlot = () => {
  * @param {string} tokenId Account identity.
  * @param {number} maxRetries Whether connection retry is allowed.
  * @param {Function|null} onSlotChange Optional ownership notification.
+ * @param {boolean} initializeBattle Whether the task needs battle initialization.
  * @returns {Promise<boolean>} True after connection initialization.
  */
 const ensureConnection = async (
   tokenId,
   maxRetries = 2,
   onSlotChange = null,
+  initializeBattle = true,
 ) => {
   const latestToken = tokens.value.find((t) => t.id === tokenId);
   if (!latestToken) {
@@ -6050,6 +6086,7 @@ const ensureConnection = async (
   }
 
   // 连接成功，槽位保持占用，直到任务完成后手动释放
+  if (!initializeBattle) return true;
 
   // Initialize Game Data (Critical for Battle Version and Session)
   try {
@@ -6130,6 +6167,11 @@ const createTaskDeps = () => ({
 
 // 初始化任务模块
 const tasksHangUp = createTasksHangUp(createTaskDeps());
+const {
+  batchClaimWeeklyRewards,
+  batchClaimActivityRewards,
+  batchCheckMonthlyProgress,
+} = createTasksPeriodic(createTaskDeps());
 const {
   claimHangUpRewards,
   batchAddHangUpTime,

@@ -6,6 +6,7 @@ import { loadModule } from "./helpers/loadModule.js";
 const { DailyTaskRunner } = await loadModule(
   new URL("../src/utils/dailyTaskRunner.js", import.meta.url),
   { "@/utils/dailyTaskState": stateHelpers },
+  { Date },
 );
 const definitions = [
   [1, 1, 1],
@@ -76,6 +77,7 @@ function fixture(progress = {}) {
         [1, 2, 3, 4, 5].map((id) => [`genie:daily:free:${id}`, 1700000010]),
       ),
     },
+    items: { 1021: { quantity: 9 } },
   };
   const store = {
     gameTokens: [{ id: "account-a", name: "Test account" }],
@@ -102,6 +104,21 @@ function fixture(progress = {}) {
         role.dailyTask.dailyReward[params.rewardId] = true;
       if (cmd === "task_claimweekreward")
         role.dailyTask.weekReward[params.rewardId] = true;
+      if (cmd === "genie_buysweep") {
+        if (role.statisticsTime["genie:sweep:buy"] < role.dailyTask.dailyTime)
+          role.statistics["genie:sweep:buy"] = 0;
+        role.statistics["genie:sweep:buy"]++;
+        role.statisticsTime["genie:sweep:buy"] = role.dailyTask.dailyTime;
+        role.items[1021].quantity++;
+      }
+      if (cmd === "genie_sweep") {
+        const key = `genie:daily:free:${params.genieId}`;
+        assert.ok(
+          (role.statisticsTime[key] ?? 0) < role.dailyTask.dailyTime,
+          "a repeated sweep would consume a saved ticket",
+        );
+        role.statisticsTime[key] = role.dailyTask.dailyTime;
+      }
       return {};
     },
   };
@@ -130,6 +147,418 @@ function fixture(progress = {}) {
     },
   };
 }
+
+function arenaFixture(count, claimed = false) {
+  const f = fixture({ 13: claimed ? -1 : Math.min(count, 1) });
+  f.role.statistics["area:arena:last"] = count;
+  f.role.statisticsTime["area:arena:last"] = f.role.dailyTask.dailyTime;
+  const send = f.store.sendMessageWithPromise.bind(f.store);
+  f.store.sendMessageWithPromise = async (id, cmd, params) => {
+    const response = await send(id, cmd, params);
+    if (cmd === "arena_getareatarget") return { targets: [{ roleId: 12345 }] };
+    if (cmd === "fight_startareaarena") {
+      if (f.role.statisticsTime["area:arena:last"] < f.role.dailyTask.dailyTime)
+        f.role.statistics["area:arena:last"] = 0;
+      f.role.statistics["area:arena:last"]++;
+      f.role.statisticsTime["area:arena:last"] = f.role.dailyTask.dailyTime;
+      if (f.role.dailyTask.complete[13] !== -1)
+        f.role.dailyTask.complete[13] = 1;
+    }
+    return response;
+  };
+  return f;
+}
+
+test("arena daily fills three fights even though the official task only requires one", async (t) => {
+  t.mock.method(Date.prototype, "getHours", () => 12);
+  const f = arenaFixture(0);
+  const result = await f.runner().run(
+    "account-a",
+    {},
+    {
+      ...settings,
+      arenaEnable: true,
+    },
+  );
+  assert.equal(
+    f.calls.filter((call) => call.cmd === "fight_startareaarena").length,
+    3,
+  );
+  assert.equal(result.incomplete, 0);
+  assert.equal(f.role.dailyTask.complete[13], -1);
+});
+
+test("arena daily fills two remaining fights after the official point was claimed", async (t) => {
+  t.mock.method(Date.prototype, "getHours", () => 12);
+  const f = arenaFixture(1, true);
+  const result = await f.runner().run(
+    "account-a",
+    {},
+    {
+      ...settings,
+      arenaEnable: true,
+    },
+  );
+  assert.equal(
+    f.calls.filter((call) => call.cmd === "fight_startareaarena").length,
+    2,
+  );
+  assert.equal(result.incomplete, 0);
+  assert.ok(
+    !f.calls.some(
+      (call) => call.cmd === "task_claimdailypoint" && call.params.taskId === 8,
+    ),
+  );
+});
+
+test("arena only fills the confirmed daily gap and does not repeat completed fights", async (t) => {
+  t.mock.method(Date.prototype, "getHours", () => 12);
+  for (const count of [0, 1, 2, 3, 5]) {
+    const f = arenaFixture(count);
+    const arenaSettings = { ...settings, arenaEnable: true };
+    f.role.items[1007] = { quantity: 0 };
+    await f.runner().run("account-a", {}, arenaSettings);
+    const fights = f.calls.filter(
+      (call) => call.cmd === "fight_startareaarena",
+    );
+    assert.equal(fights.length, Math.max(3 - count, 0));
+    if (count < 3)
+      assert.ok(
+        f.calls.some(
+          (call) =>
+            call.cmd === "task_claimdailypoint" && call.params.taskId === 8,
+        ),
+      );
+    f.calls.length = 0;
+    const result = await f.runner().run("account-a", {}, arenaSettings);
+    assert.equal(result.incomplete, 0);
+    assert.ok(!f.calls.some((call) => /arena/.test(call.cmd)));
+    assert.ok(!f.calls.some((call) => call.cmd === "presetteam_saveteam"));
+  }
+});
+
+test("arena starts a new server day without using yesterday's completed count", async (t) => {
+  t.mock.method(Date.prototype, "getHours", () => 12);
+  const f = arenaFixture(3);
+  f.role.dailyTask.dailyTime += 86400;
+  f.role.dailyTask.complete[13] = 0;
+  await f.runner().run("account-a", {}, { ...settings, arenaEnable: true });
+  assert.equal(
+    f.calls.filter((call) => call.cmd === "fight_startareaarena").length,
+    3,
+  );
+});
+
+test("disabled arena does not require arena state or defer the supplementary target", async () => {
+  const f = arenaFixture(0, true);
+  f.role.statistics["area:arena:last"] = "unknown";
+  const result = await f.runner().run("account-a", {}, settings);
+  assert.equal(result.incomplete, 0);
+  assert.ok(!f.calls.some((call) => /arena/.test(call.cmd)));
+});
+
+test("arena unknown state or closed hours defer without sending arena commands", async (t) => {
+  const hour = t.mock.method(Date.prototype, "getHours", () => 12);
+  for (const mode of ["unknown", "early", "late"]) {
+    hour.mock.mockImplementation(() =>
+      mode === "early" ? 5 : mode === "late" ? 23 : 12,
+    );
+    const f = arenaFixture(0, true);
+    if (mode === "unknown") delete f.role.statistics;
+    const result = await f.runner().run(
+      "account-a",
+      {},
+      {
+        ...settings,
+        arenaEnable: true,
+        claimGenieTickets: false,
+        genieSweepEnable: false,
+      },
+    );
+    assert.equal(result.incomplete, 1, mode);
+    assert.ok(!f.calls.some((call) => /arena/.test(call.cmd)));
+  }
+});
+
+for (const mode of [
+  "no-target",
+  "ticket-rejection",
+  "unchanged-counter",
+  "unknown-counter",
+]) {
+  test(`arena keeps partial completion pending after ${mode} and restores formation`, async (t) => {
+    t.mock.method(Date.prototype, "getHours", () => 12);
+    const f = arenaFixture(0);
+    let formation = 1;
+    let fights = 0;
+    const send = f.store.sendMessageWithPromise.bind(f.store);
+    f.store.sendMessageWithPromise = async (id, cmd, params) => {
+      if (
+        cmd === "fight_startareaarena" &&
+        fights === 1 &&
+        mode === "ticket-rejection"
+      ) {
+        f.calls.push({ cmd, params });
+        throw new Error("服务器错误: 400010 门票不足");
+      }
+      const response = await send(id, cmd, params);
+      if (cmd === "presetteam_getinfo")
+        return { presetTeamInfo: { useTeamId: formation } };
+      if (cmd === "presetteam_saveteam") formation = params.teamId;
+      if (cmd === "arena_getareatarget" && fights === 1 && mode === "no-target")
+        return {};
+      if (cmd === "fight_startareaarena") {
+        fights++;
+        if (mode === "unchanged-counter")
+          f.role.statistics["area:arena:last"] = 0;
+        if (mode === "unknown-counter")
+          f.role.statistics["area:arena:last"] = null;
+      }
+      return response;
+    };
+    const result = await f.runner().run(
+      "account-a",
+      {},
+      {
+        ...settings,
+        arenaEnable: true,
+        arenaFormation: 2,
+      },
+    );
+    assert.equal(fights, 1);
+    assert.equal(result.incomplete, 1);
+    assert.equal(f.role.dailyTask.complete[13], -1);
+    assert.equal(formation, 1);
+    assert.deepEqual(
+      f.calls
+        .filter((call) => call.cmd === "presetteam_saveteam")
+        .map((call) => call.params.teamId),
+      [2, 1],
+    );
+  });
+}
+
+for (const mode of [
+  "timeout",
+  "disconnect",
+  "cancel",
+  "session-change",
+  "read-failure",
+  "day-reset",
+]) {
+  test(`arena stops without replay after ${mode}`, async (t) => {
+    t.mock.method(Date.prototype, "getHours", () => 12);
+    const f = arenaFixture(0);
+    let stopped = false;
+    f.store.wsConnections = { "account-a": { client: {} } };
+    const send = f.store.sendMessageWithPromise.bind(f.store);
+    f.store.sendMessageWithPromise = async (id, cmd, params) => {
+      const response = await send(id, cmd, params);
+      if (cmd === "fight_startareaarena") {
+        if (mode === "timeout") throw new Error("battle response timeout");
+        if (mode === "disconnect") f.disconnect();
+        if (mode === "cancel") stopped = true;
+        if (mode === "session-change") f.store.wsConnections[id].client = {};
+        if (mode === "read-failure") f.failReads();
+        if (mode === "day-reset") f.role.dailyTask.dailyTime += 86400;
+      }
+      return response;
+    };
+    await assert.rejects(
+      f
+        .runner()
+        .run(
+          "account-a",
+          { shouldStop: () => stopped },
+          { ...settings, arenaEnable: true },
+        ),
+      /timeout|断开|停止|会话|Cannot read|已重置/,
+    );
+    assert.equal(
+      f.calls.filter((call) => call.cmd === "fight_startareaarena").length,
+      1,
+    );
+  });
+}
+
+test("daily genie claims three tickets, only uses free sweeps and does not repeat them", async () => {
+  const f = fixture();
+  f.role.statistics["genie:sweep:buy"] = 0;
+  for (const key of Object.keys(f.role.statisticsTime))
+    if (key.startsWith("genie:")) f.role.statisticsTime[key] = 0;
+
+  await f.runner().run("account-a", {}, settings);
+  assert.equal(f.calls.filter((c) => c.cmd === "genie_buysweep").length, 3);
+  assert.deepEqual(
+    f.calls
+      .filter((c) => c.cmd === "genie_sweep")
+      .map((c) => ({ genieId: c.params.genieId, sweepCnt: c.params.sweepCnt })),
+    [1, 2, 3, 4].map((genieId) => ({ genieId, sweepCnt: 1 })),
+  );
+  assert.equal(f.role.items[1021].quantity, 12);
+
+  f.calls.length = 0;
+  await f.runner().run("account-a", {}, settings);
+  assert.ok(!f.calls.some((c) => c.cmd.startsWith("genie_")));
+  assert.equal(f.role.items[1021].quantity, 12);
+});
+
+test("daily genie only fills missing claims and free sweeps", async () => {
+  const f = fixture();
+  f.role.statistics["genie:sweep:buy"] = 1;
+  f.role.statisticsTime["genie:daily:free:2"] = 0;
+  f.role.statisticsTime["genie:daily:free:4"] = 0;
+  await f.runner().run("account-a", {}, settings);
+  assert.equal(f.calls.filter((c) => c.cmd === "genie_buysweep").length, 2);
+  assert.deepEqual(
+    f.calls.filter((c) => c.cmd === "genie_sweep").map((c) => c.params.genieId),
+    [2, 4],
+  );
+  assert.equal(f.role.items[1021].quantity, 11);
+});
+
+for (const [claimGenieTickets, genieSweepEnable] of [
+  [false, true],
+  [true, false],
+  [false, false],
+]) {
+  test(`genie switches independently control claims (${claimGenieTickets}) and free sweeps (${genieSweepEnable})`, async () => {
+    const f = fixture();
+    f.role.dailyTask.dailyTime = Date.parse("2026-12-07T00:00:00+08:00") / 1000;
+    await f.runner().run(
+      "account-a",
+      {},
+      {
+        ...settings,
+        claimGenieTickets,
+        genieSweepEnable,
+      },
+    );
+    assert.equal(
+      f.calls.filter((c) => c.cmd === "genie_buysweep").length,
+      claimGenieTickets ? 3 : 0,
+    );
+    assert.equal(
+      f.calls.filter((c) => c.cmd === "genie_sweep").length,
+      genieSweepEnable ? 5 : 0,
+    );
+    assert.equal(f.role.items[1021].quantity, claimGenieTickets ? 12 : 9);
+  });
+}
+
+test("disabled genie tasks do not require server genie statistics", async () => {
+  const f = fixture();
+  delete f.role.statisticsTime;
+  const result = await f.runner().run(
+    "account-a",
+    {},
+    {
+      ...settings,
+      claimGenieTickets: false,
+      genieSweepEnable: false,
+    },
+  );
+  assert.ok(!f.calls.some((c) => c.cmd.startsWith("genie_")));
+  assert.equal(result.incomplete, 0);
+});
+
+test("saved genie switches override defaults while older account settings stay enabled", async () => {
+  const { DailyTaskRunner: SettingsRunner } = await loadModule(
+    new URL("../src/utils/dailyTaskRunner.js", import.meta.url),
+    { "@/utils/dailyTaskState": stateHelpers },
+    {
+      localStorage: {
+        getItem: (key) =>
+          key === "daily-settings:configured"
+            ? JSON.stringify({
+                claimGenieTickets: false,
+                genieSweepEnable: false,
+              })
+            : JSON.stringify({ payRecruit: false }),
+      },
+    },
+  );
+  const runner = new SettingsRunner({});
+  assert.equal(runner.loadSettings("configured").claimGenieTickets, false);
+  assert.equal(runner.loadSettings("configured").genieSweepEnable, false);
+  assert.equal(runner.loadSettings("older").claimGenieTickets, true);
+  assert.equal(runner.loadSettings("older").genieSweepEnable, true);
+});
+
+test("daily genie allows fresh free sweeps and three claims after a server reset", async () => {
+  const f = fixture();
+  f.role.dailyTask.dailyTime += 86400;
+  await f.runner().run("account-a", {}, settings);
+  assert.equal(f.calls.filter((c) => c.cmd === "genie_buysweep").length, 3);
+  assert.equal(f.calls.filter((c) => c.cmd === "genie_sweep").length, 4);
+  assert.equal(f.role.items[1021].quantity, 12);
+});
+
+test("unknown genie state defers its actions without spending saved tickets", async () => {
+  const f = fixture();
+  delete f.role.statisticsTime;
+  const result = await f.runner().run("account-a", {}, settings);
+  assert.ok(!f.calls.some((c) => c.cmd.startsWith("genie_")));
+  assert.ok(result.incomplete > 0);
+  assert.equal(f.role.items[1021].quantity, 9);
+});
+
+test("Monday daily genie performs the deep-sea free sweep only once", async () => {
+  const f = fixture();
+  f.role.dailyTask.dailyTime = Date.parse("2026-12-07T00:00:00+08:00") / 1000;
+  await f.runner().run("account-a", {}, settings);
+  await f.runner().run("account-a", {}, settings);
+  assert.deepEqual(
+    f.calls.filter((c) => c.cmd === "genie_sweep").map((c) => c.params.genieId),
+    [1, 2, 3, 4, 5],
+  );
+  assert.equal(f.role.items[1021].quantity, 12);
+});
+
+test("the default runner loads CDN configuration before reading server progress", async (t) => {
+  const f = fixture();
+  const urls = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    urls.push(url);
+    return {
+      ok: true,
+      json: async () =>
+        url.endsWith("/version.json")
+          ? { version: "runner-json-config" }
+          : {
+              DailyTaskConf: definitions,
+              DayLimitConf: config.dailyRewards,
+              WeekLimitConf: config.weeklyRewards,
+            },
+    };
+  });
+  const runner = new DailyTaskRunner(
+    f.store,
+    { commandDelay: 0, taskDelay: 0 },
+    { sleep: async () => {} },
+  );
+  await runner.run("account-a", {}, settings);
+  assert.deepEqual(urls, [
+    "https://xxz-xyzw-res.hortorgames.com/data/version.json",
+    "https://xxz-xyzw-res.hortorgames.com/data/runner-json-config/config.json",
+  ]);
+  assert.ok(f.calls.some((c) => c.cmd === "role_getroleinfo"));
+  assert.ok(!f.calls.some((c) => c.cmd === "system_getdatabundlever"));
+});
+
+test("a failed CDN config download stops the default runner before game commands", async (t) => {
+  const f = fixture({ 6: 0 });
+  t.mock.method(globalThis, "fetch", async (url) =>
+    url.endsWith("/version.json")
+      ? { ok: true, json: async () => ({ version: "runner-config-failure" }) }
+      : { ok: false, status: 404 },
+  );
+  await assert.rejects(
+    new DailyTaskRunner(f.store).run("account-a", {}, settings),
+    /HTTP 404.*runner-config-failure/,
+  );
+  assert.deepEqual(f.calls, []);
+});
 
 test("completed-but-unclaimed tasks only claim their configured task IDs", async () => {
   const f = fixture({ 6: 3, 7: 20, 12: 1 });

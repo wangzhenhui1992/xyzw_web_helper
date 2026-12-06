@@ -1,6 +1,8 @@
 import {
   fillHangUpTime,
   getClaimablePointRewards,
+  getDailyArenaState,
+  getDailyGenieState,
   getDailyTaskStates,
   loadDailyTaskConfig,
   runWithDailyTaskLock,
@@ -15,7 +17,7 @@ const taskLabels = {
   6: "点金",
   7: "开启宝箱",
   12: "黑市购买",
-  13: "竞技场战斗",
+  13: "竞技场积分任务",
   14: "收获盐罐",
 };
 // 辅助函数
@@ -185,6 +187,8 @@ export class DailyTaskRunner {
         claimEmail: true,
         blackMarketPurchase: true,
         freeGachaEnable: true,
+        claimGenieTickets: true,
+        genieSweepEnable: true,
       };
       return raw ? { ...defaultSettings, ...JSON.parse(raw) } : defaultSettings;
     } catch (error) {
@@ -303,16 +307,8 @@ export class DailyTaskRunner {
     this.throwIfInterrupted(tokenId);
     const settings = customSettings || this.loadSettings(tokenId);
     if (!settings) throw new Error("每日任务设置无法读取");
-    this.log("读取服务器任务配置与当前任务列表...");
-    this.taskConfig = await this.loadConfig(
-      {
-        sendMessageWithPromise: (id, cmd, params, timeout) =>
-          this.sendRequest(id, () =>
-            this.tokenStore.sendMessageWithPromise(id, cmd, params, timeout),
-          ),
-      },
-      tokenId,
-    );
+    this.log("读取官方任务配置与当前服务器任务列表...");
+    this.taskConfig = await this.loadConfig();
     const roleData = await this.refreshServerRole(tokenId);
     this.taskDay = roleData.dailyTask.dailyTime;
 
@@ -519,11 +515,17 @@ export class DailyTaskRunner {
     }
 
     // 2. 竞技场
-    if (!isTaskCompleted(13) && settings.arenaEnable) {
+    const arenaState = settings.arenaEnable
+      ? getDailyArenaState(roleData)
+      : null;
+    if (settings.arenaEnable && arenaState?.remaining !== 0) {
       taskList.push({
-        name: "竞技场战斗",
-        condition: 13,
+        name: "每日竞技场战斗 3 次",
         execute: async () => {
+          if (!arenaState) {
+            this.log("竞技场当日次数未知，刷新服务器状态后再补差", "warning");
+            return false;
+          }
           this.log("开始竞技场战斗流程");
           const hour = new Date().getHours();
           if (hour < 6) {
@@ -535,11 +537,25 @@ export class DailyTaskRunner {
             return false;
           }
 
+          const arenaClient = this.tokenStore.wsConnections?.[tokenId]?.client;
+          const checkArenaConnection = () => {
+            this.throwIfInterrupted(tokenId);
+            if (
+              arenaClient !== this.tokenStore.wsConnections?.[tokenId]?.client
+            ) {
+              const error = new Error(
+                "竞技场连接会话已变化，请重新读取当日次数",
+              );
+              error.interrupted = true;
+              throw error;
+            }
+          };
           await this.switchToFormationIfNeeded(
             tokenId,
             settings.arenaFormation,
             "竞技场阵容",
           );
+          checkArenaConnection();
           await this.executeGameCommand(
             tokenId,
             "arena_startarea",
@@ -547,9 +563,13 @@ export class DailyTaskRunner {
             "开始竞技场",
           );
 
-          const arenaAttempts = Math.min(3, this.getTaskState(13).remaining);
+          const arenaAttempts = arenaState.remaining;
+          let confirmed = arenaState;
           for (let i = 1; i <= arenaAttempts; i++) {
-            this.log(`竞技场战斗 ${i}/${arenaAttempts}`);
+            checkArenaConnection();
+            this.log(
+              `竞技场本轮补差 ${i}/${arenaAttempts}，当日已确认 ${confirmed.progress}/3`,
+            );
             const targets = await this.executeGameCommand(
               tokenId,
               "arena_getareatarget",
@@ -559,6 +579,7 @@ export class DailyTaskRunner {
 
             const targetId = pickArenaTargetId(targets);
             if (targetId) {
+              checkArenaConnection();
               await this.executeGameCommand(
                 tokenId,
                 "fight_startareaarena",
@@ -574,9 +595,27 @@ export class DailyTaskRunner {
               return false;
             }
             await this.sleep(1000);
+            checkArenaConnection();
+            const after = getDailyArenaState(
+              await this.refreshServerRole(tokenId),
+            );
+            checkArenaConnection();
+            if (!after || after.progress <= confirmed.progress) {
+              this.log(
+                "服务器尚未确认竞技场次数增加，停止本轮并保留待确认",
+                "warning",
+              );
+              return false;
+            }
+            this.log(`服务器确认当日竞技场 ${after.progress}/3`, "success");
+            if (!after.remaining) return true;
+            confirmed = after;
           }
+          return false;
         },
       });
+    } else if (settings.arenaEnable) {
+      this.log("服务器确认当日竞技场 3/3，跳过重复战斗", "success");
     }
 
     // 3. BOSS
@@ -740,37 +779,51 @@ export class DailyTaskRunner {
       }
     }
 
-    const kingdoms = ["魏国", "蜀国", "吴国", "群雄"];
-    for (let gid = 1; gid <= 4; gid++) {
-      if (isTodayAvailable(statisticsTime[`genie:daily:free:${gid}`])) {
-        taskList.push({
-          name: `${kingdoms[gid - 1]}灯神免费扫荡`,
-          execute: () =>
-            this.executeGameCommand(
-              tokenId,
-              "genie_sweep",
-              { genieId: gid },
-              `${kingdoms[gid - 1]}灯神免费扫荡`,
-            ),
-        });
+    const genieState = getDailyGenieState(roleData);
+    const kingdoms = ["魏国", "蜀国", "吴国", "群雄", "深海"];
+    if (genieState) {
+      if (settings.genieSweepEnable !== false) {
+        for (const { genieId, completed } of genieState.freeSweeps) {
+          if (completed) continue;
+          taskList.push({
+            name: `${kingdoms[genieId - 1]}灯神免费扫荡`,
+            execute: () =>
+              this.executeGameCommand(
+                tokenId,
+                "genie_sweep",
+                { genieId, sweepCnt: 1 },
+                `${kingdoms[genieId - 1]}灯神免费扫荡`,
+              ),
+          });
+        }
       }
-    }
-
-    const claimedSweepTickets = isTodayAvailable(
-      statisticsTime["genie:sweep:buy"],
-    )
-      ? 0
-      : Math.max(Number(statistics["genie:sweep:buy"]) || 0, 0);
-    for (let i = claimedSweepTickets; i < 3; i++) {
+      if (settings.claimGenieTickets !== false) {
+        for (let i = genieState.claimedTickets; i < 3; i++) {
+          taskList.push({
+            name: `每日灯神获取扫荡券 ${i + 1}/3`,
+            execute: () =>
+              this.executeGameCommand(
+                tokenId,
+                "genie_buysweep",
+                {},
+                `每日灯神获取扫荡券 ${i + 1}/3`,
+              ),
+          });
+        }
+      }
+    } else if (
+      settings.claimGenieTickets !== false ||
+      settings.genieSweepEnable !== false
+    ) {
       taskList.push({
-        name: `领取免费扫荡卷 ${i + 1}/3`,
-        execute: () =>
-          this.executeGameCommand(
-            tokenId,
-            "genie_buysweep",
-            {},
-            `领取免费扫荡卷 ${i + 1}`,
-          ),
+        name: "检查灯神每日任务状态",
+        execute: () => {
+          this.log(
+            "灯神服务器状态未知，暂不领取或扫荡，请刷新后重试",
+            "warning",
+          );
+          return false;
+        },
       });
     }
 
@@ -803,23 +856,6 @@ export class DailyTaskRunner {
             "dungeon_selecthero",
             { battleTeam: mjbattleTeam },
             "咸王梦境",
-          ),
-      });
-    }
-
-    // 深海灯神
-    if (
-      mengyandayOfWeek === 1 &&
-      isTodayAvailable(statisticsTime[`genie:daily:free:5`])
-    ) {
-      taskList.push({
-        name: "深海灯神",
-        execute: () =>
-          this.executeGameCommand(
-            tokenId,
-            "genie_sweep",
-            { genieId: 5, sweepCnt: 1 },
-            "深海灯神",
           ),
       });
     }

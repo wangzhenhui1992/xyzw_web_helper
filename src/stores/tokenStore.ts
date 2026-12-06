@@ -2,7 +2,7 @@ import type { ProtoMsg } from "@/utils/bonProtocol";
 import { useLocalStorage } from "@vueuse/core";
 import { defineStore } from "pinia";
 
-import { computed, ref } from "vue";
+import { computed, ref, shallowReactive } from "vue";
 import useIndexedDB from "@/hooks/useIndexedDB";
 import router from "@/router";
 import { g_utils } from "@/utils/bonProtocol";
@@ -100,24 +100,36 @@ export const useTokenStore = defineStore("tokens", () => {
   const wsConnections = ref<WebCtx>({}); // WebSocket连接状态
   const connectionLocks = ref<LockCtx>({}); // 连接操作锁，防止竞态条件
 
-  // 游戏数据存储
-  const gameData = ref({
-    roleInfo: null,
-    legionInfo: null,
-    commonActivityInfo: null, // 消耗活动进度
-    bossTowerInfo: null, //宝库
-    evoTowerInfo: null, //怪异塔
-    presetTeam: null,
-    battleVersion: null as number | null, // 战斗版本号
-    studyStatus: {
-      isAnswering: false,
-      questionCount: 0,
-      answeredCount: 0,
-      status: "", // '', 'starting', 'answering', 'claiming_rewards', 'completed'
-      timestamp: null,
-    },
-    lastUpdated: null as string | null,
-  });
+  // 每个角色保留独立数据，切换角色后旧连接的响应不会覆盖当前页面。
+  const createGameData = () =>
+    ref({
+      roleInfo: null,
+      legionInfo: null,
+      commonActivityInfo: null, // 消耗活动进度
+      bossTowerInfo: null, //宝库
+      evoTowerInfo: null, //怪异塔
+      presetTeam: null,
+      battleVersion: null as number | null, // 战斗版本号
+      studyStatus: {
+        isAnswering: false,
+        questionCount: 0,
+        answeredCount: 0,
+        status: "", // '', 'starting', 'answering', 'claiming_rewards', 'completed'
+        timestamp: null,
+      },
+      lastUpdated: null as string | null,
+    });
+  const gameDataByToken = shallowReactive(
+    new Map<string, ReturnType<typeof createGameData>>(),
+  );
+  const getTokenGameData = (tokenId: string | null) => {
+    const key = tokenId || "";
+    if (!gameDataByToken.has(key)) gameDataByToken.set(key, createGameData());
+    return gameDataByToken.get(key)!;
+  };
+  const gameData = computed(
+    () => getTokenGameData(selectedTokenId.value).value,
+  );
 
   // 获取当前选中token的角色信息
   const selectedTokenRoleInfo = computed(() => {
@@ -284,6 +296,7 @@ export const useTokenStore = defineStore("tokens", () => {
     if (selectedTokenId.value === tokenId) {
       selectedTokenId.value = null;
     }
+    gameDataByToken.delete(tokenId);
 
     // 同时删除IndexedDB中的数据
     await deleteArrayBuffer(tokenId);
@@ -530,7 +543,7 @@ export const useTokenStore = defineStore("tokens", () => {
         body,
         message,
         client,
-        gameData,
+        gameData: getTokenGameData(tokenId),
       });
 
       gameLogger.gameMessage(tokenId, cmd, !!body);
@@ -1067,7 +1080,7 @@ export const useTokenStore = defineStore("tokens", () => {
       "fight_level",
     ];
     if (battleCommands.includes(cmd)) {
-      const battleVersion = gameData.value.battleVersion;
+      const battleVersion = getTokenGameData(tokenId).value.battleVersion;
       params = { battleVersion, ...params };
       wsLogger.info(
         `⚔️ [战斗命令] 注入 battleVersion: ${battleVersion} [${cmd}]`,
@@ -1115,8 +1128,9 @@ export const useTokenStore = defineStore("tokens", () => {
 
       // 手动更新游戏数据（因为响应可能不会自动触发消息处理）
       if (roleInfo) {
-        gameData.value.roleInfo = roleInfo;
-        gameData.value.lastUpdated = new Date().toISOString();
+        const data = getTokenGameData(tokenId);
+        data.value.roleInfo = roleInfo;
+        data.value.lastUpdated = new Date().toISOString();
         gameLogger.verbose("角色信息已通过 Promise 更新");
       }
 
@@ -1270,6 +1284,7 @@ export const useTokenStore = defineStore("tokens", () => {
 
     gameTokens.value = [];
     selectedTokenId.value = null;
+    gameDataByToken.clear();
 
     // 清空IndexedDB
     await clearAll();
@@ -1534,13 +1549,21 @@ export const useTokenStore = defineStore("tokens", () => {
 
     tokenLogger.info("Token Store 初始化完成，连接监控已启动");
   };
-  const setBattleVersion = (version: number | null) => {
-    gameData.value.battleVersion = version;
-    gameData.value.lastUpdated = new Date().toISOString();
+  const setBattleVersion = (
+    version: number | null,
+    tokenId = selectedTokenId.value,
+  ) => {
+    const data = getTokenGameData(tokenId);
+    data.value.battleVersion = version;
+    data.value.lastUpdated = new Date().toISOString();
   };
 
   const getBattleVersion = () => {
     return gameData.value.battleVersion;
+  };
+
+  const setPresetTeam = (tokenId: string, presetTeam: any) => {
+    getTokenGameData(tokenId).value.presetTeam = presetTeam;
   };
 
   // =====================
@@ -1681,6 +1704,7 @@ export const useTokenStore = defineStore("tokens", () => {
     sendSignIn,
     sendClaimDailyReward,
     sendGetTeamInfo,
+    setPresetTeam,
     sendGameMessage,
 
     // 工具方法

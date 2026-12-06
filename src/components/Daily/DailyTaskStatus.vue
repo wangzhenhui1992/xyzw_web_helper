@@ -164,7 +164,10 @@
 
             <div class="switch-row">
               <span class="switch-label">竞技场</span>
-              <n-switch v-model:value="settings.arenaEnable" />
+              <n-switch
+                v-model:value="settings.arenaEnable"
+                aria-label="每日竞技场战斗 3 次"
+              />
             </div>
 
             <div class="switch-row">
@@ -179,6 +182,22 @@
             <div class="switch-row">
               <span class="switch-label">黑市购买物品</span>
               <n-switch v-model:value="settings.blackMarketPurchase" />
+            </div>
+
+            <div class="switch-row">
+              <span class="switch-label">灯神领取扫荡券 ×3</span>
+              <n-switch
+                v-model:value="settings.claimGenieTickets"
+                aria-label="灯神领取扫荡券 ×3"
+              />
+            </div>
+
+            <div class="switch-row">
+              <span class="switch-label">灯神每日免费扫荡</span>
+              <n-switch
+                v-model:value="settings.genieSweepEnable"
+                aria-label="灯神每日免费扫荡"
+              />
             </div>
 
             <div class="switch-row">
@@ -217,7 +236,7 @@
       </template>
 
       <div class="task-list">
-        <div v-for="task in tasks" :key="task.id" class="task-item">
+        <div v-for="task in displayedTasks" :key="task.id" class="task-item">
           <div class="task-item-left">
             <n-icon
               class="task-status-icon"
@@ -238,6 +257,19 @@
           </n-tag>
         </div>
       </div>
+      <p class="info-container">竞技场当天累计打满3次，已打过的只补差。</p>
+      <p class="info-container">
+        只执行每日免费扫荡，领取的3张扫荡券保留在背包。
+      </p>
+      <n-button
+        block
+        @click="
+          showTaskDetails = false;
+          showSettings = true;
+        "
+      >
+        任务设置
+      </n-button>
     </n-modal>
 
     <!-- 执行日志模态框 -->
@@ -301,6 +333,8 @@ import {
 import { useTokenStore } from "@/stores/tokenStore";
 import { DailyTaskRunner } from "@/utils/dailyTaskRunner";
 import {
+  getDailyArenaState,
+  getDailyGenieState,
   getDailyTaskStates,
   loadDailyTaskConfig,
 } from "@/utils/dailyTaskState";
@@ -327,6 +361,8 @@ const settings = reactive({
   claimHangUp: true,
   claimEmail: true,
   blackMarketPurchase: true,
+  claimGenieTickets: true,
+  genieSweepEnable: true,
   commandDelay: 500,
   taskDelay: 500,
 });
@@ -346,8 +382,25 @@ const tasks = ref([
     completed: false,
   },
   { id: 13, name: "进行1场竞技场战斗", completed: false },
+  { id: "arena-daily", name: "每日竞技场战斗 3 次", completed: false },
   { id: 14, name: "收获1个任意盐罐", completed: false },
+  { id: "genie-tickets", name: "每日灯神获取扫荡券 ×3", completed: false },
+  { id: "genie-free-sweeps", name: "每日灯神免费扫荡", completed: false },
 ]);
+
+const displayedTasks = computed(() =>
+  tasks.value.map((task) =>
+    task.id === "arena-daily" && !settings.arenaEnable
+      ? {
+          ...task,
+          completed: false,
+          statusText: "未启用",
+          progress: null,
+          required: null,
+        }
+      : task,
+  ),
+);
 
 // 选项配置
 const formationOptions = [1, 2, 3, 4, 5, 6].map((v) => ({
@@ -412,7 +465,7 @@ const syncCompleteFromServer = async (resp, { silent = false } = {}) => {
     if (!isConnected.value) throw new Error("WebSocket 已断开，任务状态未知");
     if (configTokenId !== tokenId || !configRequest) {
       configTokenId = tokenId;
-      configRequest = loadDailyTaskConfig(tokenStore, tokenId);
+      configRequest = loadDailyTaskConfig();
     }
     const config = await configRequest;
     if (
@@ -426,7 +479,32 @@ const syncCompleteFromServer = async (resp, { silent = false } = {}) => {
       pending: "未完成",
       claimable: "已完成·待领奖",
       claimed: "已领奖",
+      received: "已领取",
+      completed: "已完成",
     };
+    const arenaState = getDailyArenaState(resp?.role);
+    if (arenaState) states.push({ condition: "arena-daily", ...arenaState });
+    const genieState = getDailyGenieState(resp?.role);
+    if (genieState) {
+      const swept = genieState.freeSweeps.filter(
+        (sweep) => sweep.completed,
+      ).length;
+      states.push(
+        {
+          condition: "genie-tickets",
+          progress: genieState.claimedTickets,
+          required: 3,
+          status: genieState.claimedTickets === 3 ? "received" : "pending",
+        },
+        {
+          condition: "genie-free-sweeps",
+          progress: swept,
+          required: genieState.freeSweeps.length,
+          status:
+            swept === genieState.freeSweeps.length ? "completed" : "pending",
+        },
+      );
+    }
     for (const task of tasks.value) {
       const state = states.find((state) => state.condition === task.id);
       task.completed = state ? state.status !== "pending" : false;
@@ -575,12 +653,25 @@ watch(
 watch(
   () => tokenStore.selectedToken,
   async (newToken, oldToken) => {
+    Object.assign(
+      tasks.value.find((task) => task.id === "arena-daily"),
+      {
+        completed: false,
+        statusText: "状态未知",
+        progress: null,
+        required: null,
+      },
+    );
     if (newToken && newToken !== oldToken) {
       log(`切换到Token: ${newToken.name}`);
 
       // 加载新token的设置
       const saved = loadSettings(newToken.id);
-      if (saved) Object.assign(settings, saved);
+      Object.assign(
+        settings,
+        { arenaEnable: true, claimGenieTickets: true, genieSweepEnable: true },
+        saved || {},
+      );
 
       // 如果WebSocket已连接，尝试获取最新角色信息
       if (isConnected.value) {

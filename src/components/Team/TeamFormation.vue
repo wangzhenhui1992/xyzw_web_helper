@@ -248,9 +248,7 @@ const getTeamInfoWithCache = async (force = false) => {
       {},
       "获取阵容信息",
     );
-    tokenStore.$patch((state: any) => {
-      state.gameData = { ...(state.gameData ?? {}), presetTeam: result };
-    });
+    tokenStore.setPresetTeam(tokenId, result);
     return result?.presetTeamInfo ?? null;
   } catch (e) {
     console.error("获取阵容信息失败:", e);

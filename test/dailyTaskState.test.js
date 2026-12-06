@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   getClaimablePointRewards,
+  getDailyArenaState,
+  getDailyGenieState,
   getDailyTaskStates,
   loadDailyTaskConfig,
   validateDailyTaskConfig,
@@ -21,6 +23,142 @@ function officialConfig() {
 function role(complete = {}) {
   return { dailyTask: { dailyTime: 1700000000, complete } };
 }
+
+test("arena counts zero through three independently of the claimed daily point", () => {
+  for (const count of [0, 1, 2, 3, 9]) {
+    const state = getDailyArenaState({
+      ...role({ 13: -1 }),
+      statistics: { "area:arena:last": count },
+      statisticsTime: { "area:arena:last": 1700000000 },
+    });
+    assert.deepEqual(state, {
+      progress: Math.min(count, 3),
+      required: 3,
+      remaining: Math.max(3 - count, 0),
+      status: count >= 3 ? "completed" : "pending",
+    });
+  }
+});
+
+test("arena absent keys and previous-day timestamps mean no fights today", () => {
+  for (const counters of [
+    { statistics: {}, statisticsTime: {} },
+    {
+      statistics: { "area:arena:last": 3 },
+      statisticsTime: { "area:arena:last": 1699999999 },
+    },
+  ]) {
+    const snapshot = { ...role(), ...counters };
+    assert.equal(getDailyArenaState(snapshot).remaining, 3);
+  }
+  const previousDay = {
+    ...role(),
+    statistics: { "area:arena:last": 3 },
+    statisticsTime: { "area:arena:last": 1700000010 },
+  };
+  assert.equal(getDailyArenaState(previousDay).remaining, 0);
+  previousDay.dailyTask.dailyTime += 86400;
+  assert.equal(getDailyArenaState(previousDay).remaining, 3);
+});
+
+test("arena missing maps, invalid counters and future timestamps stay unknown", () => {
+  const valid = {
+    ...role(),
+    statistics: { "area:arena:last": 1 },
+    statisticsTime: { "area:arena:last": 1700000010 },
+  };
+  for (const snapshot of [
+    {},
+    role(),
+    { ...valid, statistics: [] },
+    { ...valid, statisticsTime: null },
+    ...[-1, 1.5, "1", null].map((count) => ({
+      ...valid,
+      statistics: { "area:arena:last": count },
+    })),
+    ...[-1, "1700000010", null, 1700086400].map((stamp) => ({
+      ...valid,
+      statisticsTime: { "area:arena:last": stamp },
+    })),
+  ])
+    assert.equal(getDailyArenaState(snapshot), null);
+});
+
+test("arena progress is derived separately for each account snapshot", () => {
+  const complete = {
+    ...role(),
+    statistics: { "area:arena:last": 3 },
+    statisticsTime: { "area:arena:last": 1700000010 },
+  };
+  const unused = { ...role(), statistics: {}, statisticsTime: {} };
+  assert.equal(getDailyArenaState(complete).remaining, 0);
+  assert.equal(getDailyArenaState(unused).remaining, 3);
+  assert.equal(getDailyArenaState(complete).remaining, 0);
+});
+
+test("genie progress uses today's ticket count and each free sweep timestamp", () => {
+  const state = getDailyGenieState({
+    ...role(),
+    statistics: { "genie:sweep:buy": 1 },
+    statisticsTime: {
+      "genie:sweep:buy": 1700000010,
+      "genie:daily:free:1": 1700000000,
+      "genie:daily:free:2": 1699999999,
+      "genie:daily:free:4": 1700000010,
+    },
+  });
+  assert.equal(state.claimedTickets, 1);
+  assert.deepEqual(state.freeSweeps, [
+    { genieId: 1, completed: true },
+    { genieId: 2, completed: false },
+    { genieId: 3, completed: false },
+    { genieId: 4, completed: true },
+  ]);
+});
+
+test("yesterday's genie claims reset at the server daily boundary", () => {
+  const state = getDailyGenieState({
+    ...role(),
+    statistics: { "genie:sweep:buy": 3 },
+    statisticsTime: {
+      "genie:sweep:buy": 1699999999,
+      "genie:daily:free:1": 1699999999,
+    },
+  });
+  assert.equal(state.claimedTickets, 0);
+  assert.ok(state.freeSweeps.every((sweep) => !sweep.completed));
+});
+
+test("Monday genie progress includes the existing deep-sea free sweep", () => {
+  const state = getDailyGenieState({
+    dailyTask: { dailyTime: Date.parse("2026-12-07T00:00:00+08:00") / 1000 },
+    statistics: {},
+    statisticsTime: {},
+  });
+  assert.deepEqual(
+    state.freeSweeps.map((sweep) => sweep.genieId),
+    [1, 2, 3, 4, 5],
+  );
+});
+
+test("missing or invalid genie statistics stay unknown instead of allowing paid sweeps", () => {
+  for (const snapshot of [
+    {},
+    role(),
+    { ...role(), statistics: {}, statisticsTime: [] },
+    {
+      ...role(),
+      statistics: { "genie:sweep:buy": -1 },
+      statisticsTime: { "genie:sweep:buy": 1700000000 },
+    },
+    {
+      ...role(),
+      statistics: {},
+      statisticsTime: { "genie:daily:free:1": "unknown" },
+    },
+  ])
+    assert.equal(getDailyGenieState(snapshot), null);
+});
 
 test("server counters distinguish unfinished, completed-unclaimed and claimed", () => {
   const config = validateDailyTaskConfig(officialConfig());
@@ -114,54 +252,109 @@ test("point reward selection uses server points and claimed map for daily and we
 test("config version is verified each run while immutable configuration requests are merged", async () => {
   let reads = 0;
   let versions = 0;
-  const store = {
-    async sendMessageWithPromise() {
+  const fetchConfig = async (url) => {
+    if (url.endsWith("/version.json")) {
       versions++;
-      return { dataBundleVer: "test-config-merge" };
-    },
-  };
-  const fetchConfig = async () => {
+      return { ok: true, json: async () => ({ version: "test-config-merge" }) };
+    }
     reads++;
     return { ok: true, json: async () => officialConfig() };
   };
   const [a, b] = await Promise.all([
-    loadDailyTaskConfig(store, "a", fetchConfig),
-    loadDailyTaskConfig(store, "b", fetchConfig),
+    loadDailyTaskConfig(fetchConfig),
+    loadDailyTaskConfig(fetchConfig),
   ]);
   assert.equal(a, b);
   assert.equal(reads, 1);
   assert.equal(versions, 2);
 });
 
-test("failed config reads can be retried and unsafe versions are rejected", async () => {
-  let attempt = 0;
-  const store = {
-    async sendMessageWithPromise() {
-      return { dataBundleVer: "test-config-retry" };
-    },
+test("JSON configuration uses the CDN manifest version, not the Cocos bundle version", async () => {
+  const baseUrl = "https://xxz-xyzw-res.hortorgames.com/data";
+  const requests = [];
+  const fetchConfig = async (url, options) => {
+    requests.push(url);
+    if (url === `${baseUrl}/version.json`) {
+      assert.equal(options.cache, "no-store");
+      return { ok: true, json: async () => ({ version: "json-data-version" }) };
+    }
+    if (url === `${baseUrl}/json-data-version/config.json`)
+      return { ok: true, json: async () => officialConfig() };
+    return { ok: false, status: 404 };
   };
-  const fetchConfig = async () => ({
-    ok: ++attempt > 1,
-    json: async () => officialConfig(),
-  });
+  const config = await loadDailyTaskConfig(fetchConfig);
+  assert.deepEqual(config, validateDailyTaskConfig(officialConfig()));
+  assert.deepEqual(requests, [
+    `${baseUrl}/version.json`,
+    `${baseUrl}/json-data-version/config.json`,
+  ]);
+});
+
+test("failed config reads report HTTP status and version and can be retried", async () => {
+  let attempt = 0;
+  const fetchConfig = async (url) => {
+    if (url.endsWith("/version.json"))
+      return { ok: true, json: async () => ({ version: "test-config-retry" }) };
+    return {
+      ok: ++attempt > 1,
+      status: 404,
+      json: async () => officialConfig(),
+    };
+  };
   await assert.rejects(
-    loadDailyTaskConfig(store, "a", fetchConfig),
-    /读取失败/,
+    loadDailyTaskConfig(fetchConfig),
+    /读取失败.*HTTP 404.*test-config-retry/,
   );
-  await loadDailyTaskConfig(store, "a", fetchConfig);
+  await loadDailyTaskConfig(fetchConfig);
   assert.equal(attempt, 2);
+});
+
+test("failed manifest reads stop before downloading configuration", async () => {
+  const requests = [];
   await assert.rejects(
-    loadDailyTaskConfig(
-      {
-        async sendMessageWithPromise() {
-          return { dataBundleVer: "../invalid" };
-        },
-      },
-      "a",
-      fetchConfig,
-    ),
-    /有效/,
+    loadDailyTaskConfig(async (url) => {
+      requests.push(url);
+      return { ok: false, status: 503 };
+    }),
+    /版本读取失败.*HTTP 503/,
   );
+  assert.deepEqual(requests, [
+    "https://xxz-xyzw-res.hortorgames.com/data/version.json",
+  ]);
+});
+
+test("missing or unsafe manifest versions are rejected before downloading configuration", async () => {
+  for (const version of [undefined, null, "", "../invalid", "v1/path"]) {
+    let reads = 0;
+    await assert.rejects(
+      loadDailyTaskConfig(async () => {
+        reads++;
+        return { ok: true, json: async () => ({ version }) };
+      }),
+      /有效的版本/,
+    );
+    assert.equal(reads, 1);
+  }
+});
+
+test("a new manifest version reloads targets instead of reusing the cached configuration", async () => {
+  let revision = 1;
+  const fetchConfig = async (url) => {
+    if (url.endsWith("/version.json"))
+      return {
+        ok: true,
+        json: async () => ({ version: `test-config-update-${revision}` }),
+      };
+    assert.ok(url.endsWith(`/test-config-update-${revision}/config.json`));
+    const raw = officialConfig();
+    raw.DailyTaskConf[1].completeValue = revision + 2;
+    return { ok: true, json: async () => raw };
+  };
+  const first = await loadDailyTaskConfig(fetchConfig);
+  revision++;
+  const second = await loadDailyTaskConfig(fetchConfig);
+  assert.equal(first.tasks[0].completeValue, 3);
+  assert.equal(second.tasks[0].completeValue, 4);
 });
 
 test("duplicate point-reward IDs are rejected before duplicate claims can be scheduled", () => {
@@ -179,10 +372,10 @@ test("an evicted failed config request cannot remove a newer cached request for 
     entered = resolve;
   });
   let readsA = 0;
-  const store = {
-    sendMessageWithPromise: async (id) => ({ dataBundleVer: id }),
-  };
+  let version = "cache-race-a";
   const fetchConfig = async (url) => {
+    if (url.endsWith("/version.json"))
+      return { ok: true, json: async () => ({ version }) };
     if (url.includes("cache-race-a") && ++readsA === 1) {
       entered();
       return new Promise((resolve, reject) => {
@@ -191,13 +384,15 @@ test("an evicted failed config request cannot remove a newer cached request for 
     }
     return { ok: true, json: async () => officialConfig() };
   };
-  const first = loadDailyTaskConfig(store, "cache-race-a", fetchConfig);
+  const first = loadDailyTaskConfig(fetchConfig);
   const rejected = assert.rejects(first, /first request failed/);
   await started;
-  await loadDailyTaskConfig(store, "cache-race-b", fetchConfig);
-  await loadDailyTaskConfig(store, "cache-race-a", fetchConfig);
+  version = "cache-race-b";
+  await loadDailyTaskConfig(fetchConfig);
+  version = "cache-race-a";
+  await loadDailyTaskConfig(fetchConfig);
   rejectFirst(new Error("first request failed"));
   await rejected;
-  await loadDailyTaskConfig(store, "cache-race-a", fetchConfig);
+  await loadDailyTaskConfig(fetchConfig);
   assert.equal(readsA, 2);
 });

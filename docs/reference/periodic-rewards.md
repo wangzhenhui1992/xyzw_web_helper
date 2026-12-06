@@ -1,0 +1,145 @@
+# 周期奖励协议与状态
+
+本页记录独立周期任务使用的真实命令、状态字段和验证边界。调用方式见[周期任务使用说明](../guides/periodic-tasks.md)，新增协议的开发流程见[游戏功能开发指导](../development/feature-protocol-dev-guide.md)。本轮取证没有向真实账号发送游戏命令。
+
+## 证据来源
+
+核实日期：2026-12-06。客户端热更版本和配置版本分开记录，避免把 APK 版本等同于当前在线客户端版本。
+
+| 来源 | 版本或位置 | 用途 |
+| --- | --- | --- |
+| 官方 [manifest](https://xxz-xyzw.hortorgames.com/login/manifest?platform=hortor&version=0.36.0-android) | 请求版本 `0.36.0-android`；返回 `COMMIT_ID=ab3862b3` | 确认当前远端代码版本 |
+| 官方[游戏代码包](https://xxz-xyzw-res.hortorgames.com/remote/game/index.325f3.jsc) | `game=325f3` | `DailyTaskModule`、`GenieModule`、`MergePlayModule`、`MPData`、`LegacyModule`、`LegacyMainPanel`、`LegacyTimeData`、`LegacyScheduleData`、`EvoTowerMissionData`、`FishingActivity`、`ArenaBattleActivity` |
+| 官方[生成协议包](https://xxz-xyzw-res.hortorgames.com/remote/TEST_REMOTE_MODULE/index.4a0ef.jsc) | `TEST_REMOTE_MODULE=4a0ef` | `data-index` 中的服务、响应和字段定义 |
+| 官方[完整配置](https://xxz-xyzw-res.hortorgames.com/data/da6870e190/config.json) | `da6870e190` | `WeekLimitConf`、`EvoTowerTaskConf`、`EvoTowerScheduleConf`、`ActMergeConstant`、`LegacyConstant`、`LegacyDreamDustConf`、`LegacyScheduleConf`、`ConstantConf` |
+| 官方[客户端配置资源](https://xxz-xyzw-res.hortorgames.com/remote/config/import/18/185ae3cd-fd69-4c4b-b2c9-b24af68d82f4.96405.json) | `config=01298` | 完整配置缺少 `MonthActivityConf` 时，核对月度目标配置 |
+| 官方 [Android 0.36.0 APK](https://xxz-xyzw-res.hortorgames.com/xyzw_android/20260924172834-android_0.36.0_Release_1278ee41.apk) | 包内 `game/index.1f870.jsc` | 已移除的旧宝库 `BossTowerData` 参考；不作为当前仍开放的证据 |
+
+公开 `.jsc` 使用仓库现有 `public/game/main.2a00e.js` 的加载解码方式进行只读取证。运行时通过配置加载器获取配置，不把这里记录的奖励阈值当作永久常量。
+
+## 共同约定
+
+- 本页响应路径均从已拆出的 `body` 开始；`role_getroleinfo` 中角色数据为 `role`。
+- `now()` 为毫秒，来自本轮新关联响应的服务器时间和接收后的经过时长。首次角色查询不能只沿用旧会话的缓存时间；时间未知或客户端／socket 变更时暂停该轮写入。日期和周界按 GMT+8；周一 00:00 开始新周。
+- 配置表为以 ID 为键的 JSON 对象，常量配置为直接对象。缺表、缺必要字段、无效数值不能当作零进度。
+- 有效计数映射中的缺失键，只有在官方客户端明确按零处理时才使用零值；缺少整个映射时暂缓。
+- 写命令成功响应只是发送成功的依据。需要重新查询并观察对应领取状态，才返回 `completed`；没有可领内容返回 `skipped`，状态不完整或回读未确认返回 `deferred`。`claimed` 统计确认的领取操作次数。
+- 写命令不自动重试。停止与账号互斥由任务执行器处理，已经发送的领取允许完成必要的回读。
+
+## 周积分奖励
+
+| 项目 | 协议与字段 |
+| --- | --- |
+| 查询 | `role_getroleinfo {}` → `role.dailyTask` |
+| 积分 | `dailyTask.weekPoint` |
+| 周期 | `dailyTask.weekTime`，领取前后保持相同；同时核对 GMT+8 周界 |
+| 已领取 | `dailyTask.weekReward[rewardId]`，布尔值 |
+| 阈值 | `WeekLimitConf[rewardId].limit` |
+| 领取 | `task_claimweekreward { rewardId }` |
+| 确认 | 再查角色，确认同一周的目标 `weekReward[rewardId] === true` |
+
+当前 `DailyTaskModule` 使用 `weekPoint` 和 `weekReward` 构建 `WeekLimitConf` 奖励链，并调用 `TaskService.claimWeekReward({ rewardId })`。仅领取积分已达标且尚未领取的档位。
+
+## 深海灯神每周免费扫荡
+
+任务 ID：`deep-sea`。实现见 `src/utils/periodicResourceTasks.js`。
+
+`GenieModule.isSweepFree` 对深海阵营 `5` 使用周重置，对其他阵营使用日重置。深海免费次数在周中也可以补领；不能用“今天是否周一”作为领取资格。
+
+1. 查询 `role_getroleinfo {}`。`role.genie[5]` 存在且为非负整数表示已有可扫荡层索引；缺少该阵营表示尚不可扫荡。
+2. 免费次数键为 `genie:daily:free:5`。`role.statisticsTime[key]` 是**秒**，`role.statistics[key]` 是次数。只有时间属于本周且次数至少为 `1`，才是本周已经用过免费机会。
+3. 本周未使用免费次数时发送 `genie_sweep { genieId: 5, sweepCnt: 1 }`。
+4. 重新读取角色，确认同一个周周期内免费次数至少为 `1`。请求期间跨周、回读缺字段或计数未改变时暂缓。
+
+此任务不读取扫荡券存量来决定次数，不发送购买命令，也不把服务器返回成功直接记为完成。字段缺失或异常时不会尝试扫荡。
+
+## 怪异寻宝累计免费能量
+
+任务 ID：`weird-tower-free`。对应怪异塔活动关联寻宝中的免费积累，使用 `mergebox` 协议。
+
+| 项目 | 协议与字段 |
+| --- | --- |
+| 开放窗口 | `EvoTowerScheduleConf.evoGachaStart <= now / 1000 < evoGachaEnd` |
+| 查询 | `mergebox_getinfo { actType: 1 }` → `mergeBox` |
+| 活动类型 | `mergeBox.actType === 1` |
+| 棋盘身份 | `mergeBox.actId`，如 `251212`；不是 `EvoTowerScheduleConf.id` |
+| 可领取 | `mergeBox.freeEnergy > 0` |
+| 领取 | `mergebox_claimfreeenergy { actType: 1 }` |
+| 确认 | 再查相同 `actType`、相同 `actId`，`freeEnergy` 比领取前降低，且未越过本次活动结束时间 |
+
+`MPData.canClaimFreeRewards` 直接判断 `freeEnergy > 0`，`MergePlayModule.sendClaimFreeEnergy` 用响应的 `mergeBox` 更新状态。当前 `ActMergeConstant` 的免费积累间隔为 `freeConsumeItemValue=10800` 秒，上限为 `freeConsumeItemMaxValue=10`；客户端以 `freeEnergyRTime` 秒字段显示下一次积累时间。本任务使用查询返回的可领数量，不按本地经过时间推算额外免费次数。
+
+回读数量未降低时保留为 `deferred`；即使这可能是领取和补充恰好同时发生，也不凭推测标记成功。任务不执行开箱、合成或消耗寻宝道具。
+
+## 功法探索挂机残卷
+
+任务 ID：`legacy-hangup`。查询 `legacy_getinfo {}`，响应对象是 **`roleLegacy`**。
+
+| 字段或配置 | 单位与作用 |
+| --- | --- |
+| `roleLegacy.scheduleId` | 功法赛季 ID，须与当前 `LegacyScheduleConf.id` 一致 |
+| `LegacyScheduleConf.legacyStart / legacyEnd` | 秒，公开赛季起止时间 |
+| `roleLegacy.hangUpBeginTime` | **毫秒**，`0` 表示探索未开始 |
+| `roleLegacy.produceLevelId` | 当前生产等级，对应 `LegacyDreamDustConf` |
+| `roleLegacy.produceItemCnt` | 客户端显示生产升级进度使用的累计产量 |
+| `LegacyConstant.minDreamDustCollect` | 秒，当前为 `60`，领取最短间隔 |
+| `LegacyDreamDustConf.produceSpeed` | **毫秒/份**，例如等级 `1` 为 `257142` |
+| `LegacyDreamDustConf.produceTimeMax` | 秒，当前基础积累上限为 `21600` |
+
+`LegacyMainPanel` 按 `now - hangUpBeginTime` 检查最短领取间隔；预计产量为 `floor(累计毫秒 / produceSpeed)`。`LegacyTimeData` 的“已满”状态另使用基础上限及特权 `collectTimeAdd` 秒值。领取不要求等待积累到上限。
+
+本任务要求当前处于公开赛季、服务器赛季一致、探索已经开始、经过最短间隔且至少生产一份，再发送 `legacy_claimhangup {}`。没有开始探索时返回 `skipped`；本入口不发送 `legacy_beginhangup`。白名单提前开放窗口不作为公开自动领取窗口。
+
+领取后重新查询 `legacy_getinfo`。同一赛季内，以下任一观察可以确认结果：
+
+- `produceItemCnt` 比领取前增长；
+- 领取响应明确包含正数量的 `LegacyConstant.dreamDustItemId` 奖励，且回读的 `hangUpBeginTime` 清零或推进。
+
+**待实测边界：**客户端包含领取前条件和状态字段，不包含服务端执行 `claimHangUp` 后的具体转换逻辑。上述确认要求可观察的持久状态变化；仅有奖励弹窗数据、只有成功响应、状态保持不变或跨赛季，都不会记为完成。实际服务端采用哪种转换，以及是否还存在其他有效转换，需真实账号验证后再扩展。
+
+## 怪异塔日任务与军团协作任务
+
+任务 ID：`weird-tower-tasks`。查询 `evotower_getinfo {}` → `evoTower`，开放窗口是 `EvoTowerScheduleConf.evoTowerStart / evoTowerEnd` 秒字段。
+
+| 任务 | 进度 | 已领取 | 写命令 |
+| --- | --- | --- | --- |
+| 日任务，`EvoTowerTaskConf.taskType === 1` | `evoTower.taskMap[YYMMDD][taskId]` | `evoTower.taskClaimMap[YYMMDD][taskId]` | `evotower_claimtask { taskId }` |
+| 军团协作，`taskType === 2` | `evoTower.legionTaskMap[taskId]` | `evoTower.legionTaskClaimMap[taskId]` | `evotower_claimlegiontask { taskId }` |
+
+`EvoTowerMissionData` 对每项使用配置的 `Id` 和 `taskPara`：进度至少达到 `taskPara`、且对应领取映射值未标记时才能领取。映射中的值为数字，非零领取值表示已经领取；此处不同于周积分的布尔映射。日键来自客户端 `DateUtil.getFormatBySecond(serverTime, 11)` 的 `YYMMDD` 格式，助手按 GMT+8 生成。
+
+当前日任务 ID `1 / 2 / 3` 的目标分别为 `3 / 6 / 10`，军团协作任务为 ID `4–9`。这些 ID 和目标从官方配置获取，不能用全局战斗次数替代各任务映射。领取后重新读取对应领取映射确认。军团协作的 `claimLegionTask` 是独立服务方法，不能混用日任务的 `claimTask`。
+
+## 月度普通捕获、高级捕获与竞技场
+
+任务 ID：`monthly-progress`，为**只读状态核验**。
+
+查询 `activity_get {}` → `activity`：
+
+| 月度事项 | 状态路径 | 当前 `MonthActivityConf` 目标 |
+| --- | --- | --- |
+| 普通捕获 | `activity.myMonthInfo[2]` | `80 / 160 / 240 / 320` |
+| 高级捕获 | `activity.myMonthInfo[3]` | `40 / 80 / 120 / 160` |
+| 竞技场 | `activity.myArenaInfo` | `60 / 120 / 180 / 240` |
+
+三类状态的生成类型均为 `GDTotalRewardInfo`，字段包括 `num`、`rounds`、数字映射 `complete` 和**秒**单位的 `openTime`。活动周期以服务器状态为准，不按每月 1 日自行清零。当前配置的竞技场目标 ID 为 `1–4`、普通捕获为 `5–8`、高级捕获为 `9–12`。
+
+官方 `FishingActivity` 和 `ArenaBattleActivity` 监听 `Activity_MonthRewardNotify` / `Activity_ArenaRewardNotify`，通知携带 `activity`；列表根据 `num >= limitMonth` 显示进度，没有手动领取调用。当前生成的 `ActivityService` 也未提供对应月度手动领取方法。因此助手只查询和报告服务器进度，不创造月度领取命令、不把进度查询算作已领取奖励，也不自动消耗钓竿或竞技场资源补齐目标。
+
+服务端奖励通知与实际背包入账仍需真实会话观察；仅凭目标达标不能宣称已验证实际到账。
+
+## 宝库奖励
+
+任务 ID：`boss-tower-rewards`。
+
+当前官方完整配置 `ConstantConf.bossTowerCloseTime=1771171199` 秒，即 GMT+8 的 **2026-02-15 23:59:59**。核实日期已经超过关闭时间，当前热更 `game=325f3` 也已移除旧 `BossTowerData` 模块；任务据关闭配置返回 `skipped`。
+
+APK 对应旧代码 `game=1f870` 的 `BossTowerData.sendClaimReward` 曾调用 `BossTowerService.claimReward({ idx })`，响应含 `bossTower`。这只能证明历史上存在独立领奖步骤，不能证明当前可领、更不能把挑战完成直接等同于领奖完成。若未来配置重新开放，在奖励槽位 `idx` 和可领状态未得到确认前返回 `deferred`，不猜测索引发送领取。
+
+## 已覆盖与待验证
+
+合成数据回归覆盖深海周中补领、跨周和重复调用；免费能量零积累、活动结束、棋盘变化与回读不变；功法秒/毫秒区别、冷却、尚无产出、赛季变化、缺配置与回读失败。周期执行器另验证账号互斥、停止、批量连接及逐项结果。
+
+这些测试验证协议调用和状态判断，不等于真实账号端到端通过。本轮仍待验证实际账号字段完整性、写后状态同步时序、功法领取转换、活动结束边界和月度自动奖励到账；未确认的分支保留 `deferred`，不会补发写命令。
+
+2026-12-06 游戏功能入口补齐后的完整工作区验收通过：格式检查、ESLint、228 项单元测试、生产构建与 16 项 Playwright 测试。浏览器使用本机 Chrome，页面数据为合成账号；新增用例覆盖游戏功能单账号入口、深色窄屏、指定账号周常执行、回读确认、切换隔离、停止与月度明细。命令与范围记录在 [OpenSpec 验收记录](../../openspec/changes/add-periodic-task-capabilities/tasks.md#游戏功能入口验收2026-12-06)。

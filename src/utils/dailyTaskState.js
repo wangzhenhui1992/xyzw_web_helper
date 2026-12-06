@@ -150,34 +150,32 @@ export async function fillHangUpTime({
 }
 
 /**
- * Load task targets from the official data version returned by the game server.
+ * Load task targets from the official CDN's JSON data-version manifest.
+ * The game's dataBundleVer identifies a Cocos bundle, not a JSON data directory.
  * Only immutable configuration is cached; role progress is never cached here.
- * @param {object} tokenStore Live command transport.
- * @param {string} tokenId Selected account identity.
  * @param {Function} [fetchConfig] Fetch implementation for the official CDN.
  * @returns {Promise<object>} Validated task definitions and point-reward thresholds.
  */
-export async function loadDailyTaskConfig(
-  tokenStore,
-  tokenId,
-  fetchConfig = globalThis.fetch,
-) {
-  const response = await tokenStore.sendMessageWithPromise(
-    tokenId,
-    "system_getdatabundlever",
-    {},
-    15000,
+export async function loadDailyTaskConfig(fetchConfig = globalThis.fetch) {
+  const response = await fetchConfig(
+    "https://xxz-xyzw-res.hortorgames.com/data/version.json",
+    { cache: "no-store", signal: AbortSignal.timeout(30000) },
   );
-  const version = response?.dataBundleVer;
+  if (!response.ok)
+    throw new Error(`官方任务配置版本读取失败（HTTP ${response.status}）`);
+  const version = (await response.json())?.version;
   if (typeof version !== "string" || !/^[\w-]+$/.test(version))
-    throw new Error("服务器未提供有效的任务配置版本");
+    throw new Error("官方任务配置索引未提供有效的版本");
   if (!configsByVersion.has(version)) {
     const loading = (async () => {
       const response = await fetchConfig(
         `https://xxz-xyzw-res.hortorgames.com/data/${version}/config.json`,
         { signal: AbortSignal.timeout(30000) },
       );
-      if (!response.ok) throw new Error("官方任务配置读取失败");
+      if (!response.ok)
+        throw new Error(
+          `官方任务配置读取失败（HTTP ${response.status}，版本 ${version}）`,
+        );
       const config = await response.json();
       return validateDailyTaskConfig(config);
     })();
@@ -282,6 +280,92 @@ export function getDailyTaskStates(role, config) {
           : "pending",
     };
   });
+}
+
+/**
+ * Read the first three daily arena fights using the official free-attempt counter.
+ * Complete server maps may omit unused counters; missing maps remain unknown.
+ * @param {object} role Fresh role_getroleinfo snapshot with server dailyTime.
+ * @returns {object|null} Confirmed progress toward three fights, or unknown state.
+ */
+export function getDailyArenaState(role) {
+  const dailyTime = role?.dailyTask?.dailyTime;
+  const statistics = role?.statistics;
+  const timestamps = role?.statisticsTime;
+  if (
+    !Number.isFinite(dailyTime) ||
+    dailyTime <= 0 ||
+    !statistics ||
+    typeof statistics !== "object" ||
+    Array.isArray(statistics) ||
+    !timestamps ||
+    typeof timestamps !== "object" ||
+    Array.isArray(timestamps)
+  )
+    return null;
+
+  const key = "area:arena:last";
+  const stamp = Object.hasOwn(timestamps, key) ? timestamps[key] : 0;
+  const count = Object.hasOwn(statistics, key) ? statistics[key] : 0;
+  if (
+    !Number.isFinite(stamp) ||
+    stamp < 0 ||
+    stamp >= dailyTime + 86400 ||
+    !Number.isInteger(count) ||
+    count < 0
+  )
+    return null;
+  const progress = stamp >= dailyTime ? Math.min(count, 3) : 0;
+  return {
+    progress,
+    required: 3,
+    remaining: 3 - progress,
+    status: progress === 3 ? "completed" : "pending",
+  };
+}
+
+/** Read daily genie claims and free sweeps without treating saved tickets as a quota. */
+export function getDailyGenieState(role) {
+  const dailyTime = role?.dailyTask?.dailyTime;
+  const statistics = role?.statistics;
+  const timestamps = role?.statisticsTime;
+  if (
+    !Number.isFinite(dailyTime) ||
+    dailyTime <= 0 ||
+    !statistics ||
+    typeof statistics !== "object" ||
+    Array.isArray(statistics) ||
+    !timestamps ||
+    typeof timestamps !== "object" ||
+    Array.isArray(timestamps)
+  )
+    return null;
+
+  const genieIds = [1, 2, 3, 4];
+  const dayOfWeek = new Date((dailyTime + 8 * 60 * 60) * 1000).getUTCDay();
+  if (dayOfWeek === 1) genieIds.push(5);
+  const keys = [
+    "genie:sweep:buy",
+    ...genieIds.map((id) => `genie:daily:free:${id}`),
+  ];
+  if (
+    keys.some(
+      (key) =>
+        Object.hasOwn(timestamps, key) &&
+        (!Number.isFinite(timestamps[key]) || timestamps[key] < 0),
+    )
+  )
+    return null;
+  const count = statistics["genie:sweep:buy"] ?? 0;
+  if (!Number.isInteger(count) || count < 0) return null;
+  return {
+    claimedTickets:
+      timestamps["genie:sweep:buy"] >= dailyTime ? Math.min(count, 3) : 0,
+    freeSweeps: genieIds.map((genieId) => ({
+      genieId,
+      completed: timestamps[`genie:daily:free:${genieId}`] >= dailyTime,
+    })),
+  };
 }
 
 /**

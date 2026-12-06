@@ -34,12 +34,6 @@
             </n-icon>
             <span>游戏功能</span>
           </router-link>
-          <router-link to="/tokens" class="nav-item" active-class="active">
-            <n-icon>
-              <PersonCircle />
-            </n-icon>
-            <span>Token管理</span>
-          </router-link>
           <router-link
             to="/admin/batch-daily-tasks"
             class="nav-item"
@@ -143,16 +137,6 @@
           <span>游戏功能</span>
         </router-link>
         <router-link
-          to="/tokens"
-          class="drawer-item"
-          @click="isMobileMenuOpen = false"
-        >
-          <n-icon>
-            <PersonCircle />
-          </n-icon>
-          <span>Token管理</span>
-        </router-link>
-        <router-link
           to="/admin/daily-tasks"
           class="drawer-item"
           @click="isMobileMenuOpen = false"
@@ -242,7 +226,6 @@ import {
   Layers,
   LockOpen,
   Menu,
-  PersonCircle,
   Settings,
 } from "@vicons/ionicons5";
 import { useMessage } from "naive-ui";

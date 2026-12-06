@@ -41,7 +41,7 @@ function fixture({
   incomplete = 0,
 } = {}) {
   const logs = [];
-  const state = { runs: 0, closed: 0, connected };
+  const state = { runs: 0, closed: 0, connected, commands: [] };
   const context = {
     selectedTokens: { value: ["account-a"] },
     tokens: {
@@ -75,7 +75,10 @@ function fixture({
         state.closed++;
         state.connected = false;
       },
-      sendMessageWithPromise: async () => ({}),
+      sendMessageWithPromise: async (tokenId, cmd) => {
+        state.commands.push(cmd);
+        return {};
+      },
     },
     DailyTaskRunner: class {
       async run() {
@@ -87,7 +90,7 @@ function fixture({
   };
   vm.createContext(context);
   vm.runInContext(
-    `${declarations}\nglobalThis.api = { startBatch, waitForConnectionSlot };`,
+    `${declarations}\nglobalThis.api = { startBatch, waitForConnectionSlot, ensureConnection };`,
     context,
   );
   return { context, state, logs, ...context.api };
@@ -130,4 +133,12 @@ test("stop while waiting for a connection slot does not acquire a slot", async (
     (error) => error.interrupted === true,
   );
   assert.equal(f.context.connectionQueue.active, 2);
+});
+
+test("reward connections can skip battle initialization while daily connections retain it", async () => {
+  const f = fixture();
+  await f.ensureConnection("account-a", 2, null, false);
+  assert.deepEqual(f.state.commands, []);
+  await f.ensureConnection("account-a");
+  assert.deepEqual(f.state.commands, ["role_getroleinfo", "fight_startlevel"]);
 });

@@ -20,6 +20,7 @@ export { createTasksFootball } from "./tasksFootball.js";
 export { createTasksHangUp } from "./tasksHangUp.js";
 export { createTasksItem } from "./tasksItem.js";
 export { createTasksLegacy } from "./tasksLegacy.js";
+export { createTasksPeriodic } from "./tasksPeriodic.js";
 export { createTasksStore } from "./tasksStore.js";
 export { createTasksTower } from "./tasksTower.js";
 export { createTasksXuanwuBlessing } from "./tasksXuanwuBlessing.js";

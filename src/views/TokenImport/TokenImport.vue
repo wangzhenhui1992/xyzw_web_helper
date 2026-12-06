@@ -1,8 +1,8 @@
 <template>
-  <div class="token-import-page">
+  <div class="token-import-page" :class="{ embedded }">
     <div class="container">
       <!-- 页面头部 -->
-      <div class="page-header">
+      <div v-if="!embedded" class="page-header">
         <div class="header-content">
           <div class="header-top">
             <img src="/icons/xiaoyugan.png" alt="XYZW" class="brand-logo" />
@@ -26,7 +26,7 @@
       <a-modal
         class="token-import-modal"
         v-model:visible="showImportForm"
-        width="52rem"
+        width="min(52rem, calc(100vw - 24px))"
         :footer="false"
         :default-visible="!tokenStore.hasTokens"
       >
@@ -790,6 +790,7 @@ import UrlTokenForm from "./UrlTokenForm.vue";
 import WxQrcodeForm from "./WxQrcodeForm.vue";
 // 接收路由参数
 const props = defineProps({
+  embedded: Boolean,
   token: String,
   name: String,
   server: String,
@@ -797,6 +798,7 @@ const props = defineProps({
   api: String,
   auto: Boolean,
 });
+const emit = defineEmits(["select"]);
 const { getArrayBuffer, storeArrayBuffer, deleteArrayBuffer } = useIndexedDB();
 const router = useRouter();
 const message = useMessage();
@@ -1011,6 +1013,7 @@ const bulkOptions = [
 const openshowImportForm = () => {
   showImportForm.value = true;
 };
+defineExpose({ openImport: openshowImportForm });
 
 // 刷新Token
 const refreshToken = async (token) => {
@@ -1190,6 +1193,11 @@ const selectToken = (token, forceReconnect = false) => {
   // 如果有备注正在编辑，保存备注并取消编辑
   if (editingRemark.value) {
     saveCurrentRemark();
+    return;
+  }
+
+  if (props.embedded) {
+    if (tokenStore.selectToken(token.id, forceReconnect)) emit("select", token);
     return;
   }
 
@@ -2103,13 +2111,18 @@ const handleUrlParams = async () => {
       if (tokenResult && tokenResult.success) {
         message.success(`Token "${tokenResult.tokenName}" 导入成功！`);
 
-        // 如果auto=true，自动选择并跳转到控制台
+        // 合并页面内直接选择角色，独立入口保留原有控制台跳转。
         if (props.auto && tokenResult.token) {
           tokenStore.selectToken(tokenResult.token.id);
-          message.success("正在跳转到控制台...");
-          setTimeout(() => {
-            router.push("/admin/dashboard");
-          }, 1500);
+          if (props.embedded) {
+            router.replace("/admin/game-features");
+            emit("select", tokenResult.token);
+          } else {
+            message.success("正在跳转到控制台...");
+            setTimeout(() => {
+              router.push("/admin/dashboard");
+            }, 1500);
+          }
         } else {
           // 清除URL参数，避免重复处理
           router.replace("/tokens");
@@ -2175,6 +2188,17 @@ onUnmounted(() => {
   max-width: 1200px;
   margin: 0 auto;
   padding: 0 var(--spacing-lg);
+}
+
+.token-import-page.embedded {
+  min-height: 0;
+  padding: 0;
+  background: none;
+
+  > .container {
+    max-width: none;
+    padding: 0;
+  }
 }
 
 .page-header {

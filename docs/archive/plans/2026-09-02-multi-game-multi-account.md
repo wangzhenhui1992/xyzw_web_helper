@@ -1,5 +1,7 @@
 # MultiGame Multi-Account Implementation Plan
 
+> 历史计划：以下步骤和复选框仅保留当时记录，不应直接恢复执行。当前需求以 OpenSpec 变更及实际代码为准。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Add a Token-management batch selection flow that opens the selected accounts in an isolated, horizontally scrollable `/multi-game` page without changing the existing single-account `/game` behavior.
@@ -8,7 +10,7 @@
 
 **Tech Stack:** Vue 3.5, Vue Router 4, Pinia, Naive UI, Vite 5, `lz4js`, browser Storage APIs, Node `node:test`.
 
-**Spec:** `docs/superpowers/specs/2026-09-02-multi-game-multi-account-design.md`
+**Spec:** [MultiGame 多账号游戏页面设计](../designs/2026-09-02-multi-game-multi-account-design.md)
 
 ## Global Constraints
 

@@ -1,5 +1,7 @@
 # 现有助手菜单与操作清单 V1
 
+> 历史快照：保留 2026-12-04 的菜单与操作作为导航重排基线，不代表后续版本的当前界面。新版本说明维护在 [使用指南](../guides/README.md)，不覆盖本清单。
+
 按 2026-12-04 工作区里的界面顺序整理。路径从用户看到的菜单名开始，同一个操作有多个入口时保留各自的位置。本次核对页面与按钮的处理逻辑，未连接游戏账号实测。
 
 ## 1. 顶层入口
@@ -17,7 +19,7 @@
 
 移动端菜单另外列出「任务管理」和「个人设置」。「任务管理」展示本地模拟任务，点击执行后更新本地完成状态。「个人设置」有资料、密码、系统偏好、Token 管理与账户安全区域，其中两步验证和登录历史按钮提示开发中。顶栏还有主题切换，头像菜单提供「清除所有Token并退出」。
 
-[主导航](../src/layout/DefaultLayout.vue) · [首页](../src/views/Dashboard.vue) · [账号页](../src/views/TokenImport/TokenImport.vue) · [任务管理](../src/views/DailyTasks.vue) · [个人设置](../src/views/Profile.vue)
+[主导航](../../src/layout/DefaultLayout.vue) · [首页](../../src/views/Dashboard.vue) · [账号页](../../src/views/TokenImport/TokenImport.vue) · [任务管理](../../src/views/DailyTasks.vue) · [个人设置](../../src/views/Profile.vue)
 
 ## 2. 游戏功能：当前账号的 10 个页签
 
@@ -34,7 +36,7 @@
 | 排行榜 | 区服榜、巅峰榜、俱乐部榜、黄金积分榜、伟大航路积分榜。 |
 | 切磋 | 输入对手 ID 查角色和阵容，选次数发起切磋，看胜负统计、导出结果图。 |
 
-[页签和卡片](../src/components/GameStatus.vue) · [每日任务](../src/components/Daily/DailyTaskStatus.vue) · [阵容助手](../src/components/cards/Unlimitedlineup.vue) · [月度任务](../src/components/cards/MonthlyTasksCard.vue)
+[页签和卡片](../../src/components/GameStatus.vue) · [每日任务](../../src/components/Daily/DailyTaskStatus.vue) · [阵容助手](../../src/components/cards/Unlimitedlineup.vue) · [月度任务](../../src/components/cards/MonthlyTasksCard.vue)
 
 ## 3. 批量日常：7 个操作页签
 
@@ -50,7 +52,7 @@
 | 功法 | 领取功法残卷、向指定对象赠送功法残卷。 |
 | 月度 | 钓鱼补齐、竞技场补齐、月赛助威。 |
 
-[批量页按钮与设置](../src/views/BatchDailyTasks.vue) · [日常执行内容](../src/utils/dailyTaskRunner.js)
+[批量页按钮与设置](../../src/views/BatchDailyTasks.vue) · [日常执行内容](../../src/utils/dailyTaskRunner.js)
 
 ## 4. 现有操作动线举例
 

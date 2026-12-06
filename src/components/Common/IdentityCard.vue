@@ -11,6 +11,41 @@
           <h3>身份牌</h3>
           <p>角色与资源概览</p>
         </div>
+        <div class="identity-connection" role="group" aria-label="角色连接状态">
+          <span class="connection-role" :title="tokenStore.selectedToken?.name">
+            {{ tokenStore.selectedToken?.name || "未选择角色" }}
+          </span>
+          <n-tag
+            size="small"
+            :bordered="false"
+            :type="
+              wsStatus === 'connected'
+                ? 'success'
+                : wsStatus === 'error'
+                  ? 'error'
+                  : connectionBusy
+                    ? 'warning'
+                    : 'default'
+            "
+          >
+            {{ connectionStatusText }}
+          </n-tag>
+          <n-button
+            size="small"
+            secondary
+            :disabled="!tokenStore.selectedToken || connectionBusy"
+            :loading="connectionBusy"
+            @click="toggleConnection"
+          >
+            {{
+              connectionBusy
+                ? connectionStatusText
+                : wsStatus === "connected"
+                  ? "断开连接"
+                  : "重新连接"
+            }}
+          </n-button>
+        </div>
       </div>
 
       <div v-if="hasRole" class="role-profile-header" :class="rankInfo?.class">
@@ -135,6 +170,7 @@
 </template>
 
 <script setup lang="ts">
+import { useMessage } from "naive-ui";
 import { computed, onMounted, ref, watch } from "vue";
 import { useTokenStore } from "@/stores/tokenStore";
 import { legacycolor as rawLegacyColor } from "@/utils/HeroList";
@@ -146,6 +182,7 @@ const emit = defineEmits(["close"]);
 const legacycolor = rawLegacyColor as any;
 
 const tokenStore = useTokenStore();
+const message = useMessage();
 
 const isExpanded = ref(false);
 
@@ -153,6 +190,32 @@ const wsStatus = computed(() => {
   if (!tokenStore.selectedToken) return "disconnected";
   return tokenStore.getWebSocketStatus(tokenStore.selectedToken.id);
 });
+
+const connectionLabels: Record<string, string> = {
+  connected: "已连接",
+  connecting: "连接中",
+  disconnecting: "断开中",
+  disconnected: "未连接",
+  error: "连接失败",
+};
+const connectionStatusText = computed(
+  () => connectionLabels[wsStatus.value] || "未连接",
+);
+const connectionBusy = computed(
+  () => wsStatus.value === "connecting" || wsStatus.value === "disconnecting",
+);
+
+const toggleConnection = () => {
+  const tokenId = tokenStore.selectedToken?.id;
+  if (!tokenId || connectionBusy.value) return;
+  if (wsStatus.value === "connected") {
+    tokenStore.closeWebSocketConnection(tokenId);
+    message.info("WebSocket连接已断开");
+  } else {
+    tokenStore.selectToken(tokenId);
+    message.info("正在建立 WebSocket 连接...");
+  }
+};
 
 const roleInfo = computed(() => {
   const gameData = tokenStore.gameData as any;
@@ -773,6 +836,23 @@ watch(() => roleInfo.value, initializeAvatar, { deep: true });
   font-size: var(--font-size-sm);
 }
 
+.identity-connection {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+  margin-left: auto;
+}
+
+.connection-role {
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+}
+
 .close-btn {
   margin-left: auto;
   background: transparent;
@@ -836,6 +916,19 @@ watch(() => roleInfo.value, initializeAvatar, { deep: true });
   .card-header {
     flex-wrap: wrap;
     gap: var(--spacing-sm);
+  }
+
+  .identity-connection {
+    flex-basis: 100%;
+    margin-left: 0;
+    padding-top: var(--spacing-sm);
+    border-top: 1px solid var(--border-light);
+  }
+
+  .connection-role {
+    flex: 1;
+    min-width: 0;
+    max-width: none;
   }
 
   .role-profile-content {

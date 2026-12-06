@@ -34,3 +34,8 @@
 
 - [ ] 6.1 用相同的合成账号在桌面和手机走完设计的三道题，并逐项核对两份规格中的 18 个场景。记录首选入口、折返处及执行前能否辨认账号和效果；对发现的错误入口调整后复走。
 - [ ] 6.2 用旧版样例载入批量设置、分组、任务模板与定时任务并验证导入导出。运行 `pnpm run harness:check` 和 `openspec validate reorganize-helper-navigation --type change --strict`，验收时记录实际结果。
+
+## 7. 文档收尾
+
+- [ ] 7.1 根据最终交付的页面完善 `docs/guides/game-features.md`，记录桌面与手机入口、单账号与批量目标、整套与单项操作、钓鱼和黑市流程、执行结果与定时任务限制。保留 `docs/archive/game-features-v1.md` 作为迁移前基线，并更新 `docs/guides/README.md`、`docs/README.md` 与 README 中受影响的说明。
+- [ ] 7.2 在 `docs/reports/` 记录验收日期、覆盖场景、实际检查结果和真实账号验证限制，关联本变更；逐项核对文档、实现与规格一致，检查相对链接后再完成文档任务和归档。

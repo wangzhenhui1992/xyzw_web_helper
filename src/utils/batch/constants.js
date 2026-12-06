@@ -31,6 +31,9 @@ export const bossTimesOptions = [0, 1, 2, 3, 4].map((v) => ({
 // 可用的定时任务列表
 export const availableTasks = [
   { label: "日常任务", value: "startBatch" },
+  { label: "领取周常奖励", value: "batchClaimWeeklyRewards" },
+  { label: "领取活动奖励", value: "batchClaimActivityRewards" },
+  { label: "检查月度进度", value: "batchCheckMonthlyProgress" },
   { label: "领取挂机", value: "claimHangUpRewards" },
   { label: "一键加钟", value: "batchAddHangUpTime" },
   { label: "重置罐子", value: "resetBottles" },

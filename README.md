@@ -131,7 +131,7 @@ pnpm run dev
 
 ### AI Coding Harness
 
-开发任务的定位方法、定向测试和交付约定见 [AGENTS.md](AGENTS.md)。本地和 GitHub Actions 使用同一个验收入口。首次运行时安装 Chromium：
+开发任务的定位方法、定向测试和交付约定统一见 [AGENTS.md](AGENTS.md)，`CLAUDE.md` 仅导入该文件。分类文档见 [docs 导航](docs/README.md)，需求完成与归档前须按 [OpenSpec 文档收尾流程](docs/development/openspec-workflow.md) 同步说明。本地和 GitHub Actions 使用同一个验收入口。首次运行时安装 Chromium：
 
 ```bash
 pnpm exec playwright install chromium

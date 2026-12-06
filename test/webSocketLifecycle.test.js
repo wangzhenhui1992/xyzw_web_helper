@@ -69,6 +69,23 @@ async function createClient(file, exportName) {
   return { client, timers, intervals, errors };
 }
 
+test("weird tower legion reward sends its own command and resolves its response", async () => {
+  const { client, timers } = await createClient(
+    "xyzwWebSocket.js",
+    "XyzwWebSocketClient",
+  );
+  const pending = client.sendWithPromise("evotower_claimlegiontask", {
+    taskId: 4,
+  });
+  client._handlePromiseResponse({
+    cmd: "evotower_claimlegiontaskresp",
+    code: 0,
+    body: { evoTower: { legionTaskClaimMap: { 4: true } } },
+  });
+  assert.equal((await pending).evoTower.legionTaskClaimMap[4], true);
+  assert.equal(timers.size, 0);
+});
+
 for (const [file, name] of [
   ["xyzwWebSocket.js", "XyzwWebSocketClient"],
   ["xyzwLegionWarWebSocket.js", "XyzwLegionWarWebSocketClient"],

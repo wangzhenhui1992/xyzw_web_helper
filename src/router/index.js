@@ -18,18 +18,10 @@ const my_routes = [
   {
     path: "/tokens",
     name: "TokenImport",
-    component: () => import("@/views/TokenImport/TokenImport.vue"),
-    meta: {
-      title: "Token管理",
-      requiresToken: false,
-    },
-    props: (route) => ({
-      token: route.query.token,
-      name: route.query.name,
-      server: route.query.server,
-      wsUrl: route.query.wsUrl,
-      api: route.query.api,
-      auto: route.query.auto === "true",
+    redirect: (route) => ({
+      path: "/admin/game-features",
+      query: { ...route.query, manage: "true" },
+      hash: route.hash,
     }),
   },
   {
@@ -73,7 +65,7 @@ const my_routes = [
         component: () => import("@/views/GameFeatures.vue"),
         meta: {
           title: "游戏功能",
-          requiresToken: true,
+          requiresToken: false,
         },
       },
       {

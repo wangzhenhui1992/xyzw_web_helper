@@ -1,1 +1,20 @@
 schema: spec-driven
+
+context: |
+  项目是 Vue 3、Pinia、Vite 的 XYZW Web Helper；在仓库根目录工作。
+  仓库开发约定统一读取 AGENTS.md，文档分类与索引见 docs/README.md。
+  OpenSpec 产物使用中文，命令、路径和标识符保留原文。
+  需求完成包括实现、验证和文档更新；归档前遵循 docs/development/openspec-workflow.md。
+  docs 维护当前使用和开发说明；openspec/changes 记录变更过程，openspec/specs 维护正式规格。
+  文档未更新或未说明无需更新的理由时，不宣称需求全部完成，不归档。
+
+rules:
+  proposal:
+    - 在 Impact 中列出文档影响及拟更新的具体文件；没有影响时说明理由。
+  design:
+    - 涉及使用流程、架构、配置或协议变化时，说明哪些结论需要同步到 docs 的哪个文件。
+  tasks:
+    - 必须包含独立的“文档收尾”任务组，使用 - [ ] 编号复选框，并列明目标文件与可检查的结果。
+    - 优先更新已有主题；新增或移动文档时同步 docs/README.md 和相关引用，历史快照保留在 docs/archive/。
+    - 没有文档影响也要保留核对任务，记录无需更新的原因；不允许直接省略文档任务。
+    - 归档前核对实现、文档与规格一致，记录实际验证结果和未覆盖范围，再勾选完成。

@@ -1,3 +1,5 @@
+# codegraph
+.codegraph/
 # Logs
 logs
 *.log
@@ -39,6 +41,10 @@ logs
 *.log
 *.md
 !/AGENTS.md
+!/CLAUDE.md
+!/README.md
+!/docs/**/*.md
+!/openspec/**/*.md
 /test-results/
 # Runtime data
 pids

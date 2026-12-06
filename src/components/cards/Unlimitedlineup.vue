@@ -1377,12 +1377,7 @@ const refreshTeamInfo = async () => {
     presetTeamData.value = presetTeamResult?.presetTeamInfo;
 
     if (presetTeamResult) {
-      tokenStore.$patch((state) => {
-        state.gameData = {
-          ...(state.gameData ?? {}),
-          presetTeam: presetTeamResult,
-        };
-      });
+      tokenStore.setPresetTeam(tokenId, presetTeamResult);
     }
 
     if (presetTeamData.value) {

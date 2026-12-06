@@ -292,9 +292,7 @@ const loadTeamDataWithConnection = async (
 
       if (result) {
         // 更新到游戏数据缓存中
-        tokenStore.$patch((state) => {
-          state.gameData = { ...(state.gameData ?? {}), presetTeam: result };
-        });
+        tokenStore.setPresetTeam(tokenId, result);
         // 降噪
         message.success("阵容数据已更新");
         return result;
