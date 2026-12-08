@@ -30,6 +30,7 @@
 
 ### 技术参考
 
+- [全游戏模块、动作、奖励与道具总表](reference/game-action-reward-catalog.md)，可按周期筛选动作、查各档奖励，也可按道具反查来源与用途。
 - [批量申请俱乐部协议记录](reference/legion-applyjoin-protocol-note.md)：当前接入方式、命令来源及待实测项。
 - [每日竞技场次数来源](reference/daily-arena-state.md)：当日计数、免费次数、日期判定与验证范围。
 - [周期奖励协议](reference/periodic-rewards.md)：深海周状态、怪异任务、功法挂机与月度自动发奖依据。
