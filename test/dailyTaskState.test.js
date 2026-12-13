@@ -11,6 +11,8 @@ import {
 
 function officialConfig() {
   return {
+    ModuleConf: { 10034: { condition: [{ type: 1, value: 3001 }] } },
+    ConstantConf: { PurchaseOpenCondition: 4000 },
     DailyTaskConf: {
       1: { id: 1, completeCondition: 6, completeValue: 3 },
       8: { id: 8, completeCondition: 13, completeValue: 1 },
@@ -96,8 +98,15 @@ test("arena progress is derived separately for each account snapshot", () => {
   assert.equal(getDailyArenaState(complete).remaining, 0);
 });
 
+function genieState(snapshot) {
+  return getDailyGenieState(
+    { levelId: 6001, genie: { 1: 0, 2: 1, 3: 0, 4: 2, 5: 0 }, ...snapshot },
+    validateDailyTaskConfig(officialConfig()),
+  );
+}
+
 test("genie progress uses today's ticket count and each free sweep timestamp", () => {
-  const state = getDailyGenieState({
+  const state = genieState({
     ...role(),
     statistics: { "genie:sweep:buy": 1 },
     statisticsTime: {
@@ -117,7 +126,7 @@ test("genie progress uses today's ticket count and each free sweep timestamp", (
 });
 
 test("yesterday's genie claims reset at the server daily boundary", () => {
-  const state = getDailyGenieState({
+  const state = genieState({
     ...role(),
     statistics: { "genie:sweep:buy": 3 },
     statisticsTime: {
@@ -130,7 +139,7 @@ test("yesterday's genie claims reset at the server daily boundary", () => {
 });
 
 test("Monday genie progress includes the existing deep-sea free sweep", () => {
-  const state = getDailyGenieState({
+  const state = genieState({
     dailyTask: { dailyTime: Date.parse("2026-12-07T00:00:00+08:00") / 1000 },
     statistics: {},
     statisticsTime: {},
@@ -157,7 +166,19 @@ test("missing or invalid genie statistics stay unknown instead of allowing paid 
       statisticsTime: { "genie:daily:free:1": "unknown" },
     },
   ])
-    assert.equal(getDailyGenieState(snapshot), null);
+    assert.equal(genieState(snapshot), null);
+});
+
+test("genie distinguishes unknown progress from a locked module and no cleared factions", () => {
+  const snapshot = { ...role(), statistics: {}, statisticsTime: {} };
+  assert.equal(genieState({ ...snapshot, levelId: undefined }), null);
+  assert.deepEqual(genieState({ levelId: 3000 }), { unlocked: false });
+  assert.deepEqual(genieState({ ...snapshot, genie: {} }).freeSweeps, []);
+  for (const genie of [undefined, [], { 2: "0" }]) {
+    const state = genieState({ ...snapshot, genie });
+    assert.equal(state.freeSweeps, null);
+    assert.equal(state.claimedTickets, 0);
+  }
 });
 
 test("server counters distinguish unfinished, completed-unclaimed and claimed", () => {

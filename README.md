@@ -119,6 +119,8 @@ src/
 
 ### 安装与运行
 
+在 macOS 上，双击仓库根目录的 [start.command](start.command)，或在该目录运行 `./start.command`。脚本会使用 Node.js 24 和 Corepack，按锁文件安装依赖后启动前端并自动打开浏览器。已有 nvm 时，脚本会按 `.nvmrc` 切换或安装 Node.js。首次安装需要联网。使用期间保持终端窗口打开，按 `Ctrl+C` 停止服务。
+
 使用 `.nvmrc` 指定的 Node.js 24 和 `package.json` 固定的 pnpm 10.19.0。在仓库根目录执行：
 
 ```bash

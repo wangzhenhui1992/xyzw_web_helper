@@ -26,6 +26,11 @@ const definitions = [
 }));
 const config = {
   tasks: definitions,
+  genieUnlockLevel: 3001,
+  purchaseUnlockLevel: 4000,
+  gacha: { gachaFreeDay: [2, 4, 6], gachaFreeNum: 1 },
+  dreamUnlock: [3, 7],
+  dreamTime: 172800,
   dailyRewards: [
     { id: 1, limit: 20 },
     { id: 2, limit: 40 },
@@ -53,6 +58,9 @@ function fixture(progress = {}) {
   let connected = true;
   let readFailure = false;
   const role = {
+    levelId: 6001,
+    legionId: 42,
+    genie: { 1: 0, 2: 1, 3: 0, 4: 3, 5: 0 },
     dailyTask: {
       dailyTime: 1700000000,
       complete: {
@@ -78,8 +86,10 @@ function fixture(progress = {}) {
       ),
     },
     items: { 1021: { quantity: 9 } },
+    dungeon: { beginTime: 1700000000 },
   };
   const store = {
+    getWebSocketClient: () => ({ serverTime: role.dailyTask.dailyTime * 1000 }),
     gameTokens: [{ id: "account-a", name: "Test account" }],
     getWebSocketStatus: () => (connected ? "connected" : "disconnected"),
     async sendGetRoleInfo() {
@@ -100,8 +110,13 @@ function fixture(progress = {}) {
         role.dailyTask.complete[definition.completeCondition] = -1;
         role.dailyTask.dailyPoint += 5;
       }
-      if (cmd === "task_claimdailyreward")
-        role.dailyTask.dailyReward[params.rewardId] = true;
+      if (cmd === "task_claimdailyreward") {
+        assert.equal(params.rewardId, 0);
+        for (const { id, limit } of config.dailyRewards) {
+          if (role.dailyTask.dailyPoint >= limit)
+            role.dailyTask.dailyReward[id] = true;
+        }
+      }
       if (cmd === "task_claimweekreward")
         role.dailyTask.weekReward[params.rewardId] = true;
       if (cmd === "genie_buysweep") {
@@ -381,6 +396,60 @@ for (const mode of [
   });
 }
 
+test("locked genie sends no claims or sweeps, even with saved statistics", async () => {
+  const f = fixture();
+  f.role.levelId = 3000;
+  f.role.statisticsTime = {};
+  const result = await f.runner().run("account-a", {}, settings);
+  assert.ok(!f.calls.some((c) => c.cmd.startsWith("genie_")));
+  assert.equal(result.failed, 0);
+});
+
+test("daily sweeps require a cleared layer in that faction, including deep sea", async () => {
+  const f = fixture();
+  f.role.levelId = 3001;
+  f.role.dailyTask.dailyTime = Date.parse("2026-12-07T00:00:00+08:00") / 1000;
+  f.role.genie = { 1: 0, 2: null, 4: 2 };
+  await f.runner().run("account-a", {}, settings);
+  assert.deepEqual(
+    f.calls.filter((c) => c.cmd === "genie_sweep").map((c) => c.params.genieId),
+    [1, 4],
+  );
+});
+
+test("black market checks the saved purchase count and list before a single purchase request", async () => {
+  for (const [level, count, items, expected] of [
+    [3999, 1, [{ itemId: 2002 }], []],
+    [4000, 0, [{ itemId: 2002 }], ["store_getpurchase"]],
+    [4000, 16, [{ itemId: 2002 }], ["store_getpurchase"]],
+    [4000, 1, [], ["store_getpurchase"]],
+    [4000, 2, [{ itemId: 2002 }], ["store_getpurchase", "store_purchase"]],
+  ]) {
+    const f = fixture({ 12: 0 });
+    f.role.levelId = level;
+    const send = f.store.sendMessageWithPromise.bind(f.store);
+    f.store.sendMessageWithPromise = async (id, cmd, params) => {
+      const response = await send(id, cmd, params);
+      if (cmd === "store_getpurchase")
+        return { purchaseCnt: count, purchaseItemList: items };
+      if (cmd === "store_purchase") {
+        assert.deepEqual({ ...params }, {});
+        f.role.dailyTask.complete[12] = 1;
+      }
+      return response;
+    };
+    const result = await f.runner().run("account-a", {}, settings);
+    assert.deepEqual(
+      f.calls.filter((c) => c.cmd.startsWith("store_")).map((c) => c.cmd),
+      expected,
+    );
+    assert.equal(
+      result.remainingTasks,
+      expected.includes("store_purchase") ? 0 : 1,
+    );
+  }
+});
+
 test("daily genie claims three tickets, only uses free sweeps and does not repeat them", async () => {
   const f = fixture();
   f.role.statistics["genie:sweep:buy"] = 0;
@@ -448,6 +517,7 @@ for (const [claimGenieTickets, genieSweepEnable] of [
 
 test("disabled genie tasks do not require server genie statistics", async () => {
   const f = fixture();
+  f.role.legionId = 0;
   delete f.role.statisticsTime;
   const result = await f.runner().run(
     "account-a",
@@ -690,8 +760,9 @@ test("point rewards only include server-confirmed eligible unclaimed IDs", async
     f.calls
       .filter((c) => c.cmd === "task_claimdailyreward")
       .map((c) => c.params.rewardId),
-    [2],
+    [0],
   );
+  assert.equal(f.role.dailyTask.dailyReward[2], true);
   assert.deepEqual(
     f.calls
       .filter((c) => c.cmd === "task_claimweekreward")
@@ -710,6 +781,106 @@ test("stopping and missing server task data produce no game writes", async () =>
   delete f.role.dailyTask.complete;
   await assert.rejects(f.runner().run("account-a", {}, settings), /列表不完整/);
   assert.equal(f.calls.filter((c) => c.cmd !== "role_getroleinfo").length, 0);
+});
+
+test("free gacha checks the configured weekday and the latest free-use stamp", async () => {
+  for (const mode of [
+    "closed",
+    "available",
+    "used",
+    "used-during-run",
+    "unknown",
+  ]) {
+    const f = fixture();
+    const day =
+      Date.parse(
+        mode === "closed"
+          ? "2026-12-07T00:00:00+08:00"
+          : "2026-12-08T00:00:00+08:00",
+      ) / 1000;
+    f.role.dailyTask.dailyTime = day;
+    const stamp = () => {
+      f.role.statistics["gacha:free"] = day;
+    };
+    if (mode === "used") stamp();
+    if (mode === "unknown") f.role.statistics["gacha:free"] = null;
+    await f.runner().run(
+      "account-a",
+      {
+        onLog: ({ message }) => {
+          if (
+            mode === "used-during-run" &&
+            message.includes("执行中: 领取珍宝阁免费礼包")
+          )
+            stamp();
+        },
+      },
+      { ...settings, freeGachaEnable: true },
+    );
+    assert.equal(
+      f.calls.filter((c) => c.cmd === "gacha_drawreward").length,
+      mode === "available" ? 1 : 0,
+      mode,
+    );
+  }
+});
+
+test("dream selects once per open period, including the Sunday to Monday window", async () => {
+  for (const [day, begin, expected] of [
+    ["2026-12-07", "2026-12-06", 0],
+    ["2026-12-07", "2026-12-03", 1],
+    ["2026-12-08", "2026-12-03", 0],
+    ["2026-12-07", null, 0],
+  ]) {
+    const f = fixture();
+    f.role.dailyTask.dailyTime = Date.parse(`${day}T00:00:00+08:00`) / 1000;
+    f.role.dungeon.beginTime =
+      begin && Date.parse(`${begin}T12:00:00+08:00`) / 1000;
+    await f.runner().run("account-a", {}, settings);
+    assert.equal(
+      f.calls.filter((c) => c.cmd === "dungeon_selecthero").length,
+      expected,
+      day,
+    );
+  }
+});
+
+test("dream reports a server-confirmed selection race as skipped", async () => {
+  const f = fixture();
+  f.role.dungeon.beginTime = 0;
+  const send = f.store.sendMessageWithPromise;
+  f.store.sendMessageWithPromise = async (...args) => {
+    if (args[1] === "dungeon_selecthero")
+      throw new Error("服务器错误: 2600040 - 未知错误");
+    return send(...args);
+  };
+  const logs = [];
+  const result = await f
+    .runner()
+    .run("account-a", { onLog: (log) => logs.push(log) }, settings);
+  assert.equal(result.failed, 0);
+  assert.ok(logs.some((log) => log.message.includes("已选将")));
+  assert.ok(!logs.some((log) => log.type === "error"));
+});
+
+test("a 200020 daily claim requires the server to confirm every eligible tier", async () => {
+  for (const confirmed of [false, true]) {
+    const f = fixture();
+    f.role.dailyTask.dailyPoint = 40;
+    const send = f.store.sendMessageWithPromise;
+    let writes = 0;
+    f.store.sendMessageWithPromise = async (...args) => {
+      if (args[1] !== "task_claimdailyreward") return send(...args);
+      writes++;
+      f.role.dailyTask.dailyReward = { 1: true, 2: confirmed };
+      throw new Error("服务器错误: 200020 - 出了点小问题");
+    };
+    const result = await f.runner().run("account-a", {}, settings);
+    assert.equal(writes, 1);
+    assert.equal(result.failed, confirmed ? 0 : 1);
+    assert.equal(result.remainingRewards, confirmed ? 0 : 1);
+    assert.equal(result.incomplete, confirmed ? 0 : 1);
+  }
 });
 
 test("a command acknowledgement without changed server progress is not completion", async () => {
@@ -822,6 +993,46 @@ test("claimed tasks do not cause one role query per skipped reward", async () =>
   const f = fixture();
   await f.runner().run("account-a", {}, settings);
   assert.equal(f.calls.filter((c) => c.cmd === "role_getroleinfo").length, 3);
+});
+
+test("club sign-in verifies today's stamp and skips a second daily run", async () => {
+  const f = fixture();
+  delete f.role.statisticsTime["legion:sign:in"];
+  const send = f.store.sendMessageWithPromise;
+  f.store.sendMessageWithPromise = async (id, cmd, params) => {
+    if (cmd === "legion_signin") {
+      assert.equal(id, "account-a");
+      assert.deepEqual(Object.keys(params), []);
+      f.role.statisticsTime["legion:sign:in"] = f.role.dailyTask.dailyTime;
+    }
+    return send(id, cmd, params);
+  };
+  for (let i = 0; i < 2; i++) {
+    const result = await f.runner().run("account-a", {}, settings);
+    assert.equal(result.incomplete, 0);
+  }
+  assert.equal(
+    f.calls.filter((call) => call.cmd === "legion_signin").length,
+    1,
+  );
+});
+
+test("club sign-in skips nonmembers and defers unknown or unconfirmed state", async () => {
+  for (const [legionId, stamp, requests, incomplete] of [
+    [0, 0, 0, 0],
+    [42, null, 0, 1],
+    [42, 1699999999, 1, 1],
+  ]) {
+    const f = fixture();
+    f.role.legionId = legionId;
+    f.role.statisticsTime["legion:sign:in"] = stamp;
+    const result = await f.runner().run("account-a", {}, settings);
+    assert.equal(
+      f.calls.filter((call) => call.cmd === "legion_signin").length,
+      requests,
+    );
+    assert.equal(result.incomplete, incomplete);
+  }
 });
 
 test("server-claimed sign-in, cards and free gacha are not requested again", async () => {

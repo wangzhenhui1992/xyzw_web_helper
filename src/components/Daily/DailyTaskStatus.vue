@@ -333,6 +333,7 @@ import {
 import { useTokenStore } from "@/stores/tokenStore";
 import { DailyTaskRunner } from "@/utils/dailyTaskRunner";
 import {
+  clubSignInStatus,
   getDailyArenaState,
   getDailyGenieState,
   getDailyTaskStates,
@@ -388,19 +389,29 @@ const tasks = ref([
   { id: "genie-free-sweeps", name: "每日灯神免费扫荡", completed: false },
 ]);
 
-const displayedTasks = computed(() =>
-  tasks.value.map((task) =>
-    task.id === "arena-daily" && !settings.arenaEnable
-      ? {
-          ...task,
-          completed: false,
-          statusText: "未启用",
-          progress: null,
-          required: null,
-        }
-      : task,
-  ),
-);
+const displayedTasks = computed(() => {
+  const clubStatus =
+    isConnected.value && clubSignInStatus(roleInfo.value?.role);
+  return [
+    ...tasks.value.map((task) =>
+      task.id === "arena-daily" && !settings.arenaEnable
+        ? {
+            ...task,
+            completed: false,
+            statusText: "未启用",
+            progress: null,
+            required: null,
+          }
+        : task,
+    ),
+    {
+      id: "club-sign-in",
+      name: "俱乐部签到",
+      completed: clubStatus === "已签到",
+      statusText: clubStatus || "状态未知",
+    },
+  ];
+});
 
 // 选项配置
 const formationOptions = [1, 2, 3, 4, 5, 6].map((v) => ({
@@ -481,33 +492,48 @@ const syncCompleteFromServer = async (resp, { silent = false } = {}) => {
       claimed: "已领奖",
       received: "已领取",
       completed: "已完成",
+      locked: "未开启",
+      noClearedLayer: "暂无可扫荡层",
     };
     const arenaState = getDailyArenaState(resp?.role);
     if (arenaState) states.push({ condition: "arena-daily", ...arenaState });
-    const genieState = getDailyGenieState(resp?.role);
-    if (genieState) {
-      const swept = genieState.freeSweeps.filter(
-        (sweep) => sweep.completed,
-      ).length;
+    const genieState = getDailyGenieState(resp?.role, config);
+    if (genieState?.unlocked === false) {
       states.push(
-        {
-          condition: "genie-tickets",
-          progress: genieState.claimedTickets,
-          required: 3,
-          status: genieState.claimedTickets === 3 ? "received" : "pending",
-        },
-        {
+        { condition: "genie-tickets", status: "locked" },
+        { condition: "genie-free-sweeps", status: "locked" },
+      );
+    } else if (genieState) {
+      states.push({
+        condition: "genie-tickets",
+        progress: genieState.claimedTickets,
+        required: 3,
+        status: genieState.claimedTickets === 3 ? "received" : "pending",
+      });
+      if (genieState.freeSweeps) {
+        const swept = genieState.freeSweeps.filter(
+          (sweep) => sweep.completed,
+        ).length;
+        states.push({
           condition: "genie-free-sweeps",
           progress: swept,
           required: genieState.freeSweeps.length,
-          status:
-            swept === genieState.freeSweeps.length ? "completed" : "pending",
-        },
-      );
+          status: !genieState.freeSweeps.length
+            ? "noClearedLayer"
+            : swept === genieState.freeSweeps.length
+              ? "completed"
+              : "pending",
+        });
+      }
     }
     for (const task of tasks.value) {
       const state = states.find((state) => state.condition === task.id);
-      task.completed = state ? state.status !== "pending" : false;
+      task.completed = [
+        "claimable",
+        "claimed",
+        "received",
+        "completed",
+      ].includes(state?.status);
       task.statusText = state ? labels[state.status] : "状态未知";
       task.progress = state?.progress;
       task.required = state?.required;

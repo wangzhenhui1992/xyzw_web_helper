@@ -231,14 +231,106 @@ export function validateDailyTaskConfig(config) {
   )
     throw new Error("官方每日任务配置无效，停止执行");
   const claimSeconds = config?.ConstantConf?.stayRewardTime;
+  // Module 10034 is GENIE. Condition type 1 compares role.levelId.
+  const genieConditions = config.ModuleConf?.[10034]?.condition;
   return {
     tasks,
     dailyRewards,
     weeklyRewards,
+    genieUnlockLevel:
+      genieConditions?.length === 1 && genieConditions[0]?.type === 1
+        ? genieConditions[0].value
+        : undefined,
+    purchaseUnlockLevel: config.ConstantConf?.PurchaseOpenCondition,
+    gacha: config.GachaConstant,
+    dreamUnlock: config.ConstantConf?.dreamUnlock,
+    dreamTime: config.ConstantConf?.dreamTime,
     ...(Number.isFinite(claimSeconds) && claimSeconds > 0
       ? { hangUpClaimInterval: claimSeconds * 1000 }
       : {}),
   };
+}
+
+const validWeekdays = (days) =>
+  Array.isArray(days) &&
+  days.every((day) => Number.isInteger(day) && day >= 1 && day <= 7);
+
+const serverWeekday = (seconds) =>
+  new Date((seconds + 8 * 3600) * 1000).getUTCDay() || 7;
+
+// Both checks return "" when eligible, a reason to skip, or null for unknown state.
+export function freeGachaSkipReason(role, config) {
+  const gacha = config.gacha;
+  if (
+    !Number.isInteger(gacha?.gachaFreeNum) ||
+    gacha.gachaFreeNum < 0 ||
+    !validWeekdays(gacha.gachaFreeDay)
+  )
+    return null;
+  const day = role.dailyTask.dailyTime;
+  if (!gacha.gachaFreeNum || !gacha.gachaFreeDay.includes(serverWeekday(day)))
+    return "今天没有免费次数";
+  const stats = role.statistics;
+  if (!stats || typeof stats !== "object" || Array.isArray(stats)) return null;
+  const stamp = Object.hasOwn(stats, "gacha:free") ? stats["gacha:free"] : 0;
+  if (!Number.isSafeInteger(stamp) || stamp < 0) return null;
+  const midnight = Math.floor((day + 8 * 3600) / 86400) * 86400 - 8 * 3600;
+  if (stamp >= midnight + 86400) return null;
+  return stamp >= midnight ? "今天的免费次数已使用" : "";
+}
+
+export function clubSignInStatus(role) {
+  const id = role?.legionId;
+  if (id === 0 || id === "0") return "未加入俱乐部";
+  if (
+    !(typeof id === "number" && Number.isInteger(id) && id > 0) &&
+    !(typeof id === "string" && /^[1-9]\d*$/.test(id))
+  )
+    return null;
+
+  const day = role.dailyTask?.dailyTime;
+  const times = role.statisticsTime;
+  if (
+    !Number.isSafeInteger(day) ||
+    day <= 0 ||
+    !times ||
+    typeof times !== "object" ||
+    Array.isArray(times)
+  )
+    return null;
+  const stamp = Object.hasOwn(times, "legion:sign:in")
+    ? times["legion:sign:in"]
+    : 0;
+  if (!Number.isSafeInteger(stamp) || stamp < 0 || stamp >= day + 86400)
+    return null;
+  return stamp >= day ? "已签到" : "待签到";
+}
+
+export function dreamSelectionSkipReason(role, config, serverTime) {
+  const days = config.dreamTime / 86400;
+  if (
+    !validWeekdays(config.dreamUnlock) ||
+    !Number.isSafeInteger(config.dreamTime) ||
+    !Number.isInteger(days) ||
+    days < 1 ||
+    days > 7
+  )
+    return null;
+  const weekday = serverWeekday(role.dailyTask.dailyTime);
+  if (!config.dreamUnlock.some((start) => (weekday - start + 7) % 7 < days))
+    return "今天未开放";
+  const begin = role.dungeon?.beginTime;
+  if (
+    !Number.isSafeInteger(begin) ||
+    begin < 0 ||
+    !Number.isFinite(serverTime) ||
+    serverTime <= 0 ||
+    begin * 1000 > serverTime
+  )
+    return null;
+  return serverTime - begin * 1000 < config.dreamTime * 1000
+    ? "本期已选将"
+    : "";
 }
 
 /**
@@ -325,7 +417,16 @@ export function getDailyArenaState(role) {
 }
 
 /** Read daily genie claims and free sweeps without treating saved tickets as a quota. */
-export function getDailyGenieState(role) {
+export function getDailyGenieState(role, config) {
+  const required = config?.genieUnlockLevel;
+  if (
+    !Number.isSafeInteger(required) ||
+    required < 1 ||
+    !Number.isSafeInteger(role?.levelId) ||
+    role.levelId < 0
+  )
+    return null;
+  if (role.levelId < required) return { unlocked: false };
   const dailyTime = role?.dailyTask?.dailyTime;
   const statistics = role?.statistics;
   const timestamps = role?.statisticsTime;
@@ -359,12 +460,25 @@ export function getDailyGenieState(role) {
   const count = statistics["genie:sweep:buy"] ?? 0;
   if (!Number.isInteger(count) || count < 0) return null;
   return {
+    unlocked: true,
     claimedTickets:
       timestamps["genie:sweep:buy"] >= dailyTime ? Math.min(count, 3) : 0,
-    freeSweeps: genieIds.map((genieId) => ({
-      genieId,
-      completed: timestamps[`genie:daily:free:${genieId}`] >= dailyTime,
-    })),
+    freeSweeps:
+      role.genie &&
+      typeof role.genie === "object" &&
+      !Array.isArray(role.genie) &&
+      genieIds.every(
+        (id) =>
+          role.genie[id] == null ||
+          (Number.isSafeInteger(role.genie[id]) && role.genie[id] >= -1),
+      )
+        ? genieIds
+            .filter((id) => role.genie[id] != null && role.genie[id] >= 0)
+            .map((genieId) => ({
+              genieId,
+              completed: timestamps[`genie:daily:free:${genieId}`] >= dailyTime,
+            }))
+        : null,
   };
 }
 

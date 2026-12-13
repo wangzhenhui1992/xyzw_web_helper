@@ -23,6 +23,10 @@ test("每日任务窄屏深色展示竞技场与灯神，未读取服务器时�
   await expect(tickets).toBeVisible();
   await expect(tickets).toContainText("×3");
   await expect(tickets).toContainText("状态未知");
+  const clubSignIn = page
+    .locator(".task-item")
+    .filter({ hasText: "俱乐部签到" });
+  await expect(clubSignIn).toContainText("状态未知");
   await expect(sweeps).toBeVisible();
   await expect(sweeps).toContainText("状态未知");
   const arena = page
@@ -57,6 +61,7 @@ test("每日竞技场显示独立三次进度，开关和状态按角色隔离",
         },
         DayLimitConf: { 1: { id: 1, limit: 20 } },
         WeekLimitConf: { 1: { id: 1, limit: 100 } },
+        ModuleConf: { 10034: { condition: [{ type: 1, value: 3001 }] } },
       },
     }),
   );
@@ -76,6 +81,9 @@ test("每日竞技场显示独立三次进度，开关和状态按角色隔离",
         id,
         {
           role: {
+            levelId: id === "role-a" ? 3001 : 3000,
+            legionId: id === "role-a" ? 42 : 0,
+            genie: id === "role-a" ? { 1: 0 } : {},
             dailyTask: { dailyTime: 1700000000, complete: { 13: -1 } },
             statistics: { "area:arena:last": id === "role-a" ? 1 : 0 },
             statisticsTime: { "area:arena:last": 1700000010 },
@@ -106,15 +114,26 @@ test("每日竞技场显示独立三次进度，开关和状态按角色隔离",
   ).toBeVisible();
   await page.evaluate(() => window.__refreshArenaSnapshot());
   await expect(arena).toContainText("1/3");
+  const clubSignIn = page
+    .locator(".task-item")
+    .filter({ hasText: "俱乐部签到" });
+  await expect(clubSignIn).toContainText("待签到");
+  const sweeps = page
+    .locator(".task-item")
+    .filter({ hasText: "每日灯神免费扫荡" });
+  await expect(sweeps).toContainText("0/1");
   await expect(arena).toContainText("未完成");
   await expect(official).toContainText("1/1");
   await expect(official).toContainText("已领奖");
 
   await page.evaluate(() => {
     window.__arenaSnapshots["role-a"].role.statistics["area:arena:last"] = 3;
+    window.__arenaSnapshots["role-a"].role.statisticsTime["legion:sign:in"] =
+      1700000010;
   });
   await page.evaluate(() => window.__refreshArenaSnapshot());
   await expect(arena).toContainText("3/3");
+  await expect(clubSignIn).toContainText("已签到");
   await expect(arena).toContainText("已完成");
 
   await page.keyboard.press("Escape");
@@ -125,6 +144,8 @@ test("每日竞技场显示独立三次进度，开关和状态按角色隔离",
   ).toBeVisible();
   await page.evaluate(() => window.__refreshArenaSnapshot());
   await expect(arena).toContainText("0/3");
+  await expect(clubSignIn).toContainText("未加入俱乐部");
+  await expect(sweeps).toContainText("未开启");
   await page
     .getByRole("dialog")
     .getByRole("button", { name: "任务设置", exact: true })

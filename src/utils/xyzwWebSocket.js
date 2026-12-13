@@ -26,6 +26,7 @@ const errorCodeMap = {
   200400: "操作太快，请稍后再试",
   200760: "您当前看到的界面已发生变化，请重新登录",
   2300190: "今天已经签到过了",
+  2600040: "已经选择过上阵咸将了",
   2300370: "俱乐部商品购买数量超出上限",
   400000: "物品不存在",
   1500020: "能量不足",
@@ -192,7 +193,7 @@ export function registerDefaultCommands(reg) {
     // 商店
     .register("store_goodslist", { storeId: 1 })
     .register("store_buy", { goodsId: 1 })
-    .register("store_purchase", { goodsId: 1 })
+    .register("store_purchase")
     .register("store_refresh", { storeId: 1 })
     .register("store_getpurchase")
     .register("store_setpurchase", {

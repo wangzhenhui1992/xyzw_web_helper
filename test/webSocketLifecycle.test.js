@@ -69,6 +69,17 @@ async function createClient(file, exportName) {
   return { client, timers, intervals, errors };
 }
 
+test("black market list purchase encodes an empty body without a default goods ID", async () => {
+  const { client } = await createClient(
+    "xyzwWebSocket.js",
+    "XyzwWebSocketClient",
+  );
+  assert.deepEqual(
+    { ...client.registry.build("store_purchase", 0, 1, {}).body },
+    {},
+  );
+});
+
 test("weird tower legion reward sends its own command and resolves its response", async () => {
   const { client, timers } = await createClient(
     "xyzwWebSocket.js",
