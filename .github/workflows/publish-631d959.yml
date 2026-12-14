@@ -1,0 +1,24 @@
+name: Publish prebuilt frontend 631d959
+on:
+  push:
+    tags:
+      - bundle-631d959da7d664ef411dfd76a461d92a147ae571
+permissions:
+  contents: write
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and publish the build for work
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo '72175c5f61e1ccdfc10e11315ca93189ca8eea56efc30fdb9b95cb9bd05654ea  dist.tar.gz' | sha256sum -c -
+          gh release create web-631d959da7d664ef411dfd76a461d92a147ae571 dist.tar.gz \
+            --target 631d959da7d664ef411dfd76a461d92a147ae571 \
+            --title 'work 631d959 · 小内存服务器预构建包' \
+            --prerelease --latest=false --notes-file .github/frontend-release.md
