@@ -121,7 +121,24 @@ src/
 
 在 macOS 或 Linux 上，在仓库根目录运行 `./start.command` 或 `pnpm start`。看到“后台服务已启动”后即可关闭终端，服务会继续运行。启动时会打印访问地址，默认端口为 3000。重复执行会显示已运行的服务 PID。macOS 也支持双击 [start.command](start.command)，启动后会自动打开浏览器。
 
-后台启动会先构建前端，再提供静态页面和现有登录代理。前端服务短暂掉线又恢复时，浏览器会保留当前页面。拉取新版代码后，先保存好页面中的输入，再运行 `./start.command stop && ./start.command`。看到启动成功后刷新浏览器即可使用新版。开发时需要代码热更新，可运行 `pnpm run dev`。
+后台启动提供静态页面和现有登录代理。脚本会复用与当前 Git 提交匹配的 `dist/`。官方仓库的干净前端代码还可自动下载该提交的 GitHub Release 构建包。普通启动在缺少可用构建时会在本机编译。前端服务短暂掉线又恢复时，浏览器会保留当前页面。拉取新版代码后，先保存好页面中的输入，再运行 `./start.command stop && ./start.command`。看到启动成功后刷新浏览器即可使用新版。开发时需要代码热更新，可运行 `pnpm run dev`。
+
+小内存服务器可使用免编译模式。它只使用当前版本的预构建页面，下载失败时会给出提示。首次运行仍按锁文件安装预览服务的依赖，服务端口为 3000。
+
+```bash
+git pull --ff-only origin work
+./start.command stop && ./start.command prebuilt
+```
+
+服务器无法访问 GitHub Release 时，可在另一台机器下载这个提交的 `dist.tar.gz`，传到服务器项目目录，再运行 `./start.command prebuilt ./dist.tar.gz`。脚本会逐文件校验，成功后替换旧页面。后续重启直接执行 `./start.command prebuilt`。
+
+也可在内存充足的机器检出相同提交，确认前端源码干净后自行打包。
+
+```bash
+corepack pnpm install --frozen-lockfile
+bash scripts/prepare-frontend.sh build
+tar -czf dist.tar.gz dist
+```
 
 ```bash
 tail -f logs/vite.log   # 查看后台日志，Ctrl+C 退出查看

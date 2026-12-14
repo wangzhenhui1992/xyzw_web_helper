@@ -48,11 +48,15 @@ case "$*" in
     echo build >> commands
     while [ -f hold-build ]; do sleep 0.1; done
     if [ -f fail-build ]; then
+      mkdir -p dist
+      echo "partial build" > dist/index.html
+      echo "partial asset" > dist/partial.js
       echo "fixture build failed" >&2
       exit 1
     fi
-    mkdir -p dist
-    echo built > dist/index.html ;;
+    mkdir -p dist/assets
+    echo '<script type="module" src="/assets/app.js"></script>' > dist/index.html
+    echo 'console.log("local build");' > dist/assets/app.js ;;
   *) exit 2 ;;
 esac
 `;
@@ -63,6 +67,13 @@ function launcherFixture(t) {
   const file = (...parts) => path.join(root, ...parts);
   const script = file("start.command");
   copyFileSync(new URL("../start.command", import.meta.url), script);
+  mkdirSync(file("scripts"));
+  for (const name of ["prepare-frontend.sh", "frontend-build.mjs"]) {
+    copyFileSync(
+      new URL(`../scripts/${name}`, import.meta.url),
+      file("scripts", name),
+    );
+  }
   writeFileSync(file(".nvmrc"), process.versions.node.split(".")[0]);
   mkdirSync(file("bin"));
   symlinkSync(process.execPath, file("bin", "node"));
@@ -193,6 +204,8 @@ test(
       return true;
     });
     assert.equal(read("commands"), "build\n");
+    assert.equal(read("dist", "index.html"), "previous build");
+    assert.ok(!existsSync(file("dist", "partial.js")));
     assert.ok(!existsSync(pidFile));
   },
 );
@@ -225,5 +238,206 @@ test(
     await run("stop");
     assert.equal(read("stopped"), String(dev.pid));
     assert.ok(!existsSync(pidFile));
+  },
+);
+
+const origin = "https://github.com/wangzhenhui1992/xyzw_web_helper";
+const fakeCurl = `#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --output|-o) shift; output=$1 ;;
+    https://*) url=$1 ;;
+  esac
+  shift
+done
+echo "$url" >> "$FIXTURE_REQUESTS"
+if [ ! -f "$FIXTURE_ARCHIVE" ]; then
+  printf 404
+  exit 22
+fi
+cp "$FIXTURE_ARCHIVE" "$output" || exit 1
+printf 200
+`;
+
+async function prebuiltFixture(t) {
+  const f = launcherFixture(t);
+  const git = (...args) => execute("git", args, { cwd: f.root });
+  const archive = f.file("release", "dist.tar.gz");
+  mkdirSync(f.file("release"));
+  f.env.FIXTURE_ARCHIVE = archive;
+  f.env.FIXTURE_REQUESTS = f.file("release", "requests");
+  writeFileSync(f.file("bin", "curl"), fakeCurl, { mode: 0o755 });
+  writeFileSync(
+    f.file(".gitignore"),
+    "release/\nbin/\nnode_modules/\ndist/\nlogs/\npids/\ncommands\nstarts\nstopped\n",
+  );
+  await git("init", "--quiet");
+  await git("remote", "add", "origin", `${origin}.git`);
+  await git("add", ".gitignore", ".nvmrc", "start.command", "scripts");
+  await git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=test@example.org",
+    "-c",
+    "commit.gpgsign=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "commit",
+    "--quiet",
+    "-m",
+    "Synthetic release",
+  );
+  const revision = (await git("rev-parse", "HEAD")).stdout.trim();
+  const releaseDir = f.file("release", "dist");
+  const pack = async (stamp, damage) => {
+    mkdirSync(path.join(releaseDir, "assets"), { recursive: true });
+    writeFileSync(
+      path.join(releaseDir, "index.html"),
+      '<script type="module" src="/assets/app.js"></script>',
+    );
+    writeFileSync(
+      path.join(releaseDir, "assets", "app.js"),
+      "/* from release */",
+    );
+    const lazyAsset = path.join(releaseDir, "assets", "lazy.js");
+    writeFileSync(lazyAsset, "/* lazy module */");
+    await execute(process.execPath, [
+      f.file("scripts", "frontend-build.mjs"),
+      "stamp",
+      releaseDir,
+      stamp,
+    ]);
+    if (damage === "missing entry asset")
+      rmSync(path.join(releaseDir, "assets", "app.js"));
+    if (damage === "changed lazy asset")
+      writeFileSync(lazyAsset, "/* wrong bytes */");
+    await execute("tar", ["-czf", archive, "-C", f.file("release"), "dist"]);
+  };
+  return { ...f, archive, revision, pack };
+}
+
+test(
+  "prebuilt installs the exact HEAD release, then starts offline from its cache",
+  shellTest,
+  async (t) => {
+    const { file, run, read, pack, archive, revision } =
+      await prebuiltFixture(t);
+    await pack(revision);
+    await run("prebuilt");
+    assert.equal(read("dist", ".xyzw-revision").trim(), revision);
+    assert.equal(read("dist", "assets", "app.js"), "/* from release */");
+    const request = `${origin}/releases/download/web-${revision}/dist.tar.gz\n`;
+    assert.equal(read("release", "requests"), request);
+    await run("stop");
+
+    // The app entry remains intact, but a missing lazy chunk needs a fresh release.
+    rmSync(file("dist", "assets", "lazy.js"));
+    await run("prebuilt");
+    assert.equal(read("dist", "assets", "lazy.js"), "/* lazy module */");
+    assert.equal(read("release", "requests"), request.repeat(2));
+    await run("stop");
+    rmSync(archive);
+    await run("prebuilt");
+    assert.equal(read("release", "requests"), request.repeat(2));
+    assert.doesNotMatch(read("commands"), /^build$/m);
+    assert.ok(existsSync(file("pids", "vite.pid")));
+    await run("stop");
+  },
+);
+
+test(
+  "prebuilt can reuse a complete local build of the same clean revision",
+  shellTest,
+  async (t) => {
+    const { file, run, read, revision } = await prebuiltFixture(t);
+    await run("start");
+    await run("stop");
+    assert.equal(read("dist", ".xyzw-revision").trim(), revision);
+    const downloadsAfterBuild = existsSync(file("release", "requests"))
+      ? read("release", "requests")
+      : "";
+    await run("prebuilt");
+    assert.equal(
+      read("commands")
+        .split("\n")
+        .filter((cmd) => cmd === "build").length,
+      1,
+    );
+    assert.equal(
+      existsSync(file("release", "requests"))
+        ? read("release", "requests")
+        : "",
+      downloadsAfterBuild,
+    );
+    await run("stop");
+    mkdirSync(file("src"));
+    writeFileSync(file("src", "app.js"), "/* local frontend edit */");
+    const commands = read("commands");
+    await assert.rejects(run("prebuilt"));
+    assert.equal(read("commands"), commands);
+  },
+);
+
+test(
+  "missing or invalid prebuilt releases leave the existing dist intact without building",
+  shellTest,
+  async (t) => {
+    const { file, run, read, pack, archive, pidFile, revision } =
+      await prebuiltFixture(t);
+    mkdirSync(file("dist"));
+    writeFileSync(file("dist", "index.html"), "previous deployment");
+    for (const fault of [
+      "missing",
+      "damaged",
+      "wrong revision",
+      "missing entry asset",
+      "changed lazy asset",
+    ]) {
+      if (fault === "damaged") writeFileSync(archive, "not a gzip archive");
+      if (fault === "wrong revision") await pack("0".repeat(40));
+      if (fault === "missing entry asset" || fault === "changed lazy asset")
+        await pack(revision, fault);
+      await assert.rejects(run("prebuilt"));
+      assert.equal(read("dist", "index.html"), "previous deployment", fault);
+      assert.ok(!existsSync(file("commands")), fault);
+      assert.ok(!existsSync(pidFile), fault);
+    }
+  },
+);
+
+test(
+  "prebuilt imports a local archive without downloading or replacing dist on error",
+  shellTest,
+  async (t) => {
+    const { file, run, read, pack, archive, pidFile, revision } =
+      await prebuiltFixture(t);
+    mkdirSync(file("dist", "assets"), { recursive: true });
+    writeFileSync(file("dist", "index.html"), "old page");
+    writeFileSync(file("dist", "assets", "old.js"), "old asset");
+    const assertOldDist = () => {
+      assert.equal(read("dist", "index.html"), "old page");
+      assert.equal(read("dist", "assets", "old.js"), "old asset");
+      assert.ok(!existsSync(file("commands")));
+      assert.ok(!existsSync(pidFile));
+    };
+
+    // Even with a release available, a missing explicit archive must fail locally.
+    await pack(revision);
+    await assert.rejects(run("prebuilt", file("missing.tar.gz")));
+    assertOldDist();
+    await pack("0".repeat(40));
+    await assert.rejects(run("prebuilt", archive));
+    assertOldDist();
+
+    await pack(revision);
+    await run("prebuilt", archive);
+    assert.equal(read("dist", ".xyzw-revision").trim(), revision);
+    assert.equal(read("dist", "assets", "app.js"), "/* from release */");
+    assert.ok(!existsSync(file("dist", "assets", "old.js")));
+    assert.ok(!existsSync(file("release", "requests")));
+    assert.doesNotMatch(read("commands"), /^build$/m);
+    assert.ok(existsSync(pidFile));
+    await run("stop");
   },
 );

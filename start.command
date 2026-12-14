@@ -16,7 +16,12 @@ is_project_vite() {
   [[ "${2:-}" != preview && "$cmd" == "node $vite_cli --strictPort" ]]
 }
 
-if [[ "${1:-start}" == start ]]; then
+mode=${1:-start}
+if (( $# > 2 )) || [[ $# == 2 && "$mode" != prebuilt ]]; then
+  echo "用法：./start.command [start|prebuilt [dist.tar.gz]|stop]" >&2
+  exit 2
+fi
+if [[ "$mode" == start || "$mode" == prebuilt ]]; then
   # 两个启动器同时写 dist 时，后一次构建会清空前一次的文件。
   mkdir -p pids
   marker=pids/.vite-start.$$
@@ -45,7 +50,7 @@ pid=""
 if [[ -f "$pid_file" ]]; then
   IFS= read -r pid < "$pid_file" || true
 fi
-case "${1:-start}" in
+case "$mode" in
   stop)
     if ! is_project_vite "$pid"; then
       echo "后台服务未运行。"
@@ -65,7 +70,7 @@ case "${1:-start}" in
     echo "服务仍在停止中（PID $pid），请查看 $log_file。" >&2
     exit 1
     ;;
-  start)
+  start|prebuilt)
     if is_project_vite "$pid" preview; then
       echo "后台服务已运行（PID $pid）。日志：$log_file"
       exit 0
@@ -75,7 +80,7 @@ case "${1:-start}" in
       exit 0
     fi
     ;;
-  *) echo "用法：./start.command [start|stop]" >&2; exit 2 ;;
+  *) echo "用法：./start.command [start|prebuilt [dist.tar.gz]|stop]" >&2; exit 2 ;;
 esac
 
 node_major=$(cat .nvmrc)
@@ -90,8 +95,7 @@ if [[ "$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null)" != "$node_m
 fi
 
 corepack pnpm install --frozen-lockfile
-echo "正在构建页面，完成后将在后台提供访问。"
-corepack pnpm run build
+bash scripts/prepare-frontend.sh "$mode" "${2:-}"
 mkdir -p logs pids
 startup_log=$(mktemp logs/.vite-start.XXXXXXXX)
 echo "正在启动 Vite，启动日志：$startup_log"
