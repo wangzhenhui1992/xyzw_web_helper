@@ -119,9 +119,14 @@ src/
 
 ### 安装与运行
 
-在 macOS 上，双击仓库根目录的 [start.command](start.command)，或在该目录运行 `./start.command`。脚本会使用 Node.js 24 和 Corepack，按锁文件安装依赖后启动前端并自动打开浏览器。已有 nvm 时，脚本会按 `.nvmrc` 切换或安装 Node.js。首次安装需要联网。使用期间保持终端窗口打开，按 `Ctrl+C` 停止服务。
+在 macOS 或 Linux 上，在仓库根目录运行 `./start.command` 或 `pnpm start`。看到“后台服务已启动”后即可关闭终端，服务会继续运行。启动时会打印访问地址，默认端口为 3000。重复执行会显示已运行的服务 PID。macOS 也支持双击 [start.command](start.command)，启动后会自动打开浏览器。
 
-使用 `.nvmrc` 指定的 Node.js 24 和 `package.json` 固定的 pnpm 10.19.0。在仓库根目录执行：
+```bash
+tail -f logs/vite.log   # 查看后台日志，Ctrl+C 退出查看
+./start.command stop   # 停止后台服务
+```
+
+启动脚本使用 Node.js 24 和 Corepack，按锁文件安装依赖，首次安装需要联网。已有 nvm 时，脚本会按 `.nvmrc` 切换或安装 Node.js。需要在前台开发时，可使用项目固定的 pnpm 10.19.0：
 
 ```bash
 corepack enable

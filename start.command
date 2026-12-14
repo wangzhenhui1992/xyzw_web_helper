@@ -2,6 +2,51 @@
 set -e
 
 cd "$(dirname "$0")"
+vite_cli="$(pwd -P)/node_modules/vite/bin/vite.js"
+pid_file=pids/vite.pid
+log_file=logs/vite.log
+
+# 核对本仓库的 Vite 命令，忽略上一次运行留下的失效 PID。
+is_project_vite() {
+  local cmd
+  [[ "$1" =~ ^[1-9][0-9]*$ ]] || return 1
+  cmd=$(ps -ww -p "$1" -o command=) || return 1
+  [[ "$cmd" == "node $vite_cli --strictPort" || "$cmd" == "node $vite_cli --strictPort --open" ]]
+}
+
+pid=""
+if [[ -f "$pid_file" ]]; then
+  IFS= read -r pid < "$pid_file" || true
+fi
+case "${1:-start}" in
+  stop)
+    if ! is_project_vite "$pid"; then
+      echo "后台服务未运行。"
+      exit 0
+    fi
+    kill -TERM "$pid"
+    for ((i=0; i<100; i++)); do
+      if ! is_project_vite "$pid"; then
+        if [[ -f "$pid_file" && "$(<"$pid_file")" == "$pid" ]]; then
+          rm -f "$pid_file"
+        fi
+        echo "后台服务已停止。"
+        exit 0
+      fi
+      sleep 0.1
+    done
+    echo "服务仍在停止中（PID $pid），请查看 $log_file。" >&2
+    exit 1
+    ;;
+  start)
+    if is_project_vite "$pid"; then
+      echo "后台服务已运行（PID $pid）。日志：$log_file"
+      exit 0
+    fi
+    ;;
+  *) echo "用法：./start.command [start|stop]" >&2; exit 2 ;;
+esac
+
 node_major=$(cat .nvmrc)
 if [[ "$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null)" != "$node_major" ]]; then
   export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
@@ -14,7 +59,48 @@ if [[ "$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null)" != "$node_m
 fi
 
 corepack pnpm install --frozen-lockfile
+mkdir -p logs pids
+startup_log=$(mktemp logs/.vite-start.XXXXXXXX)
+vite_args=(--strictPort)
 if [[ "$OSTYPE" == darwin* ]]; then
-  exec corepack pnpm run dev --open
+  vite_args+=(--open)
 fi
-exec corepack pnpm run dev
+
+# 建立独立会话，关闭终端时 Vite 和它启动的子进程可以继续运行。
+# CI 模式让 Vite 忽略标准输入结束事件。
+pid=$(CI=true node --input-type=commonjs -e '
+  const { spawn } = require("node:child_process");
+  const child = spawn("node", process.argv.slice(1), {
+    detached: true,
+    stdio: ["ignore", 2, 2],
+  });
+  child.once("spawn", () => {
+    console.log(child.pid);
+    child.unref();
+  });
+' "$vite_cli" "${vite_args[@]}" 2>"$startup_log")
+trap 'if is_project_vite "$pid"; then kill -TERM "$pid" 2>/dev/null || true; fi' EXIT
+trap 'exit 1' HUP INT TERM
+address_pattern='(Local|Network):.*https?://'
+for ((i=0; i<300; i++)); do
+  if ! is_project_vite "$pid"; then
+    break
+  fi
+  if grep -Eq "$address_pattern" "$startup_log"; then
+    # 只有成功监听的实例能发布自己的日志和 PID。
+    mv -f "$startup_log" "$log_file"
+    printf '%s\n' "$pid" > "$pid_file.$pid"
+    mv -f "$pid_file.$pid" "$pid_file"
+    trap - EXIT HUP INT TERM
+    grep -Em1 "$address_pattern" "$log_file"
+    echo "后台服务已启动（PID $pid），可以关闭终端。"
+    echo "查看日志：tail -f $log_file"
+    echo "停止服务：./start.command stop"
+    exit 0
+  fi
+  sleep 0.2
+done
+
+cat "$startup_log" >&2
+echo "后台服务启动失败。日志：$startup_log" >&2
+exit 1
