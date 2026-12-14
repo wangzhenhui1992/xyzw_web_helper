@@ -488,6 +488,13 @@
                 >
                   逐鹿盐山竞猜
                 </n-button>
+                <n-button
+                  size="small"
+                  :disabled="isRunning || selectedTokens.length === 0"
+                  @click="batchApexVote()"
+                >
+                  逐鹿盐山助威（每号用完鼓槌）
+                </n-button>
               </n-space>
             </n-tab-pane>
             <n-tab-pane name="baoku" tab="宝库">
@@ -852,6 +859,13 @@
               />
             </div>
             <div class="switch-row">
+              <span class="switch-label">盐山自动助威（用完鼓槌）</span>
+              <n-switch
+                v-model:value="currentSettings.apexVoteEnable"
+                aria-label="盐山自动助威"
+              />
+            </div>
+            <div class="switch-row">
               <span class="switch-label">开宝箱</span
               ><n-switch v-model:value="currentSettings.openBox" />
             </div>
@@ -942,6 +956,13 @@
               <n-switch
                 v-model:value="currentTemplate.apexGuessEnable"
                 aria-label="盐山自动竞猜"
+              />
+            </div>
+            <div class="switch-row">
+              <span class="switch-label">盐山自动助威（用完鼓槌）</span>
+              <n-switch
+                v-model:value="currentTemplate.apexVoteEnable"
+                aria-label="盐山自动助威"
               />
             </div>
             <div class="switch-row">
@@ -6200,7 +6221,7 @@ const tasksFootball = createTasksFootball(createTaskDeps());
 const { batchFootballBet } = tasksFootball;
 
 const tasksApex = createTasksApex(createTaskDeps());
-const { batchApexGuess } = tasksApex;
+const { batchApexGuess, batchApexVote } = tasksApex;
 
 const tasksCampChallenge = createTasksCampChallenge(createTaskDeps());
 const { batchCampChallenge, batchCampChallengePet, batchCampClaimTasks } =

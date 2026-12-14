@@ -19,15 +19,25 @@ test.beforeEach(async ({ page }) => {
     const store = [...pinia._s.values()].find(
       (entry) => typeof entry.sendGetRoleInfo === "function",
     );
-    const picked = [];
+    const roles = Object.fromEntries(
+      ["role-a", "role-b"].map((id) => [
+        id,
+        { guessMap: {}, voteMap: {}, voteItemCnt: id === "role-a" ? 3 : 5 },
+      ]),
+    );
     window.__apexWrites = [];
+    window.__apexVotes = [];
     window.__apexRightLeads = false;
+    window.__apexAddDrums = (id, quantity) => {
+      roles[id].voteItemCnt += quantity;
+    };
     store.sendMessageWithPromise = async (tokenId, cmd, params) => {
+      const role = roles[tokenId];
       if (cmd === "apex_getroleinfo") {
         return {
           apexRoleInfo: {
             resetTime: { season: 1, day: 260720 },
-            guessMap: picked.length ? { 20: [...picked] } : {},
+            ...structuredClone(role),
           },
         };
       }
@@ -54,7 +64,30 @@ test.beforeEach(async ({ page }) => {
       }
       if (cmd === "apex_guess") {
         window.__apexWrites.push({ tokenId, teamId: params.teamId });
-        picked.push(params.teamId);
+        (role.guessMap[20] ??= []).push(params.teamId);
+      }
+      if (cmd === "apex_getvotelist") {
+        const board = [
+          { teamId: "left", name: "左队", cheerCnt: 9, isOut: false },
+          {
+            teamId: "right",
+            name: "右队",
+            cheerCnt: window.__apexRightLeads ? 10 : 8,
+            isOut: false,
+          },
+          { teamId: "out", name: "已淘汰队", cheerCnt: 25, isOut: true },
+        ];
+        return {
+          apexVoteList: params.round === 1 ? board.slice(params.idx) : [],
+          last: true,
+        };
+      }
+      if (cmd === "apex_vote") {
+        const { round, teamId, voteCnt } = params;
+        window.__apexVotes.push({ tokenId, round, teamId, voteCnt });
+        role.voteItemCnt -= voteCnt;
+        const votes = (role.voteMap[round] ??= {});
+        votes[teamId] = { cnt: (votes[teamId]?.cnt ?? 0) + voteCnt };
       }
       if (cmd === "presetteam_getinfo")
         return { presetTeamInfo: { useTeamId: 1 } };
@@ -63,13 +96,11 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test("盐山自动竞猜按本次助威数选队并跳过平票", async ({ page }) => {
+test("盐山自动识别竞猜期，按最新助威数选队并跳过平票", async ({ page }) => {
   await page.getByRole("button", { name: "切换到 测试主号" }).click();
   await page.locator(".section-tabs").getByText("逐鹿盐山").click();
   const panel = page.locator(".apex-challenge-container");
   await panel.getByText("🎯 竞猜", { exact: true }).click();
-  await panel.locator(".toolbar .n-select").click();
-  await page.getByText("第1期", { exact: true }).click();
   const right = panel.locator(".team-block").filter({ hasText: "右队" });
   await expect(right).toContainText(/助威\s*8/, { timeout: 10000 });
 
@@ -87,7 +118,30 @@ test("盐山自动竞猜按本次助威数选队并跳过平票", async ({ page 
   ]);
 });
 
-test("从日常开启盐山竞猜后，一键补差只为开启的角色竞猜", async ({ page }) => {
+test("盐山自动识别助威期，用全部鼓槌助威最新人气最高的在赛队伍", async ({
+  page,
+}) => {
+  await page.getByRole("button", { name: "切换到 测试主号" }).click();
+  await page.locator(".section-tabs").getByText("逐鹿盐山").click();
+  const panel = page.locator(".apex-challenge-container");
+  await panel.getByText("📣 助威", { exact: true }).click();
+  const team = panel.locator(".vote-team-card").filter({ hasText: "右队" });
+  await expect(team).toContainText(/🔥\s*8/, { timeout: 10000 });
+  await page.evaluate(() => {
+    window.__apexRightLeads = true;
+    window.__apexAddDrums("role-a", 1);
+  });
+  await panel.getByRole("button", { name: /自动助威/ }).click();
+  await expect(team).toContainText("我助威 4 次", { timeout: 15000 });
+  await expect(panel.getByText(/全部鼓槌（当前\s*0\s*个）/)).toBeVisible();
+  expect(await page.evaluate(() => window.__apexVotes)).toEqual([
+    { tokenId: "role-a", round: 1, teamId: "right", voteCnt: 4 },
+  ]);
+  expect(await page.evaluate(() => window.__apexWrites)).toEqual([]);
+});
+
+test("日常一键补差按各角色独立保存的开关执行竞猜和助威", async ({ page }) => {
+  test.slow(); // 切换两个角色，完整运行三轮一键补差。
   const conditions = [1, 2, 3, 4, 5, 6, 7, 13, 12, 14];
   await page.route("**/data/version.json", (route) =>
     route.fulfill({ json: { version: "apex-daily-e2e" } }),
@@ -149,12 +203,17 @@ test("从日常开启盐山竞猜后，一键补差只为开启的角色竞猜",
     name: "盐山自动竞猜",
     exact: true,
   });
+  const voteSwitch = page.getByRole("switch", {
+    name: "盐山自动助威",
+    exact: true,
+  });
   const run = daily.getByRole("button", { name: "一键补差" });
   const primary = page.getByRole("button", { name: "切换到 测试主号" });
   const secondary = page.getByRole("button", { name: "切换到 测试小号" });
   await primary.click();
   await settingsButton.click();
   await expect(apexSwitch).toHaveAttribute("aria-checked", "false");
+  await expect(voteSwitch).toHaveAttribute("aria-checked", "false");
   await apexSwitch.click();
   await expect(apexSwitch).toHaveAttribute("aria-checked", "true");
   await page.keyboard.press("Escape");
@@ -162,15 +221,35 @@ test("从日常开启盐山竞猜后，一键补差只为开启的角色竞猜",
   await secondary.click();
   await settingsButton.click();
   await expect(apexSwitch).toHaveAttribute("aria-checked", "false");
+  await expect(voteSwitch).toHaveAttribute("aria-checked", "false");
+  await voteSwitch.click();
+  await expect(voteSwitch).toHaveAttribute("aria-checked", "true");
   await page.keyboard.press("Escape");
   await run.click();
-  await expect(page.getByRole("dialog")).toContainText("任务执行完成");
+  await expect(page.getByRole("dialog")).toContainText("任务执行完成", {
+    timeout: 15000,
+  });
   expect(await page.evaluate(() => window.__apexWrites)).toEqual([]);
+  const smallRoleVote = [
+    { tokenId: "role-b", round: 1, teamId: "left", voteCnt: 5 },
+  ];
+  expect(await page.evaluate(() => window.__apexVotes)).toEqual(smallRoleVote);
+  await page.keyboard.press("Escape");
+
+  // 同一期又获得鼓槌，重新补差仍须遵守已助威记录。
+  await page.evaluate(() => window.__apexAddDrums("role-b", 2));
+  await run.click();
+  await expect(page.getByRole("dialog")).toContainText("任务执行完成", {
+    timeout: 15000,
+  });
+  await expect(page.getByRole("dialog")).toContainText("已经助威过");
+  expect(await page.evaluate(() => window.__apexVotes)).toEqual(smallRoleVote);
   await page.keyboard.press("Escape");
 
   await primary.click();
   await settingsButton.click();
   await expect(apexSwitch).toHaveAttribute("aria-checked", "true");
+  await expect(voteSwitch).toHaveAttribute("aria-checked", "false");
   await page.keyboard.press("Escape");
   await run.click();
   await expect(page.getByRole("dialog")).toContainText("任务执行完成", {
@@ -182,4 +261,5 @@ test("从日常开启盐山竞猜后，一键补差只为开启的角色竞猜",
   expect(await page.evaluate(() => window.__apexWrites)).toEqual([
     { tokenId: "role-a", teamId: "left" },
   ]);
+  expect(await page.evaluate(() => window.__apexVotes)).toEqual(smallRoleVote);
 });

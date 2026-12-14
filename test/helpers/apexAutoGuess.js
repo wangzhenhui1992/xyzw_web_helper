@@ -21,7 +21,10 @@ export async function loadAutoGuess({
       "@/utils/apexRules": {
         ...apexRules,
         getCurrentSeason: () => 1,
-        getCurrentRounds: () => [1, 2, 3],
+        getOpenApexRounds: () =>
+          [1, 2, 3].filter((round) =>
+            apexRules.canGuessNow(getScheduleStatus(round * 10)),
+          ),
         getGuessTabs: (round) => [
           {
             stage,

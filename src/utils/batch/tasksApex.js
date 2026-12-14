@@ -1,3 +1,4 @@
+import { runApexAutoCheer } from "@/utils/apexAutoCheer";
 import { runApexAutoGuess } from "@/utils/apexAutoGuess";
 
 export function createTasksApex(deps) {
@@ -15,7 +16,7 @@ export function createTasksApex(deps) {
     currentRunningTokenId,
   } = deps;
 
-  const batchApexGuess = async () => {
+  const runBatch = async (actionName, run) => {
     if (isRunning.value || selectedTokens.value.length === 0) return;
     isRunning.value = true;
     shouldStop.value = false;
@@ -35,8 +36,8 @@ export function createTasksApex(deps) {
       tokenStatus.value[tokenId] = "running";
       let ownsSlot = false;
       try {
-        log("开始盐山自动竞猜", "info");
-        const result = await runApexAutoGuess({
+        log(`开始盐山自动${actionName}`, "info");
+        const result = await run({
           tokenId,
           ensureConnection: () =>
             ensureConnection(
@@ -58,13 +59,13 @@ export function createTasksApex(deps) {
             ? "stopped"
             : "completed";
         log(
-          `竞猜结束，成功 ${result.successCount} 场，跳过 ${result.skipCount}，失败 ${result.failCount}`,
+          `${actionName}结束，成功 ${result.successCount}，跳过 ${result.skipCount}，失败 ${result.failCount}`,
           result.stopped || result.failCount ? "warning" : "success",
         );
       } catch (error) {
         tokenStatus.value[tokenId] = error.interrupted ? "stopped" : "failed";
         log(
-          `盐山自动竞猜中止：${error.message}`,
+          `盐山自动${actionName}中止：${error.message}`,
           error.interrupted ? "warning" : "error",
         );
       } finally {
@@ -84,15 +85,22 @@ export function createTasksApex(deps) {
         (id) => tokenStatus.value[id] === "failed",
       ).length;
       if (failed)
-        message.warning(`批量逐鹿盐山竞猜结束，${failed} 个账号有失败记录`);
+        message.warning(
+          `批量逐鹿盐山${actionName}结束，${failed} 个账号有失败记录`,
+        );
       else if (tokenIds.some((id) => tokenStatus.value[id] === "stopped"))
-        message.warning("部分或全部账号的盐山自动竞猜已停止，请查看任务日志");
-      else message.success("批量逐鹿盐山竞猜结束");
+        message.warning(
+          `部分或全部账号的盐山自动${actionName}已停止，请查看任务日志`,
+        );
+      else message.success(`批量逐鹿盐山${actionName}结束`);
     } finally {
       isRunning.value = false;
       currentRunningTokenId.value = null;
     }
   };
 
-  return { batchApexGuess };
+  return {
+    batchApexGuess: () => runBatch("竞猜", runApexAutoGuess),
+    batchApexVote: () => runBatch("助威", runApexAutoCheer),
+  };
 }

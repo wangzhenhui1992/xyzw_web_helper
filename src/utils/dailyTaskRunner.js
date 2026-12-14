@@ -1,3 +1,4 @@
+import { runApexAutoCheer } from "@/utils/apexAutoCheer";
 import { runApexAutoGuess } from "@/utils/apexAutoGuess";
 import {
   clubSignInStatus,
@@ -193,6 +194,7 @@ export class DailyTaskRunner {
         blackMarketPurchase: true,
         freeGachaEnable: true,
         apexGuessEnable: false,
+        apexVoteEnable: false,
         claimGenieTickets: true,
         genieSweepEnable: true,
       };
@@ -778,29 +780,32 @@ export class DailyTaskRunner {
     }
 
     // 5. 免费活动
-    if (settings.apexGuessEnable === true) {
+    for (const [enabled, name, run] of [
+      [settings.apexGuessEnable, "盐山自动竞猜", runApexAutoGuess],
+      [settings.apexVoteEnable, "盐山自动助威", runApexAutoCheer],
+    ]) {
+      if (enabled !== true) continue;
       taskList.push({
-        name: "盐山自动竞猜",
+        name,
         execute: async () => {
-          const { successCount, skipCount, failCount, stopped } =
-            await runApexAutoGuess({
-              tokenId,
-              send: (cmd, params, timeout) =>
-                this.sendRequest(tokenId, () =>
-                  this.tokenStore.sendMessageWithPromise(
-                    tokenId,
-                    cmd,
-                    params,
-                    timeout,
-                  ),
+          const { successCount, skipCount, failCount, stopped } = await run({
+            tokenId,
+            send: (cmd, params, timeout) =>
+              this.sendRequest(tokenId, () =>
+                this.tokenStore.sendMessageWithPromise(
+                  tokenId,
+                  cmd,
+                  params,
+                  timeout,
                 ),
-              shouldStop: () => !!this.callbacks?.shouldStop?.(),
-              onLog: (text, type) => this.log(text, type),
-            });
+              ),
+            shouldStop: () => !!this.callbacks?.shouldStop?.(),
+            onLog: (text, type) => this.log(text, type),
+          });
           this.throwIfInterrupted(tokenId);
           const incomplete = stopped || failCount > 0;
           this.log(
-            `盐山自动竞猜：成功 ${successCount}，跳过 ${skipCount}，失败 ${failCount}`,
+            `${name}：成功 ${successCount}，跳过 ${skipCount}，失败 ${failCount}`,
             incomplete ? "warning" : "info",
           );
           if (incomplete) return false;

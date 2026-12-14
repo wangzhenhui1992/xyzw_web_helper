@@ -122,6 +122,7 @@ export const defaultSettings = {
   openBox: true,
   arenaEnable: true,
   apexGuessEnable: false,
+  apexVoteEnable: false,
   claimHangUp: true,
   claimEmail: true,
   blackMarketPurchase: true,

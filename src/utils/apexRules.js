@@ -772,6 +772,17 @@ export function getGuessTabs(round, season, nowMs) {
 export const canGuessNow = (state) =>
   state === ApexScheduleStatus.Unlocked || state === ApexScheduleStatus.Locked;
 
+/** 返回当前能执行指定操作的期次。报名、阵容锁定等窗口对竞猜和助威的影响不同。 */
+export function getOpenApexRounds(action, season, nowMs) {
+  return getCurrentRounds(season, nowMs).filter((round) => {
+    if (action === "vote") return checkSupportInTime(round, season, nowMs);
+    return (
+      action === "guess" &&
+      getGuessTabs(round, season, nowMs).some((tab) => canGuessNow(tab.state))
+    );
+  });
+}
+
 /**
  * 单场是否已不可押（在 canGuessNow 基础上叠加客户端 _renderVsItem 的决赛判定：
  * 决赛阶段任一方胜负已定即停止押注）。
@@ -855,4 +866,14 @@ export function getSupportGroupId(groupMap, scheduleId) {
 export function getScheduleIdByStage(stage, round, season) {
   const conf = getRoundSchedules(round, season).find((c) => c.stage === stage);
   return conf ? conf.id : -1;
+}
+
+/** 当前助威榜所属赛程，供页面和自动助威读取同一个分组。 */
+export function getSupportScheduleId(round, season, nowMs) {
+  const stages = getStageInfoByRound(round, season, nowMs);
+  for (const stage of [ApexStageType.TaoTai, ApexStageType.ZhengShi]) {
+    if (stages[stage].isEnable)
+      return getScheduleIdByStage(stage, round, season);
+  }
+  return getGuessTabs(round, season, nowMs)[0]?.scheduleId ?? -1;
 }

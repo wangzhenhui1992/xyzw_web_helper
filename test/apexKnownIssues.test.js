@@ -62,6 +62,7 @@ function pageContext(responses) {
     season: { value: 1 },
     roleInfo: { value: { group: {} } },
     voteScheduleId: { value: 10 },
+    voteBoardRequest: 0,
     getSupportGroupId: () => 1,
     voteBoardComplete: { value: true },
     currentVoteBoard,
@@ -154,6 +155,36 @@ test("a complete or confirmed empty vote board replaces the previous board", asy
   assert.equal(page.context.voteBoardComplete.value, true);
 });
 
+test("a late vote board cannot overwrite the latest refresh for the same round", async () => {
+  const oldResponse = Promise.withResolvers();
+  const page = pageContext([oldResponse.promise, limited()]);
+  const previous = page.currentVoteBoard.value;
+  const oldRequest = page.fetchVoteBoard();
+  await page.fetchVoteBoard();
+  assert.equal(page.context.voteBoardComplete.value, false);
+
+  oldResponse.resolve({ apexVoteList: [{ teamId: "stale" }], last: true });
+  await oldRequest;
+  assert.equal(page.currentVoteBoard.value, previous);
+  assert.equal(page.context.voteBoardComplete.value, false);
+});
+
+function batchApexDeps(ids, sendMessageWithPromise) {
+  return {
+    selectedTokens: { value: ids },
+    tokens: { value: ids.map((id) => ({ id, name: id })) },
+    tokenStatus: { value: {} },
+    isRunning: { value: false },
+    shouldStop: { value: false },
+    ensureConnection: async () => {},
+    releaseConnectionSlot() {},
+    addLog() {},
+    message: { success() {}, warning() {} },
+    currentRunningTokenId: { value: null },
+    tokenStore: { closeWebSocketConnection() {}, sendMessageWithPromise },
+  };
+}
+
 test("batch guessing processes every open round when schedule windows overlap", async () => {
   const requests = [];
   const picks = [];
@@ -164,49 +195,83 @@ test("batch guessing processes every open round when schedule windows overlap", 
   });
   const { createTasksApex } = await loadModule(
     new URL("../src/utils/batch/tasksApex.js", import.meta.url),
-    { "@/utils/apexAutoGuess": autoGuess },
-  );
-  const deps = {
-    selectedTokens: { value: ["test"] },
-    tokens: { value: [{ id: "test", name: "test" }] },
-    tokenStatus: { value: {} },
-    isRunning: { value: false },
-    shouldStop: { value: false },
-    ensureConnection: async () => {},
-    releaseConnectionSlot() {},
-    connectionQueue: { active: 0 },
-    batchSettings: { maxActive: 1 },
-    addLog() {},
-    message: { success() {} },
-    currentRunningTokenId: { value: null },
-    tokenStore: {
-      closeWebSocketConnection() {},
-      async sendMessageWithPromise(id, cmd, params) {
-        assert.equal(id, "test");
-        if (cmd === "apex_getroleinfo")
-          return { apexRoleInfo: { guessMap: {} } };
-        if (cmd === "apex_getguesslist") {
-          requests.push(params.scheduleId);
-          return {
-            apexGuessList: [
-              [
-                { teamId: `a${params.scheduleId}`, cheerCnt: 2 },
-                { teamId: `b${params.scheduleId}`, cheerCnt: 1 },
-              ],
-            ],
-            last: true,
-          };
-        }
-        assert.equal(cmd, "apex_guess");
-        picks.push(params.teamId);
-        return {};
+    {
+      "@/utils/apexAutoGuess": autoGuess,
+      "@/utils/apexAutoCheer": {
+        runApexAutoCheer: () =>
+          assert.fail("guessing must not spend drumsticks"),
       },
     },
-  };
+  );
+  const deps = batchApexDeps(["test"], async (id, cmd, params) => {
+    assert.equal(id, "test");
+    if (cmd === "apex_getroleinfo") return { apexRoleInfo: { guessMap: {} } };
+    if (cmd === "apex_getguesslist") {
+      requests.push(params.scheduleId);
+      return {
+        apexGuessList: [
+          [
+            { teamId: `a${params.scheduleId}`, cheerCnt: 2 },
+            { teamId: `b${params.scheduleId}`, cheerCnt: 1 },
+          ],
+        ],
+        last: true,
+      };
+    }
+    assert.equal(cmd, "apex_guess");
+    picks.push(params.teamId);
+    return {};
+  });
   await createTasksApex(deps).batchApexGuess();
   assert.deepEqual(requests, [10, 20]);
   assert.deepEqual(picks, ["a10", "a20"]);
   assert.equal(deps.tokenStatus.value.test, "completed");
+  assert.equal(deps.isRunning.value, false);
+});
+
+test("batch cheering targets each selected account once and reports partial failure", async () => {
+  const ids = ["first", "second", "third"];
+  const reads = [];
+  const runs = [];
+  const deps = batchApexDeps(ids, async (id, cmd, params, timeout) => {
+    reads.push([id, cmd, params, timeout]);
+    return {};
+  });
+  const { createTasksApex } = await loadModule(
+    new URL("../src/utils/batch/tasksApex.js", import.meta.url),
+    {
+      "@/utils/apexAutoGuess": {
+        runApexAutoGuess: () => assert.fail("cheering must not submit guesses"),
+      },
+      "@/utils/apexAutoCheer": {
+        async runApexAutoCheer({ tokenId, round, ensureConnection, send }) {
+          runs.push([tokenId, round]);
+          await ensureConnection();
+          await send("apex_getroleinfo", {}, 8000);
+          return {
+            successCount: Number(tokenId === "first"),
+            skipCount: Number(tokenId === "second"),
+            failCount: Number(tokenId === "third"),
+            stopped: false,
+          };
+        },
+      },
+    },
+  );
+  await createTasksApex(deps).batchApexVote();
+  assert.deepEqual(
+    runs.toSorted(),
+    ids.map((id) => [id, undefined]),
+  );
+  assert.deepEqual(
+    reads.toSorted(),
+    ids.map((id) => [id, "apex_getroleinfo", {}, 8000]),
+  );
+  assert.deepEqual(deps.tokenStatus.value, {
+    first: "completed",
+    second: "completed",
+    third: "failed",
+  });
   assert.equal(deps.isRunning.value, false);
 });
 

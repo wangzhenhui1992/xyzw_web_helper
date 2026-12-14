@@ -9,7 +9,7 @@
         </NTag>
         <NSelect
           v-if="availableRounds.length"
-          v-model:value="selectedRound"
+          v-model:value="roundChoice"
           :options="roundOptions"
           size="small"
           style="width: 176px"
@@ -362,7 +362,9 @@
               按支持率自动竞猜
             </NButton>
             <span class="stage-date"
-              >每场选助威数较高的一方，平票或已押过则跳过。</span
+              >{{
+                roundChoice === "auto" ? "检查全部开放期" : "检查所选期"
+              }}，每场选助威数较高的一方，平票或已押过则跳过。</span
             >
           </NSpace>
           <NAlert
@@ -564,6 +566,35 @@
           size="small"
           style="margin-bottom: 12px"
         >
+          <NSpace
+            v-if="currentRounds.includes(selectedRound)"
+            align="center"
+            style="margin-bottom: 12px"
+          >
+            <NButton
+              size="small"
+              type="primary"
+              :disabled="!canAutoCheer"
+              :loading="!!autoCheerController"
+              @click="startAutoCheer"
+            >
+              自动助威（投入全部鼓槌）
+            </NButton>
+            <span class="stage-date">
+              {{
+                roundChoice === "auto" ? "按期号依次检查开放期" : "检查所选期"
+              }}，跳过已助威、空榜或榜首并列的期次。将全部鼓槌（当前
+              {{ supportItemCnt }} 个）投给首个可投期助威数最高的在赛队伍。
+            </span>
+          </NSpace>
+          <NAlert
+            v-if="autoCheerResult"
+            :type="autoCheerResult.type"
+            style="margin-bottom: 12px"
+            role="status"
+          >
+            {{ autoCheerResult.text }}
+          </NAlert>
           <NAlert
             v-if="!supportOpen"
             type="warning"
@@ -624,11 +655,12 @@
                   t.isOut ||
                   !supportOpen ||
                   selectedRoundEnded ||
+                  !!autoCheerController ||
                   voteLoading ||
                   actionCooldown.vote > 0
                 "
                 :loading="voteLoading"
-                @click="openVoteDialog(t.teamId, t.name, selectedRound)"
+                @click="openVoteDialog(t.teamId, t.name, t.round)"
               >
                 {{ t.isOut ? "已淘汰" : "🚀 助威" }}
               </NButton>
@@ -722,6 +754,7 @@ import {
  */
 import { computed, h, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { useTokenStore } from "@/stores/tokenStore";
+import { runApexAutoCheer } from "@/utils/apexAutoCheer";
 import { runApexAutoGuess } from "@/utils/apexAutoGuess";
 import {
   ApexAction,
@@ -748,16 +781,18 @@ import {
   getGuessTabs,
   getHistoryRounds,
   getInitialRound,
+  getOpenApexRounds,
   getRoundEndTime,
   getRoundPhase,
   getRoundSchedules,
   getScheduleConf,
-  getScheduleIdByStage,
+  getScheduleStatus,
   getSeasonConf,
   getStageInfoByRound,
   getStageName,
   getSupportGroupId,
   getSupportLevel,
+  getSupportScheduleId,
 } from "@/utils/apexRules";
 
 const tokenStore = useTokenStore();
@@ -878,6 +913,7 @@ const scheduleGroups = ref([]); // 历史赛程：期 -> 阶段 -> 场次
 const currentVoteBoard = ref([]); // 当前期助威榜
 /** 助威榜是否已完整拉取（被限流截断时为 false，下一次轮询自动补齐） */
 const voteBoardComplete = ref(true);
+let voteBoardRequest = 0;
 const currentBets = ref([]); // 当前期竞猜：按淘汰赛阶段分组
 
 /** 可查看的期号（真实规则） */
@@ -906,8 +942,30 @@ const supportItemCnt = computed(() => {
   return Number(roleInfo.value.apexRoleInfo?.voteItemCnt) || 0;
 });
 
-/** 当前选中的期号 */
-const selectedRound = ref(null);
+const roundChoice = ref("auto");
+const openGuessRounds = computed(() =>
+  getOpenApexRounds("guess", season.value, serverNowMs.value),
+);
+const openVoteRounds = computed(() =>
+  getOpenApexRounds("vote", season.value, serverNowMs.value),
+);
+const selectedRound = computed(() => {
+  if (!roleInfo.value.apexRoleInfo) return null;
+  if (availableRounds.value.includes(roundChoice.value))
+    return roundChoice.value;
+  const firstGuess = openGuessRounds.value[0];
+  const firstVote = openVoteRounds.value[0];
+  const preferred =
+    activeSubTab.value === "vote"
+      ? firstVote
+      : activeSubTab.value === "bet"
+        ? firstGuess
+        : (firstGuess ?? firstVote);
+  return (
+    preferred ??
+    getInitialRound(availableRounds.value, season.value, serverNowMs.value)
+  );
+});
 
 /** 当前期（已开始且末场未结束） */
 const currentRounds = computed(() => {
@@ -940,7 +998,7 @@ const selectedRoundEnded = computed(
 /** 期号下拉：按「当前期 / 历史期」分组（全部由配置推导，无硬编码） */
 const roundOptions = computed(() => {
   const toOption = (r) => ({ label: `第${r}期`, value: r });
-  const groups = [];
+  const groups = [{ label: "自动识别开放期", value: "auto" }];
   if (currentRounds.value.length) {
     groups.push({
       type: "group",
@@ -1130,7 +1188,7 @@ const currentSchedule = computed(() => {
   if (!selectedRound.value || season.value <= 0) return [];
   const list = getRoundSchedules(selectedRound.value, season.value);
   if (!list.length) return [];
-  const todayStr = roleResetTime.value?.day || "";
+  const todayStr = String(roleResetTime.value?.day || "");
   const todayCmp = todayStr
     ? `20${todayStr.slice(0, 2)}/${todayStr.slice(2, 4)}/${todayStr.slice(4, 6)}`
     : "";
@@ -1172,16 +1230,29 @@ const voteMaxCnt = ref(0);
 const pendingGuessTeamId = ref("");
 const autoGuessController = ref(null);
 const autoGuessResult = ref(null);
+const autoCheerController = ref(null);
+const autoCheerResult = ref(null);
 /** 竞猜 / 助威的服务端冷却倒计时（秒，0 = 可操作） */
 const actionCooldown = reactive({ guess: 0, vote: 0 });
 const canAutoGuess = computed(
   () =>
     isConnected.value &&
-    currentRounds.value.includes(selectedRound.value) &&
+    openGuessRounds.value.includes(selectedRound.value) &&
     pendingGuessTeamId.value === "" &&
     !autoGuessController.value &&
     actionCooldown.guess === 0 &&
-    currentBets.value.some((grp) => grp.canBet),
+    (roundChoice.value === "auto" ||
+      currentBets.value.some((grp) => grp.canBet)),
+);
+const canAutoCheer = computed(
+  () =>
+    isConnected.value &&
+    openVoteRounds.value.includes(selectedRound.value) &&
+    supportItemCnt.value >= 1 &&
+    !voteDialogVisible.value &&
+    !voteLoading.value &&
+    !autoCheerController.value &&
+    actionCooldown.vote === 0,
 );
 const cooldownTimer = { guess: null, vote: null };
 /** 正在分页中的阶段 scheduleId，避免轮询重建分组时重复拉取 */
@@ -1387,6 +1458,7 @@ const fetchPagedList = async ({
  */
 const fetchRoleInfo = async () => {
   const token = tokenStore.selectedToken;
+  const role = roleInfo.value;
   if (!token) return null;
   try {
     const res = await runApexAction(
@@ -1400,7 +1472,8 @@ const fetchRoleInfo = async () => {
         ),
       { maxRetry: 1 },
     );
-    if (tokenStore.selectedToken?.id !== token.id) return null;
+    if (tokenStore.selectedToken?.id !== token.id || roleInfo.value !== role)
+      return null;
     const ri = res?.apexRoleInfo;
     if (ri) {
       roleInfo.value.apexRoleInfo = ri;
@@ -1418,21 +1491,6 @@ const fetchRoleInfo = async () => {
     console.warn("apex_getroleinfo 失败:", e.message);
     return null;
   }
-};
-
-/** 选定默认期号（数据加载后调用） */
-const syncSelectedRound = () => {
-  const rounds = availableRounds.value;
-  if (!rounds.length) {
-    selectedRound.value = null;
-    return;
-  }
-  if (rounds.includes(selectedRound.value)) return;
-  selectedRound.value = getInitialRound(
-    rounds,
-    season.value,
-    serverNowMs.value,
-  );
 };
 
 /**
@@ -1716,6 +1774,9 @@ const fetchGuessHistory = async (stages) => {
  * records 自带真实 scheduleId，可跨阶段 / 跨期，经配置映射为 期 -> 阶段 -> 场次 三级结构。
  */
 const fetchScheduleHistory = async () => {
+  const tokenId = tokenStore.selectedToken?.id;
+  if (tokenId == null) return;
+  const role = roleInfo.value;
   fetchingSchedule.value = true;
   try {
     // 优先取玩家参与过的 scheduleId；无记录时取可查看期内状态非 None 的淘汰赛阶段
@@ -1740,16 +1801,18 @@ const fetchScheduleHistory = async () => {
         try {
           const res = await runApexAction(
             ApexAction.READ,
-            (queuedMs) =>
-              tokenStore.sendMessageWithPromise(
-                tokenStore.selectedToken.id,
+            (queuedMs) => {
+              if (role !== roleInfo.value) return;
+              return tokenStore.sendMessageWithPromise(
+                tokenId,
                 "apex_get64oppomap",
                 {
                   scheduleId: sid,
-                  groupId: Number(roleInfo.value.group?.[String(sid)] ?? 1),
+                  groupId: Number(role.group?.[String(sid)] ?? 1),
                 },
                 TIMEOUT_QUERY + queuedMs,
-              ),
+              );
+            },
             { maxRetry: 1 },
           );
           return (res?.apexRecords || []).map((rec) => {
@@ -1784,6 +1847,7 @@ const fetchScheduleHistory = async () => {
       })
     ).flat();
 
+    if (role !== roleInfo.value) return;
     const roundMap = new Map();
     for (const m of rawMatches) {
       if (!roundMap.has(m.round)) roundMap.set(m.round, new Map());
@@ -1812,7 +1876,7 @@ const fetchScheduleHistory = async () => {
   } catch (e) {
     console.warn("赛程获取失败:", e.message);
   } finally {
-    fetchingSchedule.value = false;
+    if (role === roleInfo.value) fetchingSchedule.value = false;
   }
 };
 
@@ -1820,21 +1884,9 @@ const fetchScheduleHistory = async () => {
  * 助威榜所属阶段的 scheduleId（等价客户端 apexScheduleData.currentScheduleId）：
  * 淘汰赛段优先，其次正式赛段；两者都没配置时用竞猜页签里的首个阶段兜底。
  */
-const voteScheduleId = computed(() => {
-  const round = selectedRound.value;
-  if (!round || season.value <= 0) {
-    return -1;
-  }
-  const info = stageInfo.value;
-  if (info?.[ApexStageType.TaoTai]?.isEnable) {
-    return getScheduleIdByStage(ApexStageType.TaoTai, round, season.value);
-  }
-  if (info?.[ApexStageType.ZhengShi]?.isEnable) {
-    return getScheduleIdByStage(ApexStageType.ZhengShi, round, season.value);
-  }
-  const tabs = getGuessTabs(round, season.value, serverNowMs.value);
-  return tabs.length ? tabs[0].scheduleId : -1;
-});
+const voteScheduleId = computed(() =>
+  getSupportScheduleId(selectedRound.value, season.value, serverNowMs.value),
+);
 
 /**
  * 当前期助威榜（真实接口 apex_getvotelist）。
@@ -1844,7 +1896,10 @@ const voteScheduleId = computed(() => {
 const fetchVoteBoard = async () => {
   const round = selectedRound.value;
   if (!round || season.value <= 0 || !tokenStore.selectedToken) return;
-  const groupId = getSupportGroupId(roleInfo.value.group, voteScheduleId.value);
+  const role = roleInfo.value;
+  const request = ++voteBoardRequest;
+  const scheduleId = voteScheduleId.value;
+  const groupId = getSupportGroupId(role.group, scheduleId);
   try {
     const { rows, complete } = await fetchPagedList({
       cmd: "apex_getvotelist",
@@ -1855,11 +1910,19 @@ const fetchVoteBoard = async () => {
     });
     // last=true 表示列表确实拉完；未拉完（含被限流截断）时保留已有结果，
     // 下一次轮询会继续补齐，避免界面停在半截数据上。
+    if (
+      role !== roleInfo.value ||
+      round !== selectedRound.value ||
+      scheduleId !== voteScheduleId.value ||
+      groupId !== getSupportGroupId(role.group, scheduleId) ||
+      request !== voteBoardRequest
+    )
+      return;
     voteBoardComplete.value = complete;
     if (!complete) return;
     currentVoteBoard.value = rows.map((t, i) => ({
       rank: i + 1,
-      teamId: t.teamId || "-",
+      teamId: t.teamId,
       name: t.name || "未知",
       cheerCnt: t.cheerCnt || 0,
       power: t.power || 0,
@@ -1875,15 +1938,24 @@ const fetchVoteBoard = async () => {
 
 // ==================== 操作 ====================
 
-const clearAutoGuess = () => {
+let actionScope = new AbortController();
+const resetManualActions = () => {
+  actionScope.abort();
+  actionScope = new AbortController();
+  voteDialogVisible.value = false;
+};
+const resetActions = () => {
+  resetManualActions();
   autoGuessController.value?.abort();
   autoGuessResult.value = null;
+  autoCheerController.value?.abort();
+  autoCheerResult.value = null;
 };
 
 const startAutoGuess = async () => {
   if (!canAutoGuess.value) return;
   const tokenId = tokenStore.selectedToken.id;
-  const round = selectedRound.value;
+  const round = roundChoice.value === "auto" ? undefined : selectedRound.value;
   const controller = new AbortController();
   const queriedStages = new Set();
   let lastIssue = "";
@@ -1954,6 +2026,50 @@ const startAutoGuess = async () => {
   }
 };
 
+const startAutoCheer = async () => {
+  if (!canAutoCheer.value) return;
+  const tokenId = tokenStore.selectedToken.id;
+  const round = roundChoice.value === "auto" ? undefined : selectedRound.value;
+  const controller = new AbortController();
+  const shouldStop = () => controller.signal.aborted;
+  autoCheerController.value = controller;
+  autoCheerResult.value = null;
+  try {
+    const result = await runApexAutoCheer({
+      tokenId,
+      round,
+      shouldStop,
+      send: (cmd, params, timeout) =>
+        tokenStore.sendMessageWithPromise(tokenId, cmd, params, timeout),
+      onLog: (text, type) => {
+        if (!shouldStop()) autoCheerResult.value = { text, type };
+      },
+    });
+    if (shouldStop()) return;
+    if (!autoCheerResult.value) {
+      autoCheerResult.value = {
+        type: result.stopped || result.failCount ? "warning" : "info",
+        text:
+          result.stopped || result.failCount
+            ? "自动助威已停止"
+            : "本期没有可助威的队伍",
+      };
+    }
+    const updated = await fetchRoleInfo();
+    if (shouldStop()) return;
+    if (updated?.apexRoleInfo) await fetchVoteBoard();
+    else autoCheerResult.value.text += " 助威记录暂未刷新。";
+  } catch (error) {
+    if (!shouldStop())
+      autoCheerResult.value = {
+        type: "error",
+        text: `自动助威失败：${error.message}`,
+      };
+  } finally {
+    autoCheerController.value = null;
+  }
+};
+
 /**
  * 竞猜押注（真实接口 apex_guess）。
  * 前置校验与客户端一致：Unlocked / Locked 状态可押（开赛前均可）、不超过该阶段
@@ -1976,32 +2092,49 @@ const doGuess = async (teamId, row, grp) => {
     return;
   }
   const token = tokenStore.selectedToken;
-  if (!token) return;
+  if (!token || selectedRoundEnded.value || !isConnected.value) return;
+  const { signal } = actionScope;
   const name = row.team1Id === teamId ? row.team1Name : row.team2Name;
   pendingGuessTeamId.value = teamId;
   try {
     // 手动竞猜走 immediate：不排队、不等冷却，直接发；被 200400 打回才退避重试
     await runApexAction(
       ApexAction.GUESS,
-      (queuedMs) =>
-        tokenStore.sendMessageWithPromise(
+      (queuedMs) => {
+        if (
+          signal.aborted ||
+          !canGuessNow(
+            getScheduleStatus(
+              grp.scheduleId,
+              calibrateServerTime(Date.now(), roleResetTime.value?.day),
+            ),
+          )
+        )
+          throw new Error("竞猜上下文已变更或比赛已开赛");
+        return tokenStore.sendMessageWithPromise(
           token.id,
           "apex_guess",
           { teamId },
           TIMEOUT_ACTION + queuedMs,
-        ),
+        );
+      },
       {
         immediate: true,
-        onWait: (ms) => startActionCooldown("guess", ms),
+        onWait: (ms) => {
+          if (!signal.aborted) startActionCooldown("guess", ms);
+        },
       },
     );
     // 业务错误码由 xyzwWebSocket.js 直接 reject，成功分支即 resolve
+    if (signal.aborted) return;
     message.success(`已竞猜 ${name}，等待开赛结果`);
     actionCooldown.guess = 0;
     await fetchRoleInfo();
+    if (signal.aborted) return;
     refreshCurrentBets();
     fetchGuessHistory();
   } catch (e) {
+    if (signal.aborted) return;
     if (isApexRateLimited(e)) {
       startActionCooldown("guess", apexCooldownLeft(ApexAction.GUESS));
       message.warning(
@@ -2017,6 +2150,13 @@ const doGuess = async (teamId, row, grp) => {
 
 /** 打开助威数量选择对话框 */
 const openVoteDialog = (teamId, name, round) => {
+  if (
+    autoCheerController.value ||
+    !isConnected.value ||
+    round !== selectedRound.value ||
+    !supportOpen.value
+  )
+    return;
   voteTargetTeamId.value = teamId;
   voteTargetName.value = name || "该队伍";
   voteRound.value = round;
@@ -2041,8 +2181,26 @@ const voteChangeNum = (delta) => {
  */
 const doVote = async () => {
   const token = tokenStore.selectedToken;
-  if (!token || !voteTargetTeamId.value) return;
-  if (!voteRound.value) {
+  if (
+    !token ||
+    voteTargetTeamId.value == null ||
+    voteTargetTeamId.value === "" ||
+    voteLoading.value ||
+    autoCheerController.value ||
+    !isConnected.value
+  )
+    return;
+  const { signal } = actionScope;
+  const params = {
+    teamId: voteTargetTeamId.value,
+    round: voteRound.value,
+    voteCnt: voteCnt.value,
+  };
+  if (
+    !params.round ||
+    params.round !== selectedRound.value ||
+    selectedRoundEnded.value
+  ) {
     message.warning("助威期数无效，请重新选择队伍");
     return;
   }
@@ -2054,7 +2212,7 @@ const doVote = async () => {
     message.warning("当前不在助威时间内");
     return;
   }
-  if (voteCnt.value <= 0) {
+  if (params.voteCnt <= 0 || params.voteCnt > supportItemCnt.value) {
     message.warning("请选择助威数量");
     return;
   }
@@ -2063,28 +2221,38 @@ const doVote = async () => {
     // 手动助威同样走 immediate：立即发出，由服务器的冷却窗口裁决
     await runApexAction(
       ApexAction.VOTE,
-      (queuedMs) =>
-        tokenStore.sendMessageWithPromise(
+      (queuedMs) => {
+        if (
+          signal.aborted ||
+          !checkSupportInTime(
+            params.round,
+            season.value,
+            calibrateServerTime(Date.now(), roleResetTime.value?.day),
+          )
+        )
+          throw new Error("助威上下文已变更或本期已截止");
+        return tokenStore.sendMessageWithPromise(
           token.id,
           "apex_vote",
-          {
-            teamId: voteTargetTeamId.value,
-            round: voteRound.value,
-            voteCnt: voteCnt.value,
-          },
+          params,
           TIMEOUT_ACTION + queuedMs,
-        ),
+        );
+      },
       {
         immediate: true,
-        onWait: (ms) => startActionCooldown("vote", ms),
+        onWait: (ms) => {
+          if (!signal.aborted) startActionCooldown("vote", ms);
+        },
       },
     );
-    message.success(`已为 ${voteTargetName.value} 助威 ${voteCnt.value} 次`);
+    if (signal.aborted) return;
+    message.success(`已为 ${voteTargetName.value} 助威 ${params.voteCnt} 次`);
     voteDialogVisible.value = false;
     actionCooldown.vote = 0;
     await fetchRoleInfo();
-    fetchVoteBoard();
+    if (!signal.aborted) fetchVoteBoard();
   } catch (e) {
+    if (signal.aborted) return;
     if (isApexRateLimited(e)) {
       startActionCooldown("vote", apexCooldownLeft(ApexAction.VOTE));
       message.warning(
@@ -2101,6 +2269,8 @@ const doVote = async () => {
 /** 加载全部数据 */
 const fetchAllData = async () => {
   const token = tokenStore.selectedToken;
+  const role = roleInfo.value;
+  if (loading.value) return;
   if (!token) {
     message.warning("请先选择 Token");
     return;
@@ -2112,11 +2282,11 @@ const fetchAllData = async () => {
   loading.value = true;
   try {
     const res = await fetchRoleInfo();
+    if (role !== roleInfo.value) return;
     if (!res?.apexRoleInfo) {
       message.error("逐鹿盐山数据为空，该角色可能未参加活动");
       return;
     }
-    syncSelectedRound();
     refreshCurrentBets();
     fetchGuessHistory();
     fetchScheduleHistory();
@@ -2124,9 +2294,9 @@ const fetchAllData = async () => {
     hasAutoLoaded.value = true;
     message.success("逐鹿盐山数据加载完成");
   } catch (e) {
-    message.error(`加载失败: ${e.message}`);
+    if (role === roleInfo.value) message.error(`加载失败: ${e.message}`);
   } finally {
-    loading.value = false;
+    if (role === roleInfo.value) loading.value = false;
   }
 };
 
@@ -2139,6 +2309,7 @@ const refreshLiveData = async () => {
   if (
     pendingGuessTeamId.value !== "" ||
     autoGuessController.value ||
+    autoCheerController.value ||
     voteLoading.value
   )
     return;
@@ -2167,9 +2338,11 @@ const stopPolling = () => {
 
 /** 切换期号后刷新该期的竞猜与助威数据 */
 watch(selectedRound, (round, old) => {
-  if (!round || round === old) return;
+  if (round === old) return;
   currentVoteBoard.value = [];
   voteBoardComplete.value = true;
+  currentBets.value = [];
+  if (!round || !hasAutoLoaded.value) return;
   refreshCurrentBets();
   fetchVoteBoard();
 });
@@ -2265,58 +2438,46 @@ const betColumns = [
 
 // ==================== 生命周期 ====================
 
-onMounted(() => {
-  if (isConnected.value && !hasAutoLoaded.value) fetchAllData();
-  startPolling();
-});
+onMounted(startPolling);
 
+watch(selectedRound, resetManualActions, { flush: "sync" });
 watch(
-  [
-    () => tokenStore.selectedToken?.id,
-    selectedRound,
-    activeSubTab,
-    isConnected,
-  ],
-  clearAutoGuess,
+  [() => tokenStore.selectedToken?.id, roundChoice, activeSubTab, isConnected],
+  resetActions,
   { flush: "sync" },
 );
 
 onUnmounted(() => {
-  clearAutoGuess();
+  resetActions();
+  refreshSeq.value++;
+  roleInfo.value = createEmptyRoleInfo();
   stopPolling();
 });
 
 watch(
-  () => isConnected.value,
-  async (connected) => {
-    if (connected && !hasAutoLoaded.value) {
-      await new Promise((r) => setTimeout(r, WS_READY_DELAY));
-      if (isConnected.value && !hasAutoLoaded.value) fetchAllData();
-    }
-  },
-);
-
-watch(
-  () => tokenStore.selectedToken?.id,
-  async (newId, oldId) => {
-    if (!newId || newId === oldId) return;
+  [() => tokenStore.selectedToken?.id, isConnected],
+  ([tokenId, connected], _previous, onCleanup) => {
+    refreshSeq.value++;
+    loading.value = false;
+    fetchingSchedule.value = false;
+    roundChoice.value = "auto";
     roleInfo.value = createEmptyRoleInfo();
     roleResetTime.value = {};
     betList.value = [];
     scheduleGroups.value = [];
     currentVoteBoard.value = [];
     currentBets.value = [];
-    selectedRound.value = null;
-    pendingGuessTeamId.value = "";
     fetchingStages.clear();
     hasAutoLoaded.value = false;
-    stopPolling();
-    if (isConnected.value) {
-      await new Promise((r) => setTimeout(r, 500));
-      fetchAllData();
-      startPolling();
+    stopActionCooldown();
+    if (tokenId && connected) {
+      const timer = setTimeout(() => {
+        if (!hasAutoLoaded.value) fetchAllData();
+      }, WS_READY_DELAY);
+      onCleanup(() => clearTimeout(timer));
     }
   },
+  { immediate: true, flush: "sync" },
 );
 </script>
 

@@ -209,6 +209,14 @@
             </div>
 
             <div class="switch-row">
+              <span class="switch-label">盐山自动助威（用完鼓槌）</span>
+              <n-switch
+                v-model:value="settings.apexVoteEnable"
+                aria-label="盐山自动助威"
+              />
+            </div>
+
+            <div class="switch-row">
               <span class="switch-label">付费招募</span>
               <n-switch v-model:value="settings.payRecruit" />
             </div>
@@ -270,7 +278,10 @@
         只执行每日免费扫荡，领取的3张扫荡券保留在背包。
       </p>
       <p class="info-container">
-        开启盐山自动竞猜后，一键补差会在开放的对阵中选择助威数较高的一方，平票或已押过则跳过。
+        自动竞猜会选择开放期，在对阵中押助威数较高的一方，平票或已押过则跳过。
+      </p>
+      <p class="info-container">
+        自动助威会把该角色当前持有的全部鼓槌一次投给开放期的人气榜首。本期已助威则跳过。
       </p>
       <n-button
         block
@@ -376,6 +387,7 @@ const defaultSettings = {
   claimGenieTickets: true,
   genieSweepEnable: true,
   apexGuessEnable: false,
+  apexVoteEnable: false,
   commandDelay: 500,
   taskDelay: 500,
 };
@@ -428,6 +440,12 @@ const displayedTasks = computed(() => {
       name: "盐山自动竞猜",
       completed: false,
       statusText: settings.value.apexGuessEnable ? "补差时检查" : "未启用",
+    },
+    {
+      id: "apex-vote",
+      name: "盐山自动助威",
+      completed: false,
+      statusText: settings.value.apexVoteEnable ? "补差时检查" : "未启用",
     },
   ];
 });
@@ -727,6 +745,7 @@ watch(
       ...defaultSettings,
       ...saved,
       apexGuessEnable: saved?.apexGuessEnable === true,
+      apexVoteEnable: saved?.apexVoteEnable === true,
     };
     if (tokenId) {
       log(`切换到Token: ${tokenStore.selectedToken.name}`);

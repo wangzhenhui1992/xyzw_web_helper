@@ -6,6 +6,9 @@ import { loadModule } from "./helpers/loadModule.js";
 
 const runnerDependencies = {
   "@/utils/dailyTaskState": stateHelpers,
+  "@/utils/apexAutoCheer": {
+    runApexAutoCheer: () => assert.fail("unexpected automatic cheer"),
+  },
   "@/utils/apexAutoGuess": await loadAutoGuess({
     scheduleState: (id) => (id === 10 ? "Unlocked" : "Completed"),
   }),
@@ -551,6 +554,7 @@ test("saved daily switches override defaults and older accounts keep their origi
               claimGenieTickets: false,
               genieSweepEnable: false,
               apexGuessEnable: true,
+              apexVoteEnable: true,
             });
           if (key === "daily-settings:older")
             return JSON.stringify({ payRecruit: false });
@@ -567,6 +571,9 @@ test("saved daily switches override defaults and older accounts keep their origi
   assert.equal(runner.loadSettings("configured").apexGuessEnable, true);
   assert.equal(runner.loadSettings("older").apexGuessEnable, false);
   assert.equal(runner.loadSettings("new").apexGuessEnable, false);
+  assert.equal(runner.loadSettings("configured").apexVoteEnable, true);
+  assert.equal(runner.loadSettings("older").apexVoteEnable, false);
+  assert.equal(runner.loadSettings("new").apexVoteEnable, false);
 });
 
 test("daily genie allows fresh free sweeps and three claims after a server reset", async () => {
@@ -1352,6 +1359,66 @@ test("daily guessing is opt-in and reruns only pick matches without a server rec
     f.calls.filter(({ cmd }) => cmd.startsWith("apex_")).map(({ cmd }) => cmd),
     ["apex_getroleinfo", "apex_getguesslist"],
   );
+});
+
+test("daily cheering needs explicit opt-in and runs once for the requested account", async (t) => {
+  const f = fixture();
+  const params = { round: 2, teamId: "leader", voteCnt: 7 };
+  const wire = t.mock.method(f.store, "sendMessageWithPromise");
+  const cheer = t.mock.method(
+    runnerDependencies["@/utils/apexAutoCheer"],
+    "runApexAutoCheer",
+    async ({ send }) => {
+      await send("apex_vote", params, 8000);
+      return { successCount: 1, skipCount: 0, failCount: 0, stopped: false };
+    },
+  );
+  for (const apexVoteEnable of [undefined, false, "true"]) {
+    await f.runner().run("account-a", {}, { ...settings, apexVoteEnable });
+  }
+  assert.equal(cheer.mock.callCount(), 0);
+  const result = await f
+    .runner()
+    .run("account-a", {}, { ...settings, apexVoteEnable: true });
+  assert.equal(result.incomplete, 0);
+  assert.equal(cheer.mock.callCount(), 1);
+  const [options] = cheer.mock.calls[0].arguments;
+  assert.equal(options.tokenId, "account-a");
+  assert.equal(options.round, undefined);
+  assert.deepEqual(
+    wire.mock.calls
+      .map((call) => [...call.arguments])
+      .filter(([, cmd]) => cmd.startsWith("apex_")),
+    [["account-a", "apex_vote", params, 8000]],
+  );
+});
+
+test("daily cheering reports skipped and unconfirmed results separately", async (t) => {
+  const f = fixture();
+  const enabled = { ...settings, apexVoteEnable: true };
+  const baseline = await f.runner().run("account-a", {}, settings);
+  const cheer = t.mock.method(
+    runnerDependencies["@/utils/apexAutoCheer"],
+    "runApexAutoCheer",
+    async () => ({
+      successCount: 0,
+      skipCount: 1,
+      failCount: 0,
+      stopped: false,
+    }),
+  );
+  const skipped = await f.runner().run("account-a", {}, enabled);
+  assert.equal(skipped.skipped, baseline.skipped + 1);
+  assert.equal(skipped.incomplete, 0);
+  cheer.mock.mockImplementation(async () => ({
+    successCount: 0,
+    skipCount: 0,
+    failCount: 1,
+    stopped: true,
+  }));
+  const failed = await f.runner().run("account-a", {}, enabled);
+  assert.equal(failed.deferred, 1);
+  assert.equal(failed.incomplete, 1);
 });
 
 test("an unreadable guessing response defers the optional step and leaves daily rewards available", async () => {

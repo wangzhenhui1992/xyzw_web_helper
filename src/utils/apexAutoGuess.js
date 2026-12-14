@@ -8,9 +8,9 @@ import {
   canGuessNow,
   canGuessRow,
   getAdvanceNum,
-  getCurrentRounds,
   getCurrentSeason,
   getGuessTabs,
+  getOpenApexRounds,
   getScheduleStatus,
 } from "@/utils/apexRules";
 
@@ -189,7 +189,7 @@ export async function runApexAutoGuess({
       calibrateServerTime(localNow, role.resetTime?.day) - localNow;
     const now = () => Date.now() + offset;
     const season = getCurrentSeason(now());
-    const rounds = season > 0 ? getCurrentRounds(season, now()) : [];
+    const rounds = getOpenApexRounds("guess", season, now());
     let open = false;
     for (const current of rounds) {
       if (round !== undefined && current !== round) continue;
