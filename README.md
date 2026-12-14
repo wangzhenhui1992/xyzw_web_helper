@@ -126,6 +126,8 @@ tail -f logs/vite.log   # 查看后台日志，Ctrl+C 退出查看
 ./start.command stop   # 停止后台服务
 ```
 
+如果启动失败或超时，终端会打印本次启动日志的路径。用 `tail -n 60` 加上该路径，可以查看这次启动的具体输出。
+
 启动脚本使用 Node.js 24 和 Corepack，按锁文件安装依赖，首次安装需要联网。已有 nvm 时，脚本会按 `.nvmrc` 切换或安装 Node.js。需要在前台开发时，可使用项目固定的 pnpm 10.19.0：
 
 ```bash

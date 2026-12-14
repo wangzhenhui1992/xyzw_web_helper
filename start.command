@@ -61,21 +61,22 @@ fi
 corepack pnpm install --frozen-lockfile
 mkdir -p logs pids
 startup_log=$(mktemp logs/.vite-start.XXXXXXXX)
+echo "正在启动 Vite，启动日志：$startup_log"
 vite_args=(--strictPort)
 if [[ "$OSTYPE" == darwin* ]]; then
   vite_args+=(--open)
 fi
 
 # 建立独立会话，关闭终端时 Vite 和它启动的子进程可以继续运行。
-# CI 模式让 Vite 忽略标准输入结束事件。
-pid=$(CI=true node --input-type=commonjs -e '
+# CI 模式让 Vite 忽略标准输入结束事件。关闭日志颜色以便匹配就绪地址。
+pid=$(env -u FORCE_COLOR CI=true NO_COLOR=1 node --input-type=commonjs -e '
   const { spawn } = require("node:child_process");
   const child = spawn("node", process.argv.slice(1), {
     detached: true,
     stdio: ["ignore", 2, 2],
   });
   child.once("spawn", () => {
-    console.log(child.pid);
+    process.stdout.write(String(child.pid));
     child.unref();
   });
 ' "$vite_cli" "${vite_args[@]}" 2>"$startup_log")
@@ -102,5 +103,9 @@ for ((i=0; i<300; i++)); do
 done
 
 cat "$startup_log" >&2
-echo "后台服务启动失败。日志：$startup_log" >&2
+if (( i == 300 )); then
+  echo "后台服务启动超时，未在日志中读到 Vite 的访问地址。日志：$startup_log" >&2
+else
+  echo "后台服务启动失败，未检测到本项目的 Vite 进程。日志：$startup_log" >&2
+fi
 exit 1

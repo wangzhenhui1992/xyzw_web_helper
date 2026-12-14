@@ -27,7 +27,13 @@ const stop = () => {
 };
 process.on("SIGTERM", stop);
 process.on("SIGINT", stop);
-console.log("  VITE v5.4.21  ready in 1 ms\\n  ➜  Local:   http://localhost:3000/");
+// Vite 5 enables colors in CI even when stdout is redirected to a log.
+const colored = !("NO_COLOR" in process.env || process.argv.includes("--no-color")) &&
+  ("CI" in process.env || "FORCE_COLOR" in process.env);
+const address = colored
+  ? "  \\x1b[32m➜\\x1b[39m  \\x1b[1mLocal\\x1b[22m:   \\x1b[36mhttp://localhost:\\x1b[1m3000\\x1b[22m/\\x1b[39m"
+  : "  ➜  Local:   http://localhost:3000/";
+console.log("  VITE v5.4.21  ready in 1 ms\\n" + address);
 // Also exit on fixture cleanup if an assertion fails before the stop command.
 setInterval(() => { if (!fs.existsSync("start.command")) process.exit(0); }, 100);
 `;
@@ -51,13 +57,16 @@ test(
     });
     mkdirSync(file("node_modules", "vite", "bin"), { recursive: true });
     writeFileSync(file("node_modules", "vite", "bin", "vite.js"), fakeVite);
+    const env = {
+      ...process.env,
+      FORCE_COLOR: "1",
+      PATH: file("bin") + path.delimiter + process.env.PATH,
+    };
+    delete env.NO_COLOR;
     const run = (...args) =>
       execute(script, args, {
         cwd: root,
-        env: {
-          ...process.env,
-          PATH: file("bin") + path.delimiter + process.env.PATH,
-        },
+        env,
         timeout: 12000,
       });
     const pidFile = file("pids", "vite.pid");
