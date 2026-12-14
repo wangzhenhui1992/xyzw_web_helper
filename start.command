@@ -11,8 +11,35 @@ is_project_vite() {
   local cmd
   [[ "$1" =~ ^[1-9][0-9]*$ ]] || return 1
   cmd=$(ps -ww -p "$1" -o command=) || return 1
-  [[ "$cmd" == "node $vite_cli --strictPort" || "$cmd" == "node $vite_cli --strictPort --open" ]]
+  cmd=${cmd% --open}
+  [[ "$cmd" == "node $vite_cli preview --port 3000 --strictPort" ]] && return 0
+  [[ "${2:-}" != preview && "$cmd" == "node $vite_cli --strictPort" ]]
 }
+
+if [[ "${1:-start}" == start ]]; then
+  # 两个启动器同时写 dist 时，后一次构建会清空前一次的文件。
+  mkdir -p pids
+  marker=pids/.vite-start.$$
+  pending_pid=""
+  finish_start() {
+    if is_project_vite "$pending_pid" preview; then
+      kill -TERM "$pending_pid" 2>/dev/null || true
+    fi
+    rm -f "$marker"
+  }
+  trap finish_start EXIT
+  trap 'exit 1' HUP INT TERM
+  LC_ALL=C ps -p "$$" -o lstart= > "$marker"
+  for other in pids/.vite-start.*; do
+    [[ "$other" != "$marker" && -f "$other" ]] || continue
+    IFS= read -r started < "$other" || continue
+    live=$(LC_ALL=C ps -p "${other##*.}" -o lstart= 2>/dev/null) || continue
+    if [[ "$live" == "$started" ]]; then
+      echo "检测到并发启动，请等待构建结束后再运行 ./start.command。" >&2
+      exit 1
+    fi
+  done
+fi
 
 pid=""
 if [[ -f "$pid_file" ]]; then
@@ -39,8 +66,12 @@ case "${1:-start}" in
     exit 1
     ;;
   start)
-    if is_project_vite "$pid"; then
+    if is_project_vite "$pid" preview; then
       echo "后台服务已运行（PID $pid）。日志：$log_file"
+      exit 0
+    fi
+    if is_project_vite "$pid"; then
+      echo "旧版开发服务仍在运行（PID $pid）。请执行 ./start.command stop && ./start.command 切换到新版。"
       exit 0
     fi
     ;;
@@ -59,10 +90,12 @@ if [[ "$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null)" != "$node_m
 fi
 
 corepack pnpm install --frozen-lockfile
+echo "正在构建页面，完成后将在后台提供访问。"
+corepack pnpm run build
 mkdir -p logs pids
 startup_log=$(mktemp logs/.vite-start.XXXXXXXX)
 echo "正在启动 Vite，启动日志：$startup_log"
-vite_args=(--strictPort)
+vite_args=(preview --port 3000 --strictPort)
 if [[ "$OSTYPE" == darwin* ]]; then
   vite_args+=(--open)
 fi
@@ -80,8 +113,7 @@ pid=$(env -u FORCE_COLOR CI=true NO_COLOR=1 node --input-type=commonjs -e '
     child.unref();
   });
 ' "$vite_cli" "${vite_args[@]}" 2>"$startup_log")
-trap 'if is_project_vite "$pid"; then kill -TERM "$pid" 2>/dev/null || true; fi' EXIT
-trap 'exit 1' HUP INT TERM
+pending_pid=$pid
 address_pattern='(Local|Network):.*https?://'
 for ((i=0; i<300; i++)); do
   if ! is_project_vite "$pid"; then
@@ -92,7 +124,7 @@ for ((i=0; i<300; i++)); do
     mv -f "$startup_log" "$log_file"
     printf '%s\n' "$pid" > "$pid_file.$pid"
     mv -f "$pid_file.$pid" "$pid_file"
-    trap - EXIT HUP INT TERM
+    pending_pid=""
     grep -Em1 "$address_pattern" "$log_file"
     echo "后台服务已启动（PID $pid），可以关闭终端。"
     echo "查看日志：tail -f $log_file"

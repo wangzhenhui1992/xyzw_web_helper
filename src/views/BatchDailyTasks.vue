@@ -119,6 +119,26 @@
           </div>
         </div>
 
+        <n-card v-if="refreshReminderDue" size="small">
+          <n-space align="center">
+            <span role="status">
+              已到页面刷新提醒时间。{{
+                refreshBlocked ? "任务执行中，结束后可刷新。" : ""
+              }}
+            </span>
+            <n-button
+              size="small"
+              :disabled="refreshBlocked"
+              @click="confirmPageRefresh"
+            >
+              刷新页面
+            </n-button>
+            <n-button size="small" @click="postponeRefreshReminder">
+              {{ batchSettings.refreshInterval }} 分钟后提醒
+            </n-button>
+          </n-space>
+        </n-card>
+
         <!-- Token Selection -->
         <n-card title="账号列表" class="token-list-card">
           <div style="margin-bottom: 16px">
@@ -2576,8 +2596,11 @@
                   align-items: center;
                 "
               >
-                <label class="setting-label">定时刷新页面</label>
-                <n-switch v-model:value="batchSettings.enableRefresh" />
+                <label class="setting-label">定时提醒刷新页面</label>
+                <n-switch
+                  v-model:value="batchSettings.enableRefresh"
+                  aria-label="定时提醒刷新页面"
+                />
               </div>
               <div
                 class="setting-item"
@@ -2588,7 +2611,7 @@
                 "
                 v-if="batchSettings.enableRefresh"
               >
-                <label class="setting-label">刷新间隔(分钟)</label>
+                <label class="setting-label">提醒间隔（分钟）</label>
                 <n-input-number
                   v-model:value="batchSettings.refreshInterval"
                   :min="10"
@@ -3918,7 +3941,6 @@ const manualExecuteTask = async (task) => {
     shouldStop.value = false;
   }
 
-  executingTaskIds.value.push(task.id);
   try {
     message.info(`开始执行任务: ${task.name}`);
     await executeScheduledTask(task);
@@ -3926,10 +3948,6 @@ const manualExecuteTask = async (task) => {
   } catch (e) {
     console.error(`执行任务 ${task.name} 失败:`, e);
     message.error(`任务 ${task.name} 执行失败`);
-  } finally {
-    executingTaskIds.value = executingTaskIds.value.filter(
-      (id) => id !== task.id,
-    );
   }
 };
 
@@ -4408,9 +4426,36 @@ const importConfig = async ({ file }) => {
 const taskCountdowns = ref({});
 const nextExecutionTimes = ref({});
 
+const refreshReminderDue = ref(false);
+let nextRefreshReminder = Infinity;
+const refreshBlocked = computed(
+  () =>
+    isRunning.value ||
+    executingTaskIds.value.length > 0 ||
+    connectionQueue.active > 0,
+);
+const postponeRefreshReminder = () => {
+  refreshReminderDue.value = false;
+  const minutes = Number(batchSettings.refreshInterval);
+  nextRefreshReminder =
+    batchSettings.enableRefresh && Number.isFinite(minutes) && minutes > 0
+      ? Date.now() + minutes * 60000
+      : Infinity;
+};
+watch(
+  [() => batchSettings.enableRefresh, () => batchSettings.refreshInterval],
+  postponeRefreshReminder,
+  { immediate: true },
+);
+const confirmPageRefresh = () => {
+  if (refreshReminderDue.value && !refreshBlocked.value)
+    window.location.reload();
+};
+
 // Update countdowns for all tasks
 const updateCountdowns = () => {
   const now = Date.now();
+  if (now >= nextRefreshReminder) refreshReminderDue.value = true;
 
   scheduledTasks.value.forEach((task) => {
     if (!task.enabled) {
@@ -4510,9 +4555,7 @@ watch(
 
 // Task scheduler variables - moved to component level scope
 const intervalId = ref(null);
-let lastTaskExecution = null;
 let healthCheckInterval = null;
-const pageLoadTime = Date.now();
 
 // Health check for the scheduler
 const healthCheck = () => {
@@ -4522,40 +4565,6 @@ const healthCheck = () => {
       `[${new Date().toISOString()}] Task scheduler interval is not running, restarting...`,
     );
     startScheduler();
-  }
-
-  // Add a safety mechanism to prevent isRunning from being stuck
-  if (isRunning.value) {
-    const now = Date.now();
-    const tenMinutesAgo = now - 10 * 60 * 1000; // 10 minutes ago
-    if (lastTaskExecution && lastTaskExecution < tenMinutesAgo) {
-      console.error(
-        `[${new Date().toISOString()}] isRunning has been true for more than 10 minutes, resetting to false`,
-      );
-      isRunning.value = false;
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: "=== 检测到任务执行超时，已重置isRunning状态 ===",
-        type: "warning",
-      });
-    }
-  }
-
-  // Check for page refresh
-  if (batchSettings.enableRefresh && batchSettings.refreshInterval > 0) {
-    const elapsedMinutes = (Date.now() - pageLoadTime) / 1000 / 60;
-    if (elapsedMinutes >= batchSettings.refreshInterval) {
-      if (!isRunning.value) {
-        console.log(
-          `[${new Date().toISOString()}] Refreshing page as scheduled (Interval: ${batchSettings.refreshInterval}m, Elapsed: ${elapsedMinutes.toFixed(1)}m)`,
-        );
-        window.location.reload();
-      } else {
-        console.log(
-          `[${new Date().toISOString()}] Scheduled refresh postponed due to running task`,
-        );
-      }
-    }
   }
 };
 
@@ -4629,7 +4638,6 @@ const startScheduler = () => {
             );
 
             // Execute the task
-            lastTaskExecution = Date.now();
             executeScheduledTask(task);
           } else {
             // Only log once per minute to avoid spamming logs
@@ -4868,6 +4876,7 @@ const executeScheduledTask = async (task) => {
     type: "info",
   });
 
+  executingTaskIds.value.push(task.id);
   try {
     // Verify dependencies before executing task
     const dependenciesValid = await verifyTaskDependencies(task);
@@ -5020,6 +5029,8 @@ const executeScheduledTask = async (task) => {
       `[${new Date().toISOString()}] Error executing scheduled task ${task.name}:`,
       error,
     );
+  } finally {
+    executingTaskIds.value.splice(executingTaskIds.value.indexOf(task.id), 1);
   }
 };
 
@@ -5974,7 +5985,7 @@ const waitForConnection = async (
 };
 
 // 全局连接队列控制 - 限制并发连接数
-const connectionQueue = { active: 0 };
+const connectionQueue = reactive({ active: 0 });
 
 const waitForConnectionSlot = async () => {
   while (connectionQueue.active >= batchSettings.maxActive) {
