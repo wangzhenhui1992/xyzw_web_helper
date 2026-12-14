@@ -347,6 +347,32 @@
           size="small"
           style="margin-bottom: 12px"
         >
+          <NSpace
+            v-if="currentRounds.includes(selectedRound)"
+            align="center"
+            style="margin-bottom: 12px"
+          >
+            <NButton
+              type="primary"
+              size="small"
+              :disabled="!canAutoGuess"
+              :loading="!!autoGuessController"
+              @click="startAutoGuess"
+            >
+              按支持率自动竞猜
+            </NButton>
+            <span class="stage-date"
+              >每场选助威数较高的一方，平票或已押过则跳过。</span
+            >
+          </NSpace>
+          <NAlert
+            v-if="autoGuessResult"
+            :type="autoGuessResult.type"
+            style="margin-bottom: 12px"
+            role="status"
+          >
+            {{ autoGuessResult.text }}
+          </NAlert>
           <NEmpty
             v-if="currentBets.length === 0"
             description="当前期暂无淘汰赛竞猜阶段"
@@ -395,7 +421,7 @@
                       <div class="team-name">
                         {{ b.team1Name }}
                         <NTag
-                          v-if="grp.myBets.includes(b.team1Id)"
+                          v-if="hasGuessedTeam(grp.myBets, b.team1Id)"
                           size="tiny"
                           type="info"
                           round
@@ -407,11 +433,12 @@
                         助威 {{ formatNumber(b.team1Cheer) }}
                       </div>
                       <NButton
-                        v-if="!grp.myBets.includes(b.team1Id)"
+                        v-if="!hasGuessedTeam(grp.myBets, b.team1Id)"
                         size="tiny"
                         :type="canBetRow(grp, b) ? 'primary' : 'default'"
                         :disabled="
                           !canBetRow(grp, b) ||
+                          !!autoGuessController ||
                           pendingGuessTeamId !== '' ||
                           actionCooldown.guess > 0
                         "
@@ -428,7 +455,7 @@
                       <div class="team-name">
                         {{ b.team2Name }}
                         <NTag
-                          v-if="grp.myBets.includes(b.team2Id)"
+                          v-if="hasGuessedTeam(grp.myBets, b.team2Id)"
                           size="tiny"
                           type="info"
                           round
@@ -440,11 +467,12 @@
                         助威 {{ formatNumber(b.team2Cheer) }}
                       </div>
                       <NButton
-                        v-if="!grp.myBets.includes(b.team2Id)"
+                        v-if="!hasGuessedTeam(grp.myBets, b.team2Id)"
                         size="tiny"
                         :type="canBetRow(grp, b) ? 'primary' : 'default'"
                         :disabled="
                           !canBetRow(grp, b) ||
+                          !!autoGuessController ||
                           pendingGuessTeamId !== '' ||
                           actionCooldown.guess > 0
                         "
@@ -694,6 +722,7 @@ import {
  */
 import { computed, h, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { useTokenStore } from "@/stores/tokenStore";
+import { runApexAutoGuess } from "@/utils/apexAutoGuess";
 import {
   ApexAction,
   apexCooldownLeft,
@@ -1141,8 +1170,19 @@ const voteMaxCnt = ref(0);
 
 /** 并发防护：当前进行中的押注队伍 ID（'' = 空闲） */
 const pendingGuessTeamId = ref("");
+const autoGuessController = ref(null);
+const autoGuessResult = ref(null);
 /** 竞猜 / 助威的服务端冷却倒计时（秒，0 = 可操作） */
 const actionCooldown = reactive({ guess: 0, vote: 0 });
+const canAutoGuess = computed(
+  () =>
+    isConnected.value &&
+    currentRounds.value.includes(selectedRound.value) &&
+    pendingGuessTeamId.value === "" &&
+    !autoGuessController.value &&
+    actionCooldown.guess === 0 &&
+    currentBets.value.some((grp) => grp.canBet),
+);
 const cooldownTimer = { guess: null, vote: null };
 /** 正在分页中的阶段 scheduleId，避免轮询重建分组时重复拉取 */
 const fetchingStages = new Set();
@@ -1241,6 +1281,11 @@ const getMyVoteCnt = (teamId) =>
 /** 单场是否可押（阶段状态 + 决赛胜负已定判定，等价客户端 _onGuessTeam / _renderVsItem） */
 const canBetRow = (grp, row) =>
   grp.canBet && canGuessRow(grp.state, grp.stage, row);
+
+const hasGuessedTeam = (ids, teamId) =>
+  teamId != null &&
+  Array.isArray(ids) &&
+  ids.some((id) => String(id) === String(teamId));
 
 const rankColor = (rank) => {
   if (rank === 1) return "#f5a623";
@@ -1355,6 +1400,7 @@ const fetchRoleInfo = async () => {
         ),
       { maxRetry: 1 },
     );
+    if (tokenStore.selectedToken?.id !== token.id) return null;
     const ri = res?.apexRoleInfo;
     if (ri) {
       roleInfo.value.apexRoleInfo = ri;
@@ -1420,12 +1466,12 @@ const toMatchRow = (pair) => {
   const s1 = toTeamFields(t1);
   const s2 = toTeamFields(t2);
   return {
-    team1Id: s1.Id,
+    team1Id: t1?.teamId ?? s1.Id,
     team1Name: s1.Name,
     team1Power: s1.Power,
     team1Cheer: t1?.cheerCnt || 0,
     team1Win: t1?.isWin === true,
-    team2Id: s2.Id,
+    team2Id: t2?.teamId ?? s2.Id,
     team2Name: s2.Name,
     team2Power: s2.Power,
     team2Cheer: t2?.cheerCnt || 0,
@@ -1563,7 +1609,23 @@ const refreshCurrentBets = () => {
               : full
                 ? `该阶段最多可押 ${advanceNum} 支队伍，已押满`
                 : "";
-      const grp = {
+      // 保留分组对象，使进行中的分页请求始终更新界面正在展示的对阵。
+      const grp =
+        prev ||
+        reactive({
+          matches: [],
+          hasMore: true,
+          exhausted: false,
+          page: 0,
+          loading: false,
+        });
+      if (
+        grp.state === ApexScheduleStatus.None &&
+        tab.state !== ApexScheduleStatus.None
+      ) {
+        grp.hasMore = true;
+      }
+      Object.assign(grp, {
         stage: tab.stage,
         scheduleId: tab.scheduleId,
         stageName: tab.title,
@@ -1573,16 +1635,7 @@ const refreshCurrentBets = () => {
         canBet: canGuessNow(tab.state) && !full,
         betTip,
         openTip: buildOpenTip(tab.scheduleId),
-        // 复用已加载的对阵，避免轮询时清空导致闪烁
-        matches: prev?.matches || [],
-        // 服务端是否还有下一页（false 表示已翻到底，不再续拉）
-        hasMore: prev?.hasMore ?? true,
-        // 已确认拉不到更多数据（区别于服务端 last 标记）
-        exhausted: prev?.exhausted ?? false,
-        // 当前查看的页码（0 起），切换期/阶段时随分组重建归零
-        page: prev?.page ?? 0,
-        loading: false,
-      };
+      });
       if (grp.state === ApexScheduleStatus.None) {
         // 该阶段尚未解锁：不会有对阵数据，直接标记无更多页，避免后续误触发分页
         grp.hasMore = false;
@@ -1599,18 +1652,16 @@ const refreshCurrentBets = () => {
  * 历史竞猜记录（真实接口 apex_getguesslist，按 guessMap 中的期次）。
  * 仅保留本人押注过的场次，天然随赛季更新而变化。
  */
-const fetchGuessHistory = async () => {
-  const scheduleIds = Object.keys(roleInfo.value.guessMap || {})
+const fetchGuessHistory = async (stages) => {
+  const role = roleInfo.value;
+  const scheduleIds = Object.keys(role.guessMap || {})
     .map(Number)
-    .filter((id) => id > 0)
+    .filter((id) => id > 0 && (!stages || stages.has(id)))
     .sort((a, b) => a - b);
-  if (!scheduleIds.length) {
-    betList.value = [];
-    return;
-  }
-  const claimMap = roleInfo.value.guessClaimMap || {};
+  const claimMap = role.guessClaimMap || {};
   const rows = [];
   await mapLimit(scheduleIds, REQUEST_LIMIT, async (sid) => {
+    if (roleInfo.value !== role) return;
     try {
       const { rows: pairs } = await fetchPagedList({
         cmd: "apex_getguesslist",
@@ -1619,13 +1670,13 @@ const fetchGuessHistory = async () => {
         timeout: TIMEOUT_QUERY,
       });
       const conf = getScheduleConf(sid);
-      const myTeamIds = roleInfo.value.guessMap[sid] || [];
+      const myTeamIds = role.guessMap[sid] || [];
       pairs.forEach((pair, idx) => {
         // 身份匹配用原始 teamId（0/空值不能被归一化的 "-" 顶替），展示字段才走 toMatchRow
         const rawT1 = pair?.[0] || {};
         const rawT2 = pair?.[1] || {};
-        const myIsT1 = myTeamIds.includes(rawT1.teamId);
-        const myIsT2 = myTeamIds.includes(rawT2.teamId);
+        const myIsT1 = hasGuessedTeam(myTeamIds, rawT1.teamId);
+        const myIsT2 = hasGuessedTeam(myTeamIds, rawT2.teamId);
         if (!myIsT1 && !myIsT2) return;
         const row = toMatchRow(pair);
         rows.push({
@@ -1652,6 +1703,9 @@ const fetchGuessHistory = async () => {
       // 该期未开放或参数错误：跳过
     }
   });
+  if (roleInfo.value !== role) return;
+  if (stages)
+    rows.push(...betList.value.filter((row) => !stages.has(row.scheduleId)));
   betList.value = rows.sort(
     (a, b) => b.scheduleId - a.scheduleId || a.index - b.index,
   );
@@ -1821,6 +1875,85 @@ const fetchVoteBoard = async () => {
 
 // ==================== 操作 ====================
 
+const clearAutoGuess = () => {
+  autoGuessController.value?.abort();
+  autoGuessResult.value = null;
+};
+
+const startAutoGuess = async () => {
+  if (!canAutoGuess.value) return;
+  const tokenId = tokenStore.selectedToken.id;
+  const round = selectedRound.value;
+  const controller = new AbortController();
+  const queriedStages = new Set();
+  let lastIssue = "";
+  const shouldStop = () => controller.signal.aborted;
+  autoGuessController.value = controller;
+  autoGuessResult.value = null;
+  try {
+    const { successCount, skipCount, failCount, stopped } =
+      await runApexAutoGuess({
+        tokenId,
+        round,
+        shouldStop,
+        send: (cmd, params, timeout) =>
+          tokenStore.sendMessageWithPromise(tokenId, cmd, params, timeout),
+        onPage: (scheduleId, pairs, idx) => {
+          if (shouldStop()) return;
+          queriedStages.add(Number(scheduleId));
+          const grp = currentBets.value.find(
+            (g) => g.scheduleId === scheduleId,
+          );
+          if (!grp) return;
+          for (
+            let i = 0;
+            i < pairs.length && idx + i < grp.matches.length;
+            i++
+          ) {
+            if (Array.isArray(pairs[i]))
+              grp.matches[idx + i] = toMatchRow(pairs[i]);
+          }
+        },
+        onLog: (text, type) => {
+          if (shouldStop()) return;
+          if (type === "error" || type === "warning") lastIssue = text;
+          autoGuessResult.value = { text, type };
+        },
+      });
+    if (!shouldStop()) {
+      const outcome =
+        stopped || failCount
+          ? lastIssue || "自动竞猜提前结束"
+          : "自动竞猜已完成";
+      autoGuessResult.value = {
+        type: stopped || failCount ? "warning" : "success",
+        text: `${outcome}。成功 ${successCount}，跳过 ${skipCount}，失败 ${failCount}。`,
+      };
+    }
+  } catch (error) {
+    if (!shouldStop()) {
+      autoGuessResult.value = {
+        type: "error",
+        text: `自动竞猜失败：${error.message}`,
+      };
+    }
+  }
+  try {
+    if (!shouldStop()) {
+      const res = await fetchRoleInfo();
+      if (shouldStop()) return;
+      if (res?.apexRoleInfo) {
+        refreshCurrentBets();
+        if (queriedStages.size) fetchGuessHistory(queriedStages);
+      } else {
+        autoGuessResult.value.text += " 已押记录暂未刷新。";
+      }
+    }
+  } finally {
+    autoGuessController.value = null;
+  }
+};
+
 /**
  * 竞猜押注（真实接口 apex_guess）。
  * 前置校验与客户端一致：Unlocked / Locked 状态可押（开赛前均可）、不超过该阶段
@@ -1830,7 +1963,7 @@ const fetchVoteBoard = async () => {
  * @param {object} grp 所属阶段分组
  */
 const doGuess = async (teamId, row, grp) => {
-  if (pendingGuessTeamId.value) {
+  if (autoGuessController.value || pendingGuessTeamId.value !== "") {
     message.warning("上一笔竞猜请求处理中，请稍候");
     return;
   }
@@ -2003,7 +2136,12 @@ const fetchAllData = async () => {
  */
 const refreshLiveData = async () => {
   if (!tokenStore.selectedToken || !isConnected.value) return;
-  if (pendingGuessTeamId.value || voteLoading.value) return;
+  if (
+    pendingGuessTeamId.value !== "" ||
+    autoGuessController.value ||
+    voteLoading.value
+  )
+    return;
   const mySeq = ++refreshSeq.value;
   await fetchRoleInfo();
   if (refreshSeq.value !== mySeq) return;
@@ -2032,7 +2170,6 @@ watch(selectedRound, (round, old) => {
   if (!round || round === old) return;
   currentVoteBoard.value = [];
   voteBoardComplete.value = true;
-  currentBets.value = [];
   refreshCurrentBets();
   fetchVoteBoard();
 });
@@ -2133,7 +2270,21 @@ onMounted(() => {
   startPolling();
 });
 
-onUnmounted(stopPolling);
+watch(
+  [
+    () => tokenStore.selectedToken?.id,
+    selectedRound,
+    activeSubTab,
+    isConnected,
+  ],
+  clearAutoGuess,
+  { flush: "sync" },
+);
+
+onUnmounted(() => {
+  clearAutoGuess();
+  stopPolling();
+});
 
 watch(
   () => isConnected.value,

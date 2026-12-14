@@ -845,6 +845,13 @@
               ><n-switch v-model:value="currentSettings.arenaEnable" />
             </div>
             <div class="switch-row">
+              <span class="switch-label">盐山自动竞猜</span>
+              <n-switch
+                v-model:value="currentSettings.apexGuessEnable"
+                aria-label="盐山自动竞猜"
+              />
+            </div>
+            <div class="switch-row">
               <span class="switch-label">开宝箱</span
               ><n-switch v-model:value="currentSettings.openBox" />
             </div>
@@ -929,6 +936,13 @@
             <div class="switch-row">
               <span class="switch-label">竞技场</span
               ><n-switch v-model:value="currentTemplate.arenaEnable" />
+            </div>
+            <div class="switch-row">
+              <span class="switch-label">盐山自动竞猜</span>
+              <n-switch
+                v-model:value="currentTemplate.apexGuessEnable"
+                aria-label="盐山自动竞猜"
+              />
             </div>
             <div class="switch-row">
               <span class="switch-label">开宝箱</span
@@ -3104,6 +3118,8 @@ import {
   createTasksStore,
   createTasksTower,
   createTasksXuanwuBlessing,
+  defaultSettings,
+  defaultTemplate,
   fishTypeOptions,
   formationOptions,
   formatTimeDifference,
@@ -3573,19 +3589,7 @@ const handleBatchApplyLegion = async () => {
 const showSettingsModal = ref(false);
 const currentSettingsTokenId = ref(null);
 const currentSettingsTokenName = ref("");
-const currentSettings = reactive({
-  arenaFormation: 1,
-  towerFormation: 1,
-  bossFormation: 1,
-  bossTimes: 2,
-  claimBottle: true,
-  payRecruit: true,
-  openBox: true,
-  arenaEnable: true,
-  claimHangUp: true,
-  claimEmail: true,
-  blackMarketPurchase: true,
-});
+const currentSettings = reactive({ ...defaultSettings });
 
 // Task Template State
 const showTaskTemplateModal = ref(false);
@@ -3597,19 +3601,7 @@ const selectedTemplateId = ref(null);
 const selectedTokensForApply = ref([]);
 const currentTemplateName = ref("");
 const currentTemplateId = ref(null); // 用于编辑现有模板
-const currentTemplate = reactive({
-  arenaFormation: 1,
-  towerFormation: 1,
-  bossFormation: 1,
-  bossTimes: 2,
-  claimBottle: true,
-  payRecruit: true,
-  openBox: true,
-  arenaEnable: true,
-  claimHangUp: true,
-  claimEmail: true,
-  blackMarketPurchase: true,
-});
+const currentTemplate = reactive({ ...defaultTemplate });
 
 // Account Template References
 const accountTemplateReferences = ref([]);
@@ -5391,20 +5383,7 @@ const clearAllItems = () => {
 const loadSettings = (tokenId) => {
   try {
     const raw = localStorage.getItem(`daily-settings:${tokenId}`);
-    const defaultSettings = {
-      arenaFormation: 1,
-      towerFormation: 1,
-      bossFormation: 1,
-      bossTimes: 2,
-      claimBottle: true,
-      payRecruit: true,
-      openBox: true,
-      arenaEnable: true,
-      claimHangUp: true,
-      claimEmail: true,
-      blackMarketPurchase: true,
-    };
-    return raw ? { ...defaultSettings, ...JSON.parse(raw) } : defaultSettings;
+    return { ...defaultSettings, ...JSON.parse(raw || "{}") };
   } catch (error) {
     console.error("Failed to load settings:", error);
     return null;
@@ -5415,7 +5394,7 @@ const openSettings = (token) => {
   currentSettingsTokenId.value = token.id;
   currentSettingsTokenName.value = token.name;
   const saved = loadSettings(token.id);
-  Object.assign(currentSettings, saved);
+  Object.assign(currentSettings, saved || defaultSettings);
   showSettingsModal.value = true;
 };
 
@@ -5500,7 +5479,7 @@ const openEditTemplateModal = (template) => {
   // 加载模板数据到当前编辑模板
   currentTemplateId.value = template.id;
   currentTemplateName.value = template.name;
-  Object.assign(currentTemplate, template.settings);
+  Object.assign(currentTemplate, defaultTemplate, template.settings);
   showTaskTemplateModal.value = true;
 };
 
@@ -5564,19 +5543,7 @@ const deleteTaskTemplate = (templateId) => {
 const resetTemplateForm = () => {
   currentTemplateId.value = null;
   currentTemplateName.value = "";
-  Object.assign(currentTemplate, {
-    arenaFormation: 1,
-    towerFormation: 1,
-    bossFormation: 1,
-    bossTimes: 2,
-    claimBottle: true,
-    payRecruit: true,
-    openBox: true,
-    arenaEnable: true,
-    claimHangUp: true,
-    claimEmail: true,
-    blackMarketPurchase: true,
-  });
+  Object.assign(currentTemplate, defaultTemplate);
 };
 
 const openAccountTemplateModal = () => {

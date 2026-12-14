@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
+import { loadAutoGuess } from "./helpers/apexAutoGuess.js";
 import { loadModule } from "./helpers/loadModule.js";
 
 const source = await readFile(
@@ -155,32 +156,15 @@ test("a complete or confirmed empty vote board replaces the previous board", asy
 
 test("batch guessing processes every open round when schedule windows overlap", async () => {
   const requests = [];
-  const rules = {
-    ApexScheduleStatus: { Unlocked: 1, Locked: 2 },
-    calibrateServerTime: (now) => now,
-    getCurrentSeason: () => 1,
-    getCurrentRounds: () => [1, 2, 3],
-    getGuessTabs: (round) => [
-      {
-        stage: 4,
-        scheduleId: round * 10,
-        state: round === 3 ? 4 : 1,
-        title: "stage",
-      },
-    ],
-    getAdvanceNum: () => 1,
-  };
+  const picks = [];
+  const autoGuess = await loadAutoGuess({
+    scheduleState: (scheduleId) =>
+      ({ 10: "Unlocked", 20: "Locked", 30: "Completed" })[scheduleId],
+    advanceNum: 1,
+  });
   const { createTasksApex } = await loadModule(
     new URL("../src/utils/batch/tasksApex.js", import.meta.url),
-    {
-      "@/utils/apexRules": rules,
-      "@/utils/apexRateLimit": {
-        ApexAction: { READ: "read", GUESS: "guess" },
-        runApexAction: (_action, task) => task(0),
-        isApexRateLimited: () => false,
-        apexCooldownLeft: () => 0,
-      },
-    },
+    { "@/utils/apexAutoGuess": autoGuess },
   );
   const deps = {
     selectedTokens: { value: ["test"] },
@@ -197,8 +181,10 @@ test("batch guessing processes every open round when schedule windows overlap", 
     currentRunningTokenId: { value: null },
     tokenStore: {
       closeWebSocketConnection() {},
-      async sendMessageWithPromise(_id, cmd, params) {
-        if (cmd === "apex_getroleinfo") return { apexRoleInfo: {} };
+      async sendMessageWithPromise(id, cmd, params) {
+        assert.equal(id, "test");
+        if (cmd === "apex_getroleinfo")
+          return { apexRoleInfo: { guessMap: {} } };
         if (cmd === "apex_getguesslist") {
           requests.push(params.scheduleId);
           return {
@@ -212,12 +198,14 @@ test("batch guessing processes every open round when schedule windows overlap", 
           };
         }
         assert.equal(cmd, "apex_guess");
+        picks.push(params.teamId);
         return {};
       },
     },
   };
   await createTasksApex(deps).batchApexGuess();
   assert.deepEqual(requests, [10, 20]);
+  assert.deepEqual(picks, ["a10", "a20"]);
   assert.equal(deps.tokenStatus.value.test, "completed");
   assert.equal(deps.isRunning.value, false);
 });
@@ -257,4 +245,195 @@ test("network failure retains the previous vote board", async () => {
   const previous = page.currentVoteBoard.value;
   await page.fetchVoteBoard();
   assert.equal(page.currentVoteBoard.value, previous);
+});
+
+const team = (teamId, cheerCnt) => ({ teamId, cheerCnt });
+
+function guessServer(rows, { alreadyGuessed = [], pageSize = 10 } = {}) {
+  const guessed = [...alreadyGuessed];
+  const picks = [];
+  const pages = [];
+  const send = async (cmd, params) => {
+    if (cmd === "apex_getroleinfo")
+      return { apexRoleInfo: { guessMap: { 10: [...guessed] } } };
+    if (cmd === "apex_getguesslist") {
+      assert.equal(params.scheduleId, 10, "only the selected round is read");
+      pages.push(params.idx);
+      return {
+        apexGuessList: rows.slice(params.idx, params.idx + pageSize),
+        last: params.idx + pageSize >= rows.length,
+      };
+    }
+    assert.equal(cmd, "apex_guess");
+    picks.push(params.teamId);
+    guessed.push(params.teamId);
+    return {};
+  };
+  return { send, pages, picks };
+}
+
+test("auto guessing selects only the numeric support leader from each fresh page", async () => {
+  const rows = [
+    [team("left", "10"), team("right", "9")],
+    [team("a", 0), team(2, 1)],
+    [team("c", 15), team("d", 15)],
+    [team("e", 0), team("f", "0")],
+    [team("g", null), team("h", 12)],
+    [team("i", 8), team("j", undefined)],
+    [team("k", 8), team("l", -1)],
+    [team("m", ""), team("n", 1)],
+    [team("p", 7)],
+    [team("", 8), team("q", 7)],
+    [team(101, 8), team("t", 11)],
+    [team("u", 20), team("already-right", 7)],
+  ];
+  const server = guessServer(rows, {
+    alreadyGuessed: ["101", "already-right"],
+    pageSize: 5,
+  });
+  const { runApexAutoGuess } = await loadAutoGuess();
+  const result = await runApexAutoGuess({ send: server.send, round: 1 });
+  assert.equal(result.successCount, 2);
+  assert.equal(result.failCount, 0);
+  assert.equal(result.skipCount, rows.length - 2);
+  assert.deepEqual(server.pages, [0, 5, 10]);
+  assert.deepEqual(server.picks, ["left", 2]);
+
+  // A changed leader in a previously guessed match must never receive a second guess.
+  rows[0][1].cheerCnt = 30;
+  rows[2][1].cheerCnt = 17;
+  const retry = await runApexAutoGuess({ send: server.send, round: 1 });
+  assert.equal(retry.successCount, 1);
+  assert.deepEqual(server.picks, ["left", 2, "d"]);
+});
+
+test("stage quota includes existing guesses and stops further submissions", async () => {
+  const server = guessServer(
+    [
+      [team("a", 2), team("b", 1)],
+      [team("c", 1), team("d", 2)],
+    ],
+    { alreadyGuessed: ["old"] },
+  );
+  const { runApexAutoGuess } = await loadAutoGuess({ advanceNum: 2 });
+  await runApexAutoGuess({ send: server.send, round: 1 });
+  await runApexAutoGuess({ send: server.send, round: 1 });
+  assert.deepEqual(server.pages, [0]);
+  assert.deepEqual(server.picks, ["a"]);
+});
+
+test("a final with a known winner is skipped even while the stage is open", async () => {
+  const server = guessServer([
+    [team("leader", 25), { ...team("winner", 5), isWin: true }],
+  ]);
+  const { runApexAutoGuess } = await loadAutoGuess({
+    stage: 10,
+    advanceNum: 1,
+  });
+  const result = await runApexAutoGuess({ send: server.send, round: 1 });
+  assert.equal(result.skipCount, 1);
+  assert.deepEqual(server.picks, []);
+});
+
+test("switching role while a guess is queued cancels its submission", async () => {
+  const server = guessServer([[team("a", 1), team("b", 2)]]);
+  let switched = false;
+  const { runApexAutoGuess } = await loadAutoGuess({
+    runAction: (action, task) => {
+      if (action === "guess") switched = true;
+      return task(3000);
+    },
+  });
+  const result = await runApexAutoGuess({
+    send: server.send,
+    round: 1,
+    shouldStop: () => switched,
+  });
+  assert.equal(result.stopped, true);
+  assert.equal(result.successCount, 0);
+  assert.deepEqual(server.picks, []);
+});
+
+test("a stage closing during the queue wait prevents a late guess", async () => {
+  const server = guessServer([[team("a", 1), team("b", 2)]]);
+  let state = "Locked";
+  const { runApexAutoGuess } = await loadAutoGuess({
+    scheduleState: () => state,
+    runAction: (action, task) => {
+      if (action === "guess") state = "Completed";
+      return task(3000);
+    },
+  });
+  const result = await runApexAutoGuess({ send: server.send, round: 1 });
+  assert.equal(result.successCount, 0);
+  assert.deepEqual(server.picks, []);
+});
+
+test("an unconfirmed guess stops the run and a retry reads the server record", async () => {
+  const server = guessServer([
+    [team("a", 3), team("b", 1)],
+    [team("c", 1), team("d", 3)],
+  ]);
+  const { runApexAutoGuess } = await loadAutoGuess();
+  const first = await runApexAutoGuess({
+    round: 1,
+    send: async (cmd, params) => {
+      const response = await server.send(cmd, params);
+      if (cmd === "apex_guess") throw new Error("response timed out");
+      return response;
+    },
+  });
+  assert.equal(first.successCount, 0);
+  assert.equal(first.failCount, 1);
+  assert.equal(first.stopped, true);
+  assert.deepEqual(server.picks, ["a"]);
+
+  const retry = await runApexAutoGuess({ send: server.send, round: 1 });
+  assert.equal(retry.successCount, 1);
+  assert.deepEqual(server.picks, ["a", "d"]);
+});
+
+test("overlapping runs lock only the same account and release it after failure", async () => {
+  const { runApexAutoGuess } = await loadAutoGuess();
+  let failConnection;
+  const first = runApexAutoGuess({
+    tokenId: "101",
+    ensureConnection: () =>
+      new Promise((_resolve, reject) => {
+        failConnection = reject;
+      }),
+    send: () => assert.fail("the failed connection must never send"),
+  });
+  const server = guessServer([[team("a", 2), team("b", 1)]]);
+  const logs = [];
+  let connectionAttempts = 0;
+  const options = {
+    tokenId: 101,
+    round: 1,
+    send: server.send,
+    ensureConnection: async () => {
+      connectionAttempts++;
+    },
+    onLog: (text) => logs.push(text),
+  };
+  const overlapping = await runApexAutoGuess(options);
+  assert.equal(overlapping.stopped, true);
+  assert.match(logs.join(" "), /该账号正在执行盐山自动竞猜/);
+  assert.equal(connectionAttempts, 0);
+  assert.deepEqual(server.picks, []);
+
+  const other = guessServer([[team("c", 1), team("d", 8)]]);
+  const parallel = await runApexAutoGuess({
+    tokenId: "202",
+    round: 1,
+    send: other.send,
+  });
+  assert.equal(parallel.successCount, 1);
+  failConnection(new Error("offline"));
+  assert.equal((await first).failCount, 1);
+
+  const retry = await runApexAutoGuess(options);
+  assert.equal(retry.successCount, 1);
+  assert.equal(connectionAttempts, 1);
+  assert.deepEqual(server.picks, ["a"]);
 });

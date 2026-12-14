@@ -1,11 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as stateHelpers from "../src/utils/dailyTaskState.js";
+import { loadAutoGuess } from "./helpers/apexAutoGuess.js";
 import { loadModule } from "./helpers/loadModule.js";
 
+const runnerDependencies = {
+  "@/utils/dailyTaskState": stateHelpers,
+  "@/utils/apexAutoGuess": await loadAutoGuess({
+    scheduleState: (id) => (id === 10 ? "Unlocked" : "Completed"),
+  }),
+};
 const { DailyTaskRunner } = await loadModule(
   new URL("../src/utils/dailyTaskRunner.js", import.meta.url),
-  { "@/utils/dailyTaskState": stateHelpers },
+  runnerDependencies,
   { Date },
 );
 const definitions = [
@@ -532,19 +539,23 @@ test("disabled genie tasks do not require server genie statistics", async () => 
   assert.equal(result.incomplete, 0);
 });
 
-test("saved genie switches override defaults while older account settings stay enabled", async () => {
+test("saved daily switches override defaults and older accounts keep their original behavior", async () => {
   const { DailyTaskRunner: SettingsRunner } = await loadModule(
     new URL("../src/utils/dailyTaskRunner.js", import.meta.url),
-    { "@/utils/dailyTaskState": stateHelpers },
+    runnerDependencies,
     {
       localStorage: {
-        getItem: (key) =>
-          key === "daily-settings:configured"
-            ? JSON.stringify({
-                claimGenieTickets: false,
-                genieSweepEnable: false,
-              })
-            : JSON.stringify({ payRecruit: false }),
+        getItem(key) {
+          if (key === "daily-settings:configured")
+            return JSON.stringify({
+              claimGenieTickets: false,
+              genieSweepEnable: false,
+              apexGuessEnable: true,
+            });
+          if (key === "daily-settings:older")
+            return JSON.stringify({ payRecruit: false });
+          return null;
+        },
       },
     },
   );
@@ -553,6 +564,9 @@ test("saved genie switches override defaults while older account settings stay e
   assert.equal(runner.loadSettings("configured").genieSweepEnable, false);
   assert.equal(runner.loadSettings("older").claimGenieTickets, true);
   assert.equal(runner.loadSettings("older").genieSweepEnable, true);
+  assert.equal(runner.loadSettings("configured").apexGuessEnable, true);
+  assert.equal(runner.loadSettings("older").apexGuessEnable, false);
+  assert.equal(runner.loadSettings("new").apexGuessEnable, false);
 });
 
 test("daily genie allows fresh free sweeps and three claims after a server reset", async () => {
@@ -1288,4 +1302,99 @@ test("pending counts include distinct supplemental failures without counting a f
   assert.equal(result.failed, 2);
   assert.equal(result.remainingTasks, 1);
   assert.equal(result.incomplete, 2);
+});
+
+test("daily guessing is opt-in and reruns only pick matches without a server record", async () => {
+  const f = fixture();
+  const picks = [];
+  const send = f.store.sendMessageWithPromise;
+  f.store.sendMessageWithPromise = async (id, cmd, params, timeout) => {
+    if (!cmd.startsWith("apex_")) return send(id, cmd, params, timeout);
+    assert.equal(id, "account-a");
+    assert.ok(timeout > 0);
+    f.calls.push({ cmd });
+    if (cmd === "apex_getroleinfo")
+      return { apexRoleInfo: { guessMap: { 10: [...picks] } } };
+    if (cmd === "apex_getguesslist") {
+      assert.equal(params.scheduleId, 10);
+      assert.equal(params.idx, 0);
+      return {
+        apexGuessList: [
+          [
+            { teamId: "left", cheerCnt: 3 },
+            { teamId: "right", cheerCnt: 12 },
+          ],
+        ],
+        last: true,
+      };
+    }
+    assert.equal(cmd, "apex_guess");
+    picks.push(params.teamId);
+    return {};
+  };
+  for (const configured of [
+    settings,
+    { ...settings, apexGuessEnable: false },
+  ]) {
+    await f.runner().run("account-a", {}, configured);
+    assert.ok(!f.calls.some(({ cmd }) => cmd.startsWith("apex_")));
+  }
+
+  const enabled = { ...settings, apexGuessEnable: true };
+  const first = await f.runner().run("account-a", {}, enabled);
+  assert.equal(first.incomplete, 0);
+  assert.deepEqual(picks, ["right"]);
+  f.calls.length = 0;
+  const again = await f.runner().run("account-a", {}, enabled);
+  assert.equal(again.incomplete, 0);
+  assert.equal(again.skipped, first.skipped + 1);
+  assert.deepEqual(
+    f.calls.filter(({ cmd }) => cmd.startsWith("apex_")).map(({ cmd }) => cmd),
+    ["apex_getroleinfo", "apex_getguesslist"],
+  );
+});
+
+test("an unreadable guessing response defers the optional step and leaves daily rewards available", async () => {
+  const f = fixture();
+  f.role.dailyTask.dailyPoint = 20;
+  // The empty response from this store represents unavailable salt mountain data.
+  const result = await f.runner().run(
+    "account-a",
+    {},
+    {
+      ...settings,
+      apexGuessEnable: true,
+    },
+  );
+  assert.ok(f.calls.some(({ cmd }) => cmd === "apex_getroleinfo"));
+  assert.ok(!f.calls.some(({ cmd }) => cmd === "apex_guess"));
+  assert.equal(result.deferred, 1);
+  assert.equal(result.incomplete, 1);
+  assert.equal(f.role.dailyTask.dailyReward[1], true);
+});
+
+test("cancelling the daily run during a guessing read sends no guess", async () => {
+  const f = fixture();
+  let stopped = false;
+  const send = f.store.sendMessageWithPromise;
+  f.store.sendMessageWithPromise = async (...args) => {
+    const result = await send(...args);
+    if (args[1] === "apex_getroleinfo") {
+      stopped = true;
+      return { apexRoleInfo: { guessMap: {} } };
+    }
+    return result;
+  };
+  await assert.rejects(
+    f.runner().run(
+      "account-a",
+      { shouldStop: () => stopped },
+      {
+        ...settings,
+        apexGuessEnable: true,
+      },
+    ),
+    (error) => error.interrupted === true,
+  );
+  assert.equal(f.calls.at(-1).cmd, "apex_getroleinfo");
 });

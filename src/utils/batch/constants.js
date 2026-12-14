@@ -121,6 +121,7 @@ export const defaultSettings = {
   payRecruit: true,
   openBox: true,
   arenaEnable: true,
+  apexGuessEnable: false,
   claimHangUp: true,
   claimEmail: true,
   blackMarketPurchase: true,
@@ -147,19 +148,7 @@ export const defaultBatchSettings = {
 };
 
 // 默认模板
-export const defaultTemplate = {
-  arenaFormation: 1,
-  towerFormation: 1,
-  bossFormation: 1,
-  bossTimes: 2,
-  claimBottle: true,
-  payRecruit: true,
-  openBox: true,
-  arenaEnable: true,
-  claimHangUp: true,
-  claimEmail: true,
-  blackMarketPurchase: true,
-};
+export const defaultTemplate = { ...defaultSettings };
 
 // 默认任务表单
 export const defaultTaskForm = {

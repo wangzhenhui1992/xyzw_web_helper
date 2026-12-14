@@ -201,6 +201,14 @@
             </div>
 
             <div class="switch-row">
+              <span class="switch-label">盐山自动竞猜</span>
+              <n-switch
+                v-model:value="settings.apexGuessEnable"
+                aria-label="盐山自动竞猜"
+              />
+            </div>
+
+            <div class="switch-row">
               <span class="switch-label">付费招募</span>
               <n-switch v-model:value="settings.payRecruit" />
             </div>
@@ -260,6 +268,9 @@
       <p class="info-container">竞技场当天累计打满3次，已打过的只补差。</p>
       <p class="info-container">
         只执行每日免费扫荡，领取的3张扫荡券保留在背包。
+      </p>
+      <p class="info-container">
+        开启盐山自动竞猜后，一键补差会在开放的对阵中选择助威数较高的一方，平票或已押过则跳过。
       </p>
       <n-button
         block
@@ -326,7 +337,6 @@ import {
   nextTick,
   onBeforeUnmount,
   onMounted,
-  reactive,
   ref,
   watch,
 } from "vue";
@@ -347,11 +357,12 @@ const message = useMessage();
 const showSettings = ref(false);
 const showTaskDetails = ref(false);
 const showLog = ref(false);
-const busy = ref(false);
+const activeRun = ref(null);
+const busy = computed(() => activeRun.value !== null);
 const logContainer = ref(null);
 
 // 任务设置
-const settings = reactive({
+const defaultSettings = {
   arenaFormation: 1,
   bossFormation: 1,
   bossTimes: 2,
@@ -364,9 +375,11 @@ const settings = reactive({
   blackMarketPurchase: true,
   claimGenieTickets: true,
   genieSweepEnable: true,
+  apexGuessEnable: false,
   commandDelay: 500,
   taskDelay: 500,
-});
+};
+const settings = ref({ ...defaultSettings });
 
 // 每日任务列表
 const tasks = ref([
@@ -394,7 +407,7 @@ const displayedTasks = computed(() => {
     isConnected.value && clubSignInStatus(roleInfo.value?.role);
   return [
     ...tasks.value.map((task) =>
-      task.id === "arena-daily" && !settings.arenaEnable
+      task.id === "arena-daily" && !settings.value.arenaEnable
         ? {
             ...task,
             completed: false,
@@ -409,6 +422,12 @@ const displayedTasks = computed(() => {
       name: "俱乐部签到",
       completed: clubStatus === "已签到",
       statusText: clubStatus || "状态未知",
+    },
+    {
+      id: "apex-guess",
+      name: "盐山自动竞猜",
+      completed: false,
+      statusText: settings.value.apexGuessEnable ? "补差时检查" : "未启用",
     },
   ];
 });
@@ -563,6 +582,7 @@ const refreshRoleInfo = async () => {
 
   try {
     const response = await tokenStore.sendGetRoleInfo(tokenId);
+    if (tokenStore.selectedToken?.id !== tokenId) return;
     log("角色信息获取成功", "success");
 
     // 同步任务状态
@@ -589,7 +609,11 @@ const runDailyFix = async () => {
     return;
   }
 
-  busy.value = true;
+  const tokenId = tokenStore.selectedToken.id;
+  const run = Symbol("日常补差");
+  activeRun.value = run;
+  const shouldStop = () => activeRun.value !== run;
+  const runSettings = { ...settings.value };
   showLog.value = true;
   logList.value = [];
 
@@ -598,21 +622,25 @@ const runDailyFix = async () => {
 
     // 使用 DailyTaskRunner 执行任务
     const runner = new DailyTaskRunner(tokenStore, {
-      commandDelay: settings.commandDelay,
-      taskDelay: settings.taskDelay,
+      commandDelay: runSettings.commandDelay,
+      taskDelay: runSettings.taskDelay,
     });
 
     const result = await runner.run(
-      tokenStore.selectedToken.id,
+      tokenId,
       {
-        onLog: (logItem) => log(logItem.message, logItem.type),
+        shouldStop,
+        onLog: (logItem) => {
+          if (!shouldStop()) log(logItem.message, logItem.type);
+        },
         onProgress: (progress) => {
-          log(`服务器每日任务完成并领奖: ${progress}%`);
+          if (!shouldStop()) log(`服务器每日任务完成并领奖: ${progress}%`);
         },
       },
-      settings,
-    ); // 传入当前组件的响应式 settings
+      runSettings,
+    );
 
+    if (shouldStop()) return;
     const incomplete = result.incomplete;
     if (incomplete) {
       log(`=== 本轮结束，${incomplete} 个步骤待继续 ===`, "warning");
@@ -622,11 +650,12 @@ const runDailyFix = async () => {
       message.success("每日任务补差执行完成");
     }
   } catch (error) {
+    if (shouldStop()) return;
     log(`任务执行失败: ${error.message}`, "error");
     console.error("详细错误信息:", error);
     message.error(`任务执行失败: ${error.message}`);
   } finally {
-    busy.value = false;
+    if (!shouldStop()) activeRun.value = null;
   }
 };
 
@@ -668,17 +697,22 @@ const saveSettings = (roleId, s) => {
 // 监听设置变化
 watch(
   settings,
-  (cur) => {
+  (cur, prev) => {
+    // 切号时整体替换设置，只有实际编辑才写入当前账号。
+    if (cur !== prev) return;
     const tokenId = tokenStore.selectedToken?.id;
     if (tokenId) saveSettings(tokenId, cur);
   },
-  { deep: true },
+  { deep: true, flush: "sync" },
 );
 
 // 监听token选择变化
 watch(
-  () => tokenStore.selectedToken,
-  async (newToken, oldToken) => {
+  () => tokenStore.selectedToken?.id,
+  async (tokenId) => {
+    activeRun.value = null;
+    showLog.value = false;
+    logList.value = [];
     Object.assign(
       tasks.value.find((task) => task.id === "arena-daily"),
       {
@@ -688,16 +722,14 @@ watch(
         required: null,
       },
     );
-    if (newToken && newToken !== oldToken) {
-      log(`切换到Token: ${newToken.name}`);
-
-      // 加载新token的设置
-      const saved = loadSettings(newToken.id);
-      Object.assign(
-        settings,
-        { arenaEnable: true, claimGenieTickets: true, genieSweepEnable: true },
-        saved || {},
-      );
+    const saved = tokenId ? loadSettings(tokenId) : null;
+    settings.value = {
+      ...defaultSettings,
+      ...saved,
+      apexGuessEnable: saved?.apexGuessEnable === true,
+    };
+    if (tokenId) {
+      log(`切换到Token: ${tokenStore.selectedToken.name}`);
 
       // 如果WebSocket已连接，尝试获取最新角色信息
       if (isConnected.value) {
@@ -709,7 +741,7 @@ watch(
       }
     }
   },
-  { immediate: true },
+  { immediate: true, flush: "sync" },
 );
 
 // A disconnected page cannot present its last snapshot as current server truth.
@@ -742,6 +774,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  activeRun.value = null;
   log("组件即将卸载");
 });
 </script>

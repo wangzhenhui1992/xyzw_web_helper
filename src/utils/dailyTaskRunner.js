@@ -1,3 +1,4 @@
+import { runApexAutoGuess } from "@/utils/apexAutoGuess";
 import {
   clubSignInStatus,
   dreamSelectionSkipReason,
@@ -191,6 +192,7 @@ export class DailyTaskRunner {
         claimEmail: true,
         blackMarketPurchase: true,
         freeGachaEnable: true,
+        apexGuessEnable: false,
         claimGenieTickets: true,
         genieSweepEnable: true,
       };
@@ -776,6 +778,37 @@ export class DailyTaskRunner {
     }
 
     // 5. 免费活动
+    if (settings.apexGuessEnable === true) {
+      taskList.push({
+        name: "盐山自动竞猜",
+        execute: async () => {
+          const { successCount, skipCount, failCount, stopped } =
+            await runApexAutoGuess({
+              tokenId,
+              send: (cmd, params, timeout) =>
+                this.sendRequest(tokenId, () =>
+                  this.tokenStore.sendMessageWithPromise(
+                    tokenId,
+                    cmd,
+                    params,
+                    timeout,
+                  ),
+                ),
+              shouldStop: () => !!this.callbacks?.shouldStop?.(),
+              onLog: (text, type) => this.log(text, type),
+            });
+          this.throwIfInterrupted(tokenId);
+          const incomplete = stopped || failCount > 0;
+          this.log(
+            `盐山自动竞猜：成功 ${successCount}，跳过 ${skipCount}，失败 ${failCount}`,
+            incomplete ? "warning" : "info",
+          );
+          if (incomplete) return false;
+          if (!successCount) return skipped;
+        },
+      });
+    }
+
     if (isTodayAvailable(statistics["artifact:normal:lottery:time"])) {
       for (let i = 0; i < 3; i++) {
         taskList.push({
