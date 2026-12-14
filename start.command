@@ -14,4 +14,7 @@ if [[ "$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null)" != "$node_m
 fi
 
 corepack pnpm install --frozen-lockfile
+if [[ "$OSTYPE" == darwin* ]]; then
+  exec corepack pnpm run dev --open
+fi
 exec corepack pnpm run dev

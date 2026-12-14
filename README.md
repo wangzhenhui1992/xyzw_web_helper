@@ -129,7 +129,7 @@ pnpm install --frozen-lockfile
 pnpm run dev
 ```
 
-开发服务器默认使用 3000 端口。生产构建使用 `pnpm run build`，本地预览使用 `pnpm run preview`。
+命令行启动后，在浏览器中访问终端打印的 `Local` 地址。开发服务器默认使用 3000 端口。在桌面环境中运行 `pnpm run dev --open` 可以自动打开浏览器。生产构建使用 `pnpm run build`，本地预览使用 `pnpm run preview`。
 
 ### AI Coding Harness
 

@@ -135,7 +135,6 @@ export default defineConfig(async () => {
     },
     server: {
       port: 3000,
-      open: true,
       host: true,
       proxy: {
         // 手机号验证码接口需要以 ucenter-app-server Host 路由。
