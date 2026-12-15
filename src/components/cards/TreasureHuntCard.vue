@@ -12,13 +12,23 @@
     </template>
     <template #default>
       <p class="description">
-        领取任务、通行证、签到奖励和免费珍宝，并尝试抽奖一次。
+        领取活动奖励和免费珍宝，按每日任务进度将今日寻宝补到 10 次。
+        寻宝券不足或进度待确认时停止寻宝。
       </p>
-      <p v-if="result" class="outcome" role="status">
-        任务奖励 {{ result.taskRewards }} 次，通行证奖励
-        {{ result.passRewards }} 次，签到 {{ result.signDays }} 天，抽奖
-        {{ result.draws }} 次。
-      </p>
+      <div class="outcome" role="status">
+        <p v-if="result?.dailyDraws != null">
+          今日已完成 {{ result.dailyDraws }}/10 次寻宝
+        </p>
+        <p v-else>今日寻宝进度待确认</p>
+        <template v-if="result">
+          <p>本次确认寻宝 {{ result.draws }} 次</p>
+          <p v-if="result.drawNote">{{ result.drawNote }}</p>
+          <p>
+            任务奖励 {{ result.taskRewards }} 次，通行证奖励
+            {{ result.passRewards }} 次，签到 {{ result.signDays }} 天。
+          </p>
+        </template>
+      </div>
       <p v-if="errorText" class="outcome error" role="alert">{{ errorText }}</p>
       <details v-if="logs.length" class="run-log">
         <summary>执行记录（{{ logs.length }}）</summary>
@@ -66,7 +76,7 @@ const statusText = computed(() => {
   if (!connected.value) return "账号未连接";
   if (running.value) return "执行中";
   if (errorText.value) return "已停止";
-  return result.value ? "执行完毕" : "待执行";
+  return result.value ? "本轮结束" : "待执行";
 });
 
 function stopRun() {

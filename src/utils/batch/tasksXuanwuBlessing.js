@@ -44,10 +44,11 @@ export function createTasksXuanwuBlessing(deps) {
             ownsSlot = owned;
           }),
       });
-      tokenStatus.value[tokenId] = "completed";
+      const reachedTarget = result.dailyDraws === 10;
+      tokenStatus.value[tokenId] = reachedTarget ? "completed" : "pending";
       log(
-        `${token.name} 换皮寻宝完成: 任务${result.taskRewards}, 通行证奖励${result.passRewards}, 点卯${result.signDays}, 抽奖${result.draws}`,
-        "success",
+        `${token.name} 今日寻宝 ${result.dailyDraws ?? "待确认"}/10，本次确认 ${result.draws} 次，任务奖励 ${result.taskRewards} 次，通行证奖励 ${result.passRewards} 次，点卯 ${result.signDays} 天`,
+        reachedTarget ? "success" : "warning",
       );
     } catch (error) {
       tokenStatus.value[tokenId] = error.interrupted ? "stopped" : "failed";

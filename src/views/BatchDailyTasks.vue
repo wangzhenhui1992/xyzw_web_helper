@@ -436,7 +436,7 @@
                 </n-popselect>
                 <n-button
                   size="small"
-                  title="领取战令任务、通行证奖励和免费珍宝，尝试寻宝一次并补领点卯奖励"
+                  title="逐号领取活动奖励和免费珍宝，将今日寻宝补到 10 次。券不足或进度待确认时停止寻宝，继续领取已达标奖励。"
                   @click="batchXuanwuBlessing"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >

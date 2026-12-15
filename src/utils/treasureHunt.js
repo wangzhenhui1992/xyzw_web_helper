@@ -1,8 +1,30 @@
-import { getXuanwuActBase } from "./towerActId.js";
+import { getTreasureDrawMission } from "./treasureHuntMissions.js";
 
 const activeAccounts = new Set();
 const MAX_REWARD_ROUNDS = 10;
 const SIGN_DAYS = 7;
+const DAILY_DRAW_TARGET = 10;
+const DAY_MS = 86400000;
+const gameDay = (ms) => Math.floor((ms + 8 * 3600000) / DAY_MS);
+const record = (map) => (map instanceof Map ? Object.fromEntries(map) : map);
+
+// The battle pass resets daily missions at midnight in the game's UTC+8 clock.
+// Within a complete progress map, an absent mission has zero progress.
+function dailyProgress(info, missionId, day) {
+  if (!Number.isSafeInteger(info?.dailyTime) || info.dailyTime < 0) return null;
+  const recordedDay = gameDay(info.dailyTime * 1000);
+  if (recordedDay > day) return null;
+  if (recordedDay === day && info.taskClaimed?.[missionId] === true)
+    return DAILY_DRAW_TARGET;
+  const counts = info.complete;
+  if (!counts || typeof counts !== "object" || Array.isArray(counts))
+    return null;
+  if (recordedDay < day || !Object.hasOwn(counts, missionId)) return 0;
+  const count = counts[missionId];
+  return Number.isSafeInteger(count) && count >= 0
+    ? Math.min(count, DAILY_DRAW_TARGET)
+    : null;
+}
 
 const formatReward = (reward = []) =>
   reward
@@ -27,6 +49,7 @@ export async function runTreasureHunt({
   activeAccounts.add(tokenId);
 
   let client;
+  const today = () => gameDay(client?.serverTime || Date.now());
   function checkStopped() {
     if (shouldStop()) {
       const error = new Error("换皮寻宝已停止");
@@ -71,14 +94,21 @@ export async function runTreasureHunt({
 
   async function fetchWarOrder(actId) {
     const { response } = await request("activity_warorderget", { actId });
-    return response?.activity?.warOrderActivityInfo?.[actId];
+    const info = record(response?.activity?.warOrderActivityInfo)?.[actId];
+    if (!info) return null;
+    return {
+      ...info,
+      complete: record(info.complete),
+      taskClaimed: record(info.taskClaimed),
+    };
   }
   async function findWarOrder() {
-    const now = new Date();
+    const day = today();
     for (let offset = 0; offset < 7; offset++) {
-      const date = new Date(now);
-      date.setDate(date.getDate() - offset);
-      const base = getXuanwuActBase(date);
+      const base = new Date((day - offset) * DAY_MS)
+        .toISOString()
+        .slice(2, 10)
+        .replaceAll("-", "");
       const actId = Number(`${base}1`);
       const info = await fetchWarOrder(actId);
       if (info) return { actId, base, info };
@@ -98,7 +128,10 @@ export async function runTreasureHunt({
       });
       Object.assign(
         claimedMap,
-        response?.activity?.warOrderActivityInfo?.[actId]?.taskClaimed,
+        record(
+          record(response?.activity?.warOrderActivityInfo)?.[actId]
+            ?.taskClaimed,
+        ),
       );
       if (response?.reward?.length) {
         log(
@@ -153,26 +186,6 @@ export async function runTreasureHunt({
     await pause();
   }
 
-  async function drawOnce() {
-    const info = await request("activity_getlotteryinfo", {});
-    if (!info.error) {
-      log(
-        `${tokenName} 抽奖信息: ${JSON.stringify(info.response?.lotteryInfo || {})}`,
-      );
-    }
-    const { response, error } = await request("activity_lottery", { times: 1 });
-    if (error) {
-      log(`${tokenName} 抽奖失败: ${error.message || "未知错误"}`, "warning");
-      return 0;
-    }
-    log(
-      `${tokenName} 抽奖第1次: ${formatReward(response?.reward || []) || "无奖励"}`,
-      "success",
-    );
-    await pause();
-    return 1;
-  }
-
   async function claimSign(activityId) {
     let claimed = 0;
     for (let patchDay = 0; patchDay < SIGN_DAYS; patchDay++) {
@@ -201,23 +214,75 @@ export async function runTreasureHunt({
     if (prepareConnection) await prepareConnection();
     client = tokenStore.wsConnections?.[tokenId]?.client;
     const { actId, base, info } = await findWarOrder();
-    let taskRewards = await claimTasks(actId, info);
-    let passRewards = await claimPassRewards(actId);
+    let taskRewards = 0;
+    let passRewards = 0;
+    async function collectRewards(state) {
+      taskRewards += await claimTasks(actId, state);
+      passRewards += await claimPassRewards(actId);
+    }
+    await collectRewards(info);
     await buyFreeGoods(Number(`${base}41`));
-    const draws = await drawOnce();
     const signDays = await claimSign(Number(`${base}5`));
 
-    // 寻宝与点卯可能完成新的战令任务，再查一次领奖进度。
-    if (draws || signDays) {
-      const latest = await fetchWarOrder(actId);
-      if (latest) {
-        const extra = await claimTasks(actId, latest);
-        taskRewards += extra;
-        if (extra) passRewards += await claimPassRewards(actId);
+    const missionId = await getTreasureDrawMission(actId).catch(() => null);
+    let latest = await fetchWarOrder(actId);
+    if (latest && signDays) {
+      await collectRewards(latest);
+      latest = await fetchWarOrder(actId);
+    }
+    const startDay = today();
+    let dailyDraws = missionId
+      ? dailyProgress(latest, missionId, startDay)
+      : null;
+    let draws = 0;
+    let drawNote = "";
+    if (dailyDraws == null) {
+      drawNote = missionId
+        ? "每日寻宝进度待确认，已暂停寻宝。"
+        : "未找到当期每日十次寻宝任务，已跳过寻宝。";
+    } else if (dailyDraws < DAILY_DRAW_TARGET) {
+      await request("activity_getlotteryinfo", {});
+    }
+    while (dailyDraws != null && dailyDraws < DAILY_DRAW_TARGET && !drawNote) {
+      if (today() !== startDay) {
+        dailyDraws = null;
+        drawNote = "游戏已跨日，请重新读取今日进度。";
+        break;
+      }
+      const before = dailyDraws;
+      const { error } = await request("activity_lottery", { times: 1 });
+      await pause();
+      latest = await fetchWarOrder(actId);
+      dailyDraws =
+        today() === startDay
+          ? dailyProgress(latest, missionId, startDay)
+          : null;
+      if (dailyDraws != null && dailyDraws > before) {
+        draws++;
+        log(
+          `${tokenName} 今日寻宝 ${dailyDraws}/10，本次已确认 ${draws} 次`,
+          "success",
+        );
+      }
+      if (error) {
+        drawNote = `寻宝已停止（${error.message || "请求失败"}）。`;
+      } else if (dailyDraws == null || dailyDraws <= before) {
+        drawNote = "未能确认本次寻宝进度增加，已停止继续抽取。";
+      } else if (
+        dailyDraws < DAILY_DRAW_TARGET &&
+        (before === 0 || (before < 5 && dailyDraws >= 5))
+      ) {
+        // The one- and five-draw rewards can supply tickets for the remaining draws.
+        await collectRewards(latest);
       }
     }
+    if (drawNote) log(`${tokenName} ${drawNote}`, "warning");
+    if (draws || drawNote) {
+      const rewardState = latest ?? (await fetchWarOrder(actId));
+      if (rewardState) await collectRewards(rewardState);
+    }
     checkConnection();
-    return { taskRewards, passRewards, signDays, draws };
+    return { taskRewards, passRewards, signDays, draws, dailyDraws, drawNote };
   } finally {
     activeAccounts.delete(tokenId);
   }
