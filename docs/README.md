@@ -18,6 +18,8 @@
 
 ### 使用指南
 
+- 部署或更新服务器上的游戏助手，可在项目内用 Codex 调用 `$deploy-xyzw`，或在 Claude Code 中调用 `/deploy-xyzw`。[部署技能](../.agents/skills/deploy-xyzw/SKILL.md)
+
 - [使用指南索引](guides/README.md)：安装、操作说明及功能文档的入口。
 - [README 使用指南](../README.md#-使用指南)：Token 导入、连接与游戏功能基础说明。
 - [每日任务](guides/daily-tasks.md)：竞技场当天累计三次、只补差及状态说明。

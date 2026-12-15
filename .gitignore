@@ -42,6 +42,8 @@ logs
 *.md
 !/AGENTS.md
 !/CLAUDE.md
+!/.agents/skills/*/SKILL.md
+!/.claude/skills/*/SKILL.md
 !/README.md
 !/docs/**/*.md
 !/openspec/**/*.md
