@@ -228,6 +228,7 @@ export function registerDefaultCommands(reg) {
     .register("club_attack")
     .register("club_attackmonster")
     .register("club_taskclaim")
+    .register("club_claimlevelreward")
     .register("legion_getbattlefield")
     .register("legion_claimpayloadtask")
     .register("legion_claimpayloadtaskprogress")
@@ -1279,6 +1280,7 @@ export class XyzwWebSocketClient {
       club_attackresp: "club_attack",
       club_attackmonsterresp: "club_attackmonster",
       club_taskclaimresp: "club_taskclaim",
+      club_claimlevelrewardresp: "club_claimlevelreward",
       role_gettargetteamresp: "role_gettargetteam",
       // 玄武赐福活动响应映射
       activity_warordergetresp: "activity_warorderget",

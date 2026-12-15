@@ -97,6 +97,23 @@ test("weird tower legion reward sends its own command and resolves its response"
   assert.equal(timers.size, 0);
 });
 
+test("营地声望奖励指令可以发出并能按命令名匹配响应", async () => {
+  const { client, timers } = await createClient(
+    "xyzwWebSocket.js",
+    "XyzwWebSocketClient",
+  );
+  assert.ok(client.registry.commands.has("club_claimlevelreward"));
+  const pending = client.sendWithPromise("club_claimlevelreward");
+  const result = { reward: [{ itemId: 1, value: 2 }] };
+  client._handlePromiseResponse({
+    cmd: "Club_ClaimLevelRewardResp",
+    code: 0,
+    body: result,
+  });
+  assert.deepEqual(await pending, result);
+  assert.equal(timers.size, 0);
+});
+
 for (const [file, name] of [
   ["xyzwWebSocket.js", "XyzwWebSocketClient"],
   ["xyzwLegionWarWebSocket.js", "XyzwLegionWarWebSocketClient"],

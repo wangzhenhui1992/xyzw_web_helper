@@ -4,6 +4,16 @@ const activeTokenRuns = new Set();
 // The official HangUpInviteDialog exposes four help slots, independently of daily tasks.
 const HANG_UP_HELP_SLOTS = 4;
 
+/** A rejected game action can leave independent steps eligible to run. */
+export function isTaskBusinessError(error) {
+  if (error.interrupted || error.serverStateUnavailable) return false;
+  return (
+    error.taskBusinessError === true ||
+    (/服务器错误:\s*\d+/.test(error.message) &&
+      !/\b(?:200400|12400000)\b/.test(error.message))
+  );
+}
+
 /**
  * Keep daily and hang-up operations for one account from overlapping.
  * @param {string} tokenId Account identity.

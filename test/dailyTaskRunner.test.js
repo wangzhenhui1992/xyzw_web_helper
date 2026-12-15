@@ -4,7 +4,22 @@ import * as stateHelpers from "../src/utils/dailyTaskState.js";
 import { loadAutoGuess } from "./helpers/apexAutoGuess.js";
 import { loadModule } from "./helpers/loadModule.js";
 
+const accountSettings = new Map();
 const runnerDependencies = {
+  "@/utils/campChallenge.js": {
+    CAMP_DEFAULTS: { campEnable: false },
+    runCampChallenge: async ({ send, settings, tokenId, shouldStop, log }) => {
+      assert.equal(shouldStop(), false);
+      log("执行篝火挑战并领取奖励");
+      await send("test_camp_run", {
+        tokenId,
+        group: settings.campGroup,
+        level: settings.campLevel,
+        formation: settings.campFormation,
+        lineup: settings.campEnemyLineup,
+      });
+    },
+  },
   "@/utils/dailyTaskState": stateHelpers,
   "@/utils/apexAutoCheer": {
     runApexAutoCheer: () => assert.fail("unexpected automatic cheer"),
@@ -16,7 +31,10 @@ const runnerDependencies = {
 const { DailyTaskRunner } = await loadModule(
   new URL("../src/utils/dailyTaskRunner.js", import.meta.url),
   runnerDependencies,
-  { Date },
+  {
+    Date,
+    localStorage: { getItem: (key) => accountSettings.get(key) ?? null },
+  },
 );
 const definitions = [
   [1, 1, 1],
@@ -1464,4 +1482,62 @@ test("cancelling the daily run during a guessing read sends no guess", async () 
     (error) => error.interrupted === true,
   );
   assert.equal(f.calls.at(-1).cmd, "apex_getroleinfo");
+});
+
+test("single and batch daily runs inherit the selected account's camp settings", async () => {
+  const selected = {
+    ...settings,
+    campEnable: true,
+    campGroup: 2,
+    campLevel: 3,
+    campFormation: 4,
+    campEnemyLineup: "fixture-lineup",
+  };
+  const f = fixture();
+  accountSettings.set("daily-settings:account-a", JSON.stringify(selected));
+  accountSettings.set("daily-settings:account-b", JSON.stringify(settings));
+  try {
+    await f.runner().run("account-b");
+    assert.equal(
+      f.calls.some((call) => call.cmd === "test_camp_run"),
+      false,
+    );
+    await f.runner().run("account-a", {}, selected);
+    await f.runner().run("account-a");
+
+    const campCalls = f.calls.filter((call) => call.cmd === "test_camp_run");
+    assert.equal(campCalls.length, 2);
+    for (const { params } of campCalls) {
+      assert.deepEqual(
+        { ...params },
+        {
+          tokenId: "account-a",
+          group: 2,
+          level: 3,
+          formation: 4,
+          lineup: "fixture-lineup",
+        },
+      );
+    }
+  } finally {
+    accountSettings.clear();
+  }
+});
+
+test("an unavailable camp formation leaves the step pending while daily rewards continue", async () => {
+  const f = fixture();
+  const send = f.store.sendMessageWithPromise;
+  f.store.sendMessageWithPromise = async (...args) => {
+    if (args[1] === "test_camp_run")
+      throw Object.assign(new Error("出战阵容 4 为空或未解锁"), {
+        taskBusinessError: true,
+      });
+    return send(...args);
+  };
+  const result = await f
+    .runner()
+    .run("account-a", {}, { ...settings, campEnable: true });
+  assert.equal(result.failed, 1);
+  assert.ok(result.incomplete >= 1);
+  assert.ok(f.calls.some(({ cmd }) => cmd === "discount_claimreward"));
 });

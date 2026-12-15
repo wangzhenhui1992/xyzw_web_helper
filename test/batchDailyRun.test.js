@@ -3,6 +3,11 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
+import {
+  defaultSettings,
+  defaultTemplate,
+} from "../src/utils/batch/constants.js";
+import { CAMP_DEFAULTS } from "../src/utils/campChallenge.js";
 
 const component = await readFile(
   new URL("../src/views/BatchDailyTasks.vue", import.meta.url),
@@ -16,22 +21,24 @@ const source = ts.createSourceFile(
   ts.ScriptTarget.Latest,
   true,
 );
-const names = new Set([
+const getDeclarations = (...names) =>
+  source.statements
+    .filter(
+      (statement) =>
+        ts.isVariableStatement(statement) &&
+        statement.declarationList.declarations.some((declaration) =>
+          names.includes(declaration.name.getText(source)),
+        ),
+    )
+    .map((statement) => statement.getText(source))
+    .join("\n");
+
+const declarations = getDeclarations(
   "waitForConnectionSlot",
   "releaseConnectionSlot",
   "ensureConnection",
   "startBatch",
-]);
-const declarations = source.statements
-  .filter(
-    (statement) =>
-      ts.isVariableStatement(statement) &&
-      statement.declarationList.declarations.some((declaration) =>
-        names.has(declaration.name.getText(source)),
-      ),
-  )
-  .map((statement) => statement.getText(source))
-  .join("\n");
+);
 
 /** Run the component's actual batch orchestration with isolated transports and refs. */
 function fixture({
@@ -141,4 +148,87 @@ test("reward connections can skip battle initialization while daily connections 
   assert.deepEqual(f.state.commands, []);
   await f.ensureConnection("account-a");
   assert.deepEqual(f.state.commands, ["role_getroleinfo", "fight_startlevel"]);
+});
+
+test("legacy and new batch templates preserve per-account camp selections", () => {
+  const templates = [
+    { id: "legacy", settings: { bossTimes: 3 } },
+    {
+      id: "camp",
+      settings: {
+        ...CAMP_DEFAULTS,
+        campEnable: true,
+        campGroup: 2,
+        campLevel: 3,
+        campFormation: 4,
+      },
+    },
+  ];
+  const saved = new Map([
+    ["task-templates", JSON.stringify(templates)],
+    [
+      "daily-settings:second",
+      JSON.stringify({
+        campEnable: true,
+        campGroup: 1,
+        campFormation: 2,
+        apexVoteEnable: true,
+      }),
+    ],
+  ]);
+  const context = vm.createContext({
+    defaultSettings,
+    defaultTemplate,
+    CAMP_DEFAULTS,
+    localStorage: {
+      getItem: (key) => saved.get(key) ?? null,
+      setItem: (key, value) => saved.set(key, value),
+    },
+    currentTemplate: {},
+    currentTemplateId: {},
+    currentTemplateName: {},
+    selectedTemplateId: { value: "legacy" },
+    selectedTokensForApply: { value: ["first", "second"] },
+    showApplyTemplateModal: {},
+    showTaskTemplateModal: {},
+    taskTemplates: {},
+    message: { success() {} },
+  });
+  vm.runInContext(
+    getDeclarations(
+      "dailySettingsDefaults",
+      "templateDefaults",
+      "loadSettings",
+      "loadTaskTemplates",
+      "openEditTemplateModal",
+      "applyTemplate",
+      "resetTemplateForm",
+    ),
+    context,
+  );
+
+  vm.runInContext("applyTemplate()", context);
+  const read = (id) => JSON.parse(saved.get(`daily-settings:${id}`));
+  assert.equal(read("first").campEnable, false);
+  assert.equal(read("first").apexGuessEnable, false);
+  assert.equal(read("second").campEnable, true);
+  assert.equal(read("second").bossTimes, 3);
+  assert.equal(read("second").campFormation, 2);
+  assert.equal(read("second").apexVoteEnable, true);
+
+  context.selectedTemplateId.value = "camp";
+  context.selectedTokensForApply.value = ["first"];
+  vm.runInContext("applyTemplate()", context);
+  assert.equal(read("first").campEnable, true);
+  assert.equal(read("first").templateId, "camp");
+  assert.equal(read("first").campGroup, 2);
+  assert.equal(read("first").campLevel, 3);
+  assert.equal(read("first").campFormation, 4);
+  assert.equal(read("second").templateId, "legacy");
+
+  vm.runInContext("openEditTemplateModal(loadTaskTemplates()[1])", context);
+  assert.equal(context.currentTemplate.campEnable, true);
+  vm.runInContext("openEditTemplateModal(loadTaskTemplates()[0])", context);
+  for (const [key, value] of Object.entries(CAMP_DEFAULTS))
+    assert.equal(context.currentTemplate[key], value);
 });

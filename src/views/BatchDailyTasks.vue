@@ -901,6 +901,15 @@
               <span class="switch-label">付费招募</span
               ><n-switch v-model:value="currentSettings.payRecruit" />
             </div>
+            <div class="switch-row">
+              <span class="switch-label">篝火营地挑战与领奖</span>
+              <n-switch v-model:value="currentSettings.campEnable" />
+            </div>
+            <CampSettingsFields
+              v-if="currentSettings.campEnable"
+              :settings="currentSettings"
+              @update:settings="Object.assign(currentSettings, $event)"
+            />
           </div>
         </div>
         <div class="modal-actions" style="margin-top: 20px; text-align: right">
@@ -1001,6 +1010,15 @@
               <span class="switch-label">付费招募</span
               ><n-switch v-model:value="currentTemplate.payRecruit" />
             </div>
+            <div class="switch-row">
+              <span class="switch-label">篝火营地挑战与领奖</span>
+              <n-switch v-model:value="currentTemplate.campEnable" />
+            </div>
+            <CampSettingsFields
+              v-if="currentTemplate.campEnable"
+              :settings="currentTemplate"
+              @update:settings="Object.assign(currentTemplate, $event)"
+            />
           </div>
         </div>
         <div class="modal-actions" style="margin-top: 20px; text-align: right">
@@ -3136,6 +3154,7 @@ import {
   ref,
   watch,
 } from "vue";
+import CampSettingsFields from "@/components/Club/CampSettingsFields.vue";
 import { $emit } from "@/stores/events/index.ts";
 import { gameTokens, tokenGroups, useTokenStore } from "@/stores/tokenStore";
 // Import batch task modules
@@ -3179,6 +3198,7 @@ import {
   defaultBlackMarketPurchaseList,
   normalizeBlackMarketPurchaseList,
 } from "@/utils/batch/blackMarketConfig";
+import { CAMP_DEFAULTS } from "@/utils/campChallenge.js";
 import { DailyTaskRunner } from "@/utils/dailyTaskRunner";
 import { goldItemsConfig, merchantConfig } from "@/utils/dreamConstants";
 
@@ -3633,7 +3653,8 @@ const handleBatchApplyLegion = async () => {
 const showSettingsModal = ref(false);
 const currentSettingsTokenId = ref(null);
 const currentSettingsTokenName = ref("");
-const currentSettings = reactive({ ...defaultSettings });
+const dailySettingsDefaults = { ...defaultSettings, ...CAMP_DEFAULTS };
+const currentSettings = reactive({ ...dailySettingsDefaults });
 
 // Task Template State
 const showTaskTemplateModal = ref(false);
@@ -3645,7 +3666,8 @@ const selectedTemplateId = ref(null);
 const selectedTokensForApply = ref([]);
 const currentTemplateName = ref("");
 const currentTemplateId = ref(null); // 用于编辑现有模板
-const currentTemplate = reactive({ ...defaultTemplate });
+const templateDefaults = { ...defaultTemplate, ...CAMP_DEFAULTS };
+const currentTemplate = reactive({ ...templateDefaults });
 
 // Account Template References
 const accountTemplateReferences = ref([]);
@@ -5415,7 +5437,7 @@ const clearAllItems = () => {
 const loadSettings = (tokenId) => {
   try {
     const raw = localStorage.getItem(`daily-settings:${tokenId}`);
-    return { ...defaultSettings, ...JSON.parse(raw || "{}") };
+    return { ...dailySettingsDefaults, ...JSON.parse(raw || "{}") };
   } catch (error) {
     console.error("Failed to load settings:", error);
     return null;
@@ -5426,7 +5448,11 @@ const openSettings = (token) => {
   currentSettingsTokenId.value = token.id;
   currentSettingsTokenName.value = token.name;
   const saved = loadSettings(token.id);
-  Object.assign(currentSettings, saved || defaultSettings);
+  if (!saved) {
+    message.error("账号设置读取失败");
+    return;
+  }
+  Object.assign(currentSettings, saved);
   showSettingsModal.value = true;
 };
 
@@ -5486,6 +5512,7 @@ const applyTemplate = () => {
   selectedTokensForApply.value.forEach((tokenId) => {
     // 保存账号设置时同时保存模板ID
     const accountSettings = {
+      ...loadSettings(tokenId),
       ...template.settings,
       templateId: template.id, // 记录模板ID
     };
@@ -5511,7 +5538,7 @@ const openEditTemplateModal = (template) => {
   // 加载模板数据到当前编辑模板
   currentTemplateId.value = template.id;
   currentTemplateName.value = template.name;
-  Object.assign(currentTemplate, defaultTemplate, template.settings);
+  Object.assign(currentTemplate, templateDefaults, template.settings);
   showTaskTemplateModal.value = true;
 };
 
@@ -5575,7 +5602,7 @@ const deleteTaskTemplate = (templateId) => {
 const resetTemplateForm = () => {
   currentTemplateId.value = null;
   currentTemplateName.value = "";
-  Object.assign(currentTemplate, defaultTemplate);
+  Object.assign(currentTemplate, templateDefaults);
 };
 
 const openAccountTemplateModal = () => {

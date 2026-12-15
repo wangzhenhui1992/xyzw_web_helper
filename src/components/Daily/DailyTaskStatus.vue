@@ -20,11 +20,7 @@
           <span>任务详情</span>
         </div>
 
-        <button
-          class="settings-gear"
-          @click="showSettings = true"
-          title="任务设置"
-        >
+        <button class="settings-gear" @click="openSettings" title="任务设置">
           <svg
             viewBox="0 0 24 24"
             fill="none"
@@ -149,6 +145,16 @@
               size="small"
             />
           </div>
+
+          <div class="switch-row">
+            <span class="switch-label">篝火营地挑战与领奖</span>
+            <n-switch v-model:value="settings.campEnable" />
+          </div>
+          <CampSettingsFields
+            v-if="settings.campEnable"
+            :settings="settings"
+            @update:settings="Object.assign(settings, $event)"
+          />
 
           <!-- 功能开关 -->
           <div class="setting-switches">
@@ -351,7 +357,9 @@ import {
   ref,
   watch,
 } from "vue";
+import CampSettingsFields from "@/components/Club/CampSettingsFields.vue";
 import { useTokenStore } from "@/stores/tokenStore";
+import { CAMP_DEFAULTS } from "@/utils/campChallenge.js";
 import { DailyTaskRunner } from "@/utils/dailyTaskRunner";
 import {
   clubSignInStatus,
@@ -374,6 +382,7 @@ const logContainer = ref(null);
 
 // 任务设置
 const defaultSettings = {
+  ...CAMP_DEFAULTS,
   arenaFormation: 1,
   bossFormation: 1,
   bossTimes: 2,
@@ -434,6 +443,12 @@ const displayedTasks = computed(() => {
       name: "俱乐部签到",
       completed: clubStatus === "已签到",
       statusText: clubStatus || "状态未知",
+    },
+    {
+      id: "camp",
+      name: "篝火营地挑战与领奖",
+      completed: false,
+      statusText: settings.value.campEnable ? "补差时检查" : "未启用",
     },
     {
       id: "apex-guess",
@@ -631,7 +646,7 @@ const runDailyFix = async () => {
   const run = Symbol("日常补差");
   activeRun.value = run;
   const shouldStop = () => activeRun.value !== run;
-  const runSettings = { ...settings.value };
+  const runSettings = readSettings(tokenId);
   showLog.value = true;
   logList.value = [];
 
@@ -694,14 +709,27 @@ const handleRefreshTaskStatus = async () => {
   }
 };
 
-const loadSettings = (roleId) => {
+const readSettings = (roleId) => {
   try {
     const raw = localStorage.getItem(`daily-settings:${roleId}`);
-    return raw ? JSON.parse(raw) : null;
+    const saved = raw ? JSON.parse(raw) : null;
+    return {
+      ...defaultSettings,
+      ...saved,
+      apexGuessEnable: saved?.apexGuessEnable === true,
+      apexVoteEnable: saved?.apexVoteEnable === true,
+      campEnable: saved?.campEnable === true,
+    };
   } catch (error) {
     console.error("Failed to load settings:", error);
-    return null;
+    return { ...defaultSettings };
   }
+};
+
+const openSettings = () => {
+  if (!tokenStore.selectedToken) return;
+  settings.value = readSettings(tokenStore.selectedToken.id);
+  showSettings.value = true;
 };
 
 const saveSettings = (roleId, s) => {
@@ -719,7 +747,7 @@ watch(
     // 切号时整体替换设置，只有实际编辑才写入当前账号。
     if (cur !== prev) return;
     const tokenId = tokenStore.selectedToken?.id;
-    if (tokenId) saveSettings(tokenId, cur);
+    if (tokenId && showSettings.value) saveSettings(tokenId, cur);
   },
   { deep: true, flush: "sync" },
 );
@@ -729,6 +757,7 @@ watch(
   () => tokenStore.selectedToken?.id,
   async (tokenId) => {
     activeRun.value = null;
+    showSettings.value = false;
     showLog.value = false;
     logList.value = [];
     Object.assign(
@@ -740,13 +769,7 @@ watch(
         required: null,
       },
     );
-    const saved = tokenId ? loadSettings(tokenId) : null;
-    settings.value = {
-      ...defaultSettings,
-      ...saved,
-      apexGuessEnable: saved?.apexGuessEnable === true,
-      apexVoteEnable: saved?.apexVoteEnable === true,
-    };
+    settings.value = tokenId ? readSettings(tokenId) : { ...defaultSettings };
     if (tokenId) {
       log(`切换到Token: ${tokenStore.selectedToken.name}`);
 

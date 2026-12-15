@@ -1,5 +1,6 @@
 import { runApexAutoCheer } from "@/utils/apexAutoCheer";
 import { runApexAutoGuess } from "@/utils/apexAutoGuess";
+import { CAMP_DEFAULTS, runCampChallenge } from "@/utils/campChallenge.js";
 import {
   clubSignInStatus,
   dreamSelectionSkipReason,
@@ -9,6 +10,7 @@ import {
   getDailyArenaState,
   getDailyGenieState,
   getDailyTaskStates,
+  isTaskBusinessError,
   loadDailyTaskConfig,
   runWithDailyTaskLock,
 } from "@/utils/dailyTaskState";
@@ -182,6 +184,7 @@ export class DailyTaskRunner {
     try {
       const raw = localStorage.getItem(`daily-settings:${roleId}`);
       const defaultSettings = {
+        ...CAMP_DEFAULTS,
         arenaFormation: 1,
         bossFormation: 1,
         bossTimes: 2,
@@ -689,6 +692,24 @@ export class DailyTaskRunner {
       });
     }
 
+    if (settings.campEnable) {
+      taskList.push({
+        name: "篝火营地挑战与领奖",
+        execute: () =>
+          runCampChallenge({
+            tokenId,
+            settings,
+            send: (cmd, params, timeout) =>
+              this.executeGameCommand(tokenId, cmd, params, "", timeout),
+            now: () =>
+              this.tokenStore.wsConnections?.[tokenId]?.client?.serverTime ??
+              Date.now(),
+            shouldStop: () => this.callbacks?.shouldStop?.() ?? false,
+            log: (message, type) => this.log(message, type),
+          }),
+      });
+    }
+
     // 4. 固定奖励
     taskList.push({
       name: "俱乐部签到",
@@ -1147,11 +1168,7 @@ export class DailyTaskRunner {
             supplementalIncomplete++;
           this.log(`任务执行失败: ${task.name} - ${error.message}`, "error");
           // Match the original runner: a business rejection fails this step only.
-          if (
-            !error.serverStateUnavailable &&
-            /服务器错误:\s*\d+/.test(error.message || "") &&
-            !/\b(?:200400|12400000)\b/.test(error.message || "")
-          ) {
+          if (isTaskBusinessError(error)) {
             this.throwIfInterrupted(tokenId);
             continue;
           }

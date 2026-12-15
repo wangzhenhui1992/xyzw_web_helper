@@ -184,6 +184,10 @@
       class="camp-challenge-group"
       v-if="activeSection === 'campChallengeGroup'"
     >
+      <CampAutomationPanel
+        :key="tokenStore.selectedToken?.id"
+        :token-id="tokenStore.selectedToken?.id"
+      />
       <CampChallenge />
     </div>
 
@@ -393,6 +397,7 @@ import StudyChallengeCard from "./cards/StudyChallengeCard.vue";
 import TopClubList from "./cards/TopClubListPageCard.vue";
 import TopRankList from "./cards/TopRankListPageCard.vue";
 import Unlimitedlineup from "./cards/Unlimitedlineup.vue";
+import CampAutomationPanel from "./Club/CampAutomationPanel.vue";
 import CampChallenge from "./Club/CampChallenge.vue";
 import ClubBattleRecords from "./Club/ClubBattleRecords.vue";
 import ClubMonthBattleRecords from "./Club/ClubMonthBattleRecords.vue";
