@@ -32,6 +32,13 @@ test("every configured scheduled task resolves to its existing implementation", 
   }
 });
 
+test("saved Xuanwu schedules resolve under the current treasure hunt label", () => {
+  const savedId = "batchXuanwuBlessing";
+  const task = availableTasks.find(({ value }) => value === savedId);
+  assert.equal(task?.label, "一键换皮寻宝");
+  assert.equal(context.getScheduledTask(savedId), functions[savedId]);
+});
+
 test("unknown task identifiers cannot evaluate source or resolve inherited properties", () => {
   for (const value of [
     "missing",

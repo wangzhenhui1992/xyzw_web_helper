@@ -436,10 +436,11 @@
                 </n-popselect>
                 <n-button
                   size="small"
+                  title="领取战令任务、通行证奖励和免费珍宝，尝试寻宝一次并补领点卯奖励"
                   @click="batchXuanwuBlessing"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
-                  一键玄武赐福
+                  一键换皮寻宝
                 </n-button>
               </n-space>
             </n-tab-pane>

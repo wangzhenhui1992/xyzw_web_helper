@@ -170,6 +170,7 @@
 
     <!-- 换皮闯关 -->
     <SkinChallengeCard v-show="activeSection === 'activity'" />
+    <TreasureHuntCard v-if="activeSection === 'activity'" />
 
     <!-- 逐鹿盐山分组 -->
     <div
@@ -396,6 +397,7 @@ import StarUpgradeCard from "./cards/StarUpgradeCard.vue";
 import StudyChallengeCard from "./cards/StudyChallengeCard.vue";
 import TopClubList from "./cards/TopClubListPageCard.vue";
 import TopRankList from "./cards/TopRankListPageCard.vue";
+import TreasureHuntCard from "./cards/TreasureHuntCard.vue";
 import Unlimitedlineup from "./cards/Unlimitedlineup.vue";
 import CampAutomationPanel from "./Club/CampAutomationPanel.vue";
 import CampChallenge from "./Club/CampChallenge.vue";
