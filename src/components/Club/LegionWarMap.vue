@@ -92,6 +92,11 @@
           </div>
         </div>
 
+        <SaltMemberPanel
+          v-if="isConnected && opponents.length"
+          :key="battlefieldId"
+          :clubs="opponents"
+        />
         <!-- 主要内容区：地图 + 侧边栏 -->
         <div class="main-content-layout">
           <!-- 地图区域 -->
@@ -181,9 +186,10 @@ import { isLegionWarAccessible } from "@/utils/clubBattleUtils";
 import { allianceincludes } from "@/utils/clubWarrankUtils";
 import { getCurrentTimeByFormat } from "@/utils/DateTimeUtils";
 import { HexGraph, roadPointList } from "@/utils/legionWar";
+import SaltMemberPanel from "./SaltMemberPanel.vue";
 
 const message = useMessage();
-useTokenStore();
+const tokenStore = useTokenStore();
 const legionWarStore = useLegionWarStore();
 
 const isAccessible = ref(isLegionWarAccessible());
@@ -197,6 +203,20 @@ const {
   legionDetails,
   isJoined: isEntireBattlefield,
 } = storeToRefs(legionWarStore);
+
+const opponents = computed(() => {
+  const snapshot = legionWarStore.rosterSnapshot;
+  const own =
+    tokenStore.gameData?.roleInfo?.role?.legionId ??
+    tokenStore.gameData?.legionInfo?.info?.id;
+  if (
+    !own ||
+    snapshot?.tokenId !== tokenStore.selectedToken?.id ||
+    snapshot?.battlefieldId !== battlefieldId.value
+  )
+    return [];
+  return snapshot.clubs.filter((club) => String(club.id) !== String(own));
+});
 
 // 本地状态
 const legionWarMapDom = ref(null);
@@ -716,6 +736,7 @@ const initializeCanvas = async () => {
 
 // 生命周期钩子
 onMounted(async () => {
+  if (!isAccessible.value) return;
   await initializeCanvas();
 
   try {

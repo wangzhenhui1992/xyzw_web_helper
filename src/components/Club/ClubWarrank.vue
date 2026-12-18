@@ -118,6 +118,7 @@
         </div>
       </div>
 
+      <SaltMemberPanel :clubs="opponents" :busy="progress" @stop="stop" />
       <!-- 表格内容区 -->
       <div ref="exportDom" class="table-content">
         <!-- 公告区域 -->
@@ -203,7 +204,7 @@
           </div>
         </div>
         <!-- 加载状态 -->
-        <div v-if="loading1" class="loading-state">
+        <div v-if="loading1 && !battleRecords1" class="loading-state">
           <n-spin size="large">
             <template #description> 正在加载盐场匹配数据... </template>
           </n-spin>
@@ -843,17 +844,18 @@ import {
   NSelect,
   useMessage,
 } from "naive-ui";
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, reactive, ref } from "vue";
+import { useSaltMatch } from "@/composables/useSaltMatch";
 import { useTokenStore } from "@/stores/tokenStore";
 import { formatTimestamp1, getLastSaturday } from "@/utils/clubBattleUtils";
 import {
   allianceincludes,
   formatWarrankRecordsForExport,
-  gettoday,
 } from "@/utils/clubWarrankUtils";
 import { isSameGameValue } from "@/utils/gameValue.js";
 import { HERO_DICT, HeroFillInfo, legacycolor } from "@/utils/HeroList";
 import { downloadCanvasAsImage } from "@/utils/imageExport";
+import SaltMemberPanel from "./SaltMemberPanel.vue";
 
 defineProps({
   visible: {
@@ -866,18 +868,23 @@ defineProps({
   },
 });
 
-const ScoreShow = ref(1);
+const {
+  ScoreShow,
+  battleRecords1,
+  loading1,
+  fetchBattleRecords1,
+  inputDate1,
+  queryDate,
+  progress,
+  opponents,
+  stop,
+  queryRole,
+} = useSaltMatch();
 
 const exportmethod = ref(["2"]);
 const exportDom = ref(null);
 const message = useMessage();
 const tokenStore = useTokenStore();
-
-const loading1 = ref(false);
-const battleRecords1 = ref(null);
-
-const queryDate = ref("");
-const inputDate1 = ref(getLastSaturday());
 
 // 新增联盟筛选功能
 const activeAlliance = ref("all");
@@ -1175,20 +1182,7 @@ const fetchTargetInfo = async (roleId) => {
   queryTargetId.value = roleId;
 
   try {
-    const result = await tokenStore.sendMessageWithPromise(
-      tokenId,
-      "rank_getroleinfo",
-      {
-        bottleType: 0,
-        includeBottleTeam: false,
-        isSearch: false,
-        roleId,
-        includeHero: true,
-        includeHeroDetail: true,
-        includePearl: true,
-      },
-      5000,
-    );
+    const result = await queryRole(roleId);
 
     // 调试信息
     console.log("rank_getroleinfo API返回结果:", result);
@@ -1689,428 +1683,6 @@ const fetchBattleRecordsByDate = (val) => {
   fetchBattleRecords1();
 };
 
-// 查询战绩
-const fetchBattleRecords1 = async () => {
-  if (!tokenStore.selectedToken) {
-    message.warning("请先选择游戏角色");
-    return;
-  }
-
-  const tokenId = tokenStore.selectedToken.id;
-
-  // 检查WebSocket连接
-  const wsStatus = tokenStore.getWebSocketStatus(tokenId);
-  if (wsStatus !== "connected") {
-    message.error("WebSocket未连接，无法查询战绩");
-    return;
-  }
-
-  loading1.value = true;
-  queryDate.value = formatTimestamp1(inputDate1.value);
-
-  if (
-    isSameGameValue(gettoday(), queryDate.value) &&
-    new Date().getHours() < 21
-  ) {
-    const getbattlefield = await tokenStore.sendMessageWithPromise(
-      tokenId,
-      "legion_getbattlefield",
-      {},
-      10000,
-    );
-    if (!getbattlefield.info) {
-      battleRecords1.value = null;
-      message.warning("未查询到盐场匹配数据");
-      return;
-    }
-    try {
-      const result = await tokenStore.sendMessageWithPromise(
-        tokenId,
-        "legion_getopponent",
-        {
-          phase: getbattlefield.info.phase,
-          battlefieldId: getbattlefield.info.battlefieldId,
-        },
-        10000,
-      );
-
-      if (!result?.opponentList) {
-        battleRecords1.value = null;
-        message.warning("未查询到盐场匹配数据");
-        return;
-      }
-      ScoreShow.value = 1;
-      const detailPromises = result.opponentList.map(async (club) => {
-        try {
-          const detail = await tokenStore.sendMessageWithPromise(
-            tokenId,
-            "legion_getinfobyid",
-            { legionId: club.id },
-            5000,
-          );
-          if (!detail) {
-            return {
-              ...club,
-              redQuench: 0,
-              power: 0,
-              announcement: "未知",
-              redno: 0,
-              redno1: "0红",
-              redno2: "0红",
-              redno3: "0红",
-              hb1: 0,
-              hb2: 0,
-              hb3: 0,
-              topHeroes: [],
-              level: 30,
-            };
-          }
-          const topHeroes = [];
-
-          for (const [roleId, memberData] of Object.entries(
-            detail?.legionData?.members,
-          )) {
-            const tempRoleInfo = await tokenStore.sendMessageWithPromise(
-              tokenId,
-              "rank_getroleinfo",
-              {
-                bottleType: 0,
-                includeBottleTeam: false,
-                isSearch: false,
-                roleId,
-              },
-              5000,
-            );
-
-            let holyBeast = 0;
-            for (const [, heroData] of Object.entries(
-              tempRoleInfo?.roleInfo?.heroes,
-            )) {
-              if (heroData.hB?.active !== undefined) {
-                holyBeast++;
-              }
-            }
-
-            topHeroes.push({
-              id: roleId,
-              name: memberData.name || memberData.custom?.name || "未知",
-              headImg: memberData.headImg || memberData.custom?.headImg || "",
-              power: tempRoleInfo?.roleInfo?.power || 0,
-              redQuench: memberData.custom?.red_quench_cnt || 0,
-              holyBeast,
-            });
-          }
-
-          // 按红淬数量降序排序，取前三
-          topHeroes.sort((a, b) => b.redQuench - a.redQuench);
-          const top3Heroes = topHeroes.slice(0, 3);
-
-          // 提取红淬数量数组
-          const redQuenchCounts = top3Heroes.map(
-            (hero) => `${hero.redQuench}红`,
-          );
-          // 提取圣物数量数组
-          const HolyBeastNum = top3Heroes.map((hero) => hero.holyBeast);
-
-          return {
-            ...club,
-            redQuench: detail?.legionData?.quenchNum || 0,
-            power: detail?.legionData?.power || 0,
-            announcement: detail?.legionData?.announcement || 0,
-            redno: redQuenchCounts || 0,
-            redno1: redQuenchCounts[0] || "0红",
-            redno2: redQuenchCounts[1] || "0红",
-            redno3: redQuenchCounts[2] || "0红",
-            hb1: HolyBeastNum[0] || 0,
-            hb2: HolyBeastNum[1] || 0,
-            hb3: HolyBeastNum[2] || 0,
-            topHeroes: top3Heroes,
-            level: 30,
-          };
-        } catch (error) {
-          console.error(`查询俱乐部${club.id}详情失败:`, error);
-          return {
-            ...club,
-            redQuench: 0,
-            power: 0,
-            announcement: "未知",
-            redno: 0,
-            redno1: "0红",
-            redno2: "0红",
-            redno3: "0红",
-            hb1: 0,
-            hb2: 0,
-            hb3: 0,
-            topHeroes: [],
-            level: 30,
-          };
-        }
-      });
-      const processedClubs = await Promise.all(detailPromises);
-
-      // 1. 为每个俱乐部添加联盟信息
-      const clubsWithAlliance = processedClubs.map((club) => ({
-        ...club,
-        alliance: allianceincludes(club.announcement),
-      }));
-
-      // 2. 统计每个联盟的俱乐部数量
-      const allianceStats = {};
-      clubsWithAlliance.forEach((club) => {
-        const alliance = club.alliance;
-        allianceStats[alliance] = (allianceStats[alliance] || 0) + 1;
-      });
-
-      // 3. 找出联盟数量最多的联盟
-      let maxAlliance = "";
-      let maxCount = 0;
-      for (const [alliance, count] of Object.entries(allianceStats)) {
-        if (count > maxCount) {
-          maxCount = count;
-          maxAlliance = alliance;
-        }
-      }
-
-      // 4. 按照联盟分组，并优先显示数量最多的联盟
-      // 先将所有俱乐部按联盟分组
-      const allianceGroups = {};
-      clubsWithAlliance.forEach((club) => {
-        const alliance = club.alliance;
-        if (!allianceGroups[alliance]) {
-          allianceGroups[alliance] = [];
-        }
-        allianceGroups[alliance].push(club);
-      });
-
-      // 5. 在每个联盟内部按照红粹数从高到低排序
-      for (const alliance in allianceGroups) {
-        allianceGroups[alliance].sort(
-          (a, b) => (b.redQuench || 0) - (a.redQuench || 0),
-        );
-      }
-
-      // 6. 构建最终排序后的列表：先显示最大联盟，然后按联盟名称排序
-      const sortedLegionList = [];
-
-      // 先添加最大联盟的俱乐部
-      if (maxAlliance && allianceGroups[maxAlliance]) {
-        sortedLegionList.push(...allianceGroups[maxAlliance]);
-        delete allianceGroups[maxAlliance];
-      }
-
-      // 然后添加其他联盟的俱乐部，按联盟名称排序
-      const otherAlliances = Object.keys(allianceGroups).sort();
-      for (const alliance of otherAlliances) {
-        sortedLegionList.push(...allianceGroups[alliance]);
-      }
-
-      battleRecords1.value = {
-        ...result,
-        legionRankList: sortedLegionList,
-      };
-      message.success("盐场匹配数据加载成功");
-    } catch (error) {
-      console.error("查询失败:", error);
-      message.error(`查询失败: ${error.message}`);
-      battleRecords1.value = null;
-    } finally {
-      loading1.value = false;
-    }
-  } else {
-    try {
-      const result = await tokenStore.sendMessageWithPromise(
-        tokenId,
-        "legion_getwarrank",
-        { date: queryDate.value },
-        10000,
-      );
-
-      if (!result?.legionRankList) {
-        battleRecords1.value = null;
-        message.warning("未查询到盐场匹配数据");
-        return;
-      }
-      ScoreShow.value = 0;
-      const detailPromises = result.legionRankList.map(async (club) => {
-        try {
-          const detail = await tokenStore.sendMessageWithPromise(
-            tokenId,
-            "legion_getinfobyid",
-            { legionId: club.id },
-            5000,
-          );
-          club.sRScore = -1;
-          if (!detail) {
-            return {
-              ...club,
-              redQuench: 0,
-              power: 0,
-              announcement: "未知",
-              redno: 0,
-              redno1: "0红",
-              redno2: "0红",
-              redno3: "0红",
-              hb1: 0,
-              hb2: 0,
-              hb3: 0,
-              topHeroes: [],
-              level: 30,
-            };
-          }
-          const topHeroes = [];
-
-          for (const [roleId, memberData] of Object.entries(
-            detail?.legionData?.members,
-          )) {
-            const tempRoleInfo = await tokenStore.sendMessageWithPromise(
-              tokenId,
-              "rank_getroleinfo",
-              {
-                bottleType: 0,
-                includeBottleTeam: false,
-                isSearch: false,
-                roleId,
-              },
-              5000,
-            );
-
-            let holyBeast = 0;
-            for (const [, heroData] of Object.entries(
-              tempRoleInfo?.roleInfo?.heroes,
-            )) {
-              if (heroData.hB?.active !== undefined) {
-                holyBeast++;
-              }
-            }
-
-            topHeroes.push({
-              id: roleId,
-              name: memberData.name || memberData.custom?.name || "未知",
-              headImg: memberData.headImg || memberData.custom?.headImg || "",
-              power: tempRoleInfo?.roleInfo?.power || 0,
-              redQuench: memberData.custom?.red_quench_cnt || 0,
-              holyBeast,
-            });
-          }
-
-          // 按红淬数量降序排序，取前三
-          topHeroes.sort((a, b) => b.redQuench - a.redQuench);
-          const top3Heroes = topHeroes.slice(0, 3);
-
-          // 提取红淬数量数组
-          const redQuenchCounts = top3Heroes.map(
-            (hero) => `${hero.redQuench}红`,
-          );
-          // 提取圣物数量数组
-          const HolyBeastNum = top3Heroes.map((hero) => hero.holyBeast);
-
-          return {
-            ...club,
-            redQuench: detail?.legionData?.quenchNum || 0,
-            power: detail?.legionData?.power || 0,
-            announcement: detail?.legionData?.announcement || 0,
-            redno: redQuenchCounts || 0,
-            redno1: redQuenchCounts[0] || "0红",
-            redno2: redQuenchCounts[1] || "0红",
-            redno3: redQuenchCounts[2] || "0红",
-            hb1: HolyBeastNum[0] || 0,
-            hb2: HolyBeastNum[1] || 0,
-            hb3: HolyBeastNum[2] || 0,
-            topHeroes: top3Heroes,
-            level: 30,
-          };
-        } catch (error) {
-          console.error(`查询俱乐部${club.id}详情失败:`, error);
-          return {
-            ...club,
-            redQuench: 0,
-            power: 0,
-            announcement: "未知",
-            redno: 0,
-            redno1: "0红",
-            redno2: "0红",
-            redno3: "0红",
-            hb1: 0,
-            hb2: 0,
-            hb3: 0,
-            topHeroes: [],
-            level: 30,
-          };
-        }
-      });
-      const processedClubs = await Promise.all(detailPromises);
-
-      // 1. 为每个俱乐部添加联盟信息
-      const clubsWithAlliance = processedClubs.map((club) => ({
-        ...club,
-        alliance: allianceincludes(club.announcement),
-      }));
-
-      // 2. 统计每个联盟的俱乐部数量
-      const allianceStats = {};
-      clubsWithAlliance.forEach((club) => {
-        const alliance = club.alliance;
-        allianceStats[alliance] = (allianceStats[alliance] || 0) + 1;
-      });
-
-      // 3. 找出联盟数量最多的联盟
-      let maxAlliance = "";
-      let maxCount = 0;
-      for (const [alliance, count] of Object.entries(allianceStats)) {
-        if (count > maxCount) {
-          maxCount = count;
-          maxAlliance = alliance;
-        }
-      }
-
-      // 4. 按照联盟分组，并优先显示数量最多的联盟
-      // 先将所有俱乐部按联盟分组
-      const allianceGroups = {};
-      clubsWithAlliance.forEach((club) => {
-        const alliance = club.alliance;
-        if (!allianceGroups[alliance]) {
-          allianceGroups[alliance] = [];
-        }
-        allianceGroups[alliance].push(club);
-      });
-
-      // 5. 在每个联盟内部按照红粹数从高到低排序
-      for (const alliance in allianceGroups) {
-        allianceGroups[alliance].sort(
-          (a, b) => (b.redQuench || 0) - (a.redQuench || 0),
-        );
-      }
-
-      // 6. 构建最终排序后的列表：先显示最大联盟，然后按联盟名称排序
-      const sortedLegionList = [];
-
-      // 先添加最大联盟的俱乐部
-      if (maxAlliance && allianceGroups[maxAlliance]) {
-        sortedLegionList.push(...allianceGroups[maxAlliance]);
-        delete allianceGroups[maxAlliance];
-      }
-
-      // 然后添加其他联盟的俱乐部，按联盟名称排序
-      const otherAlliances = Object.keys(allianceGroups).sort();
-      for (const alliance of otherAlliances) {
-        sortedLegionList.push(...allianceGroups[alliance]);
-      }
-
-      battleRecords1.value = {
-        ...result,
-        legionRankList: sortedLegionList,
-      };
-      message.success("盐场匹配数据加载成功");
-    } catch (error) {
-      console.error("查询失败:", error);
-      message.error(`查询失败: ${error.message}`);
-      battleRecords1.value = null;
-    } finally {
-      loading1.value = false;
-    }
-  }
-};
-// 刷新战绩
 const handleRefresh1 = () => {
   fetchBattleRecords1();
 };
@@ -2271,11 +1843,6 @@ const exportToImage = async () => {
 // 暴露方法给父组件
 defineExpose({
   fetchBattleRecords1,
-});
-
-// Inline 模式：挂载后自动拉取
-onMounted(() => {
-  fetchBattleRecords1();
 });
 </script>
 

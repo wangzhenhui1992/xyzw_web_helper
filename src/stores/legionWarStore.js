@@ -1,8 +1,10 @@
 import { defineStore } from "pinia";
-import { ref } from "vue";
+import { ref, watch } from "vue";
 import { useTokenStore } from "@/stores/tokenStore";
+import { gettoday } from "@/utils/clubWarrankUtils";
 import { getCurrentTimeByFormat } from "@/utils/DateTimeUtils";
 import { extractValidData } from "@/utils/legionWar";
+import { battlefieldRosters, saltRequest } from "@/utils/saltMembers";
 import { XyzwLegionWarWebSocketClient } from "@/utils/xyzwLegionWarWebSocket";
 
 export const useLegionWarStore = defineStore("legionWar", () => {
@@ -14,6 +16,9 @@ export const useLegionWarStore = defineStore("legionWar", () => {
   const battlefieldId = ref(null);
   const validData = ref(null);
   const legionDetails = ref({});
+  const rosterSnapshot = ref(null);
+  let controller = new AbortController();
+  let loadingDetails = false;
   const lastUpdateTime = ref("");
   const isJoined = ref(false); // 是否已进入战场
 
@@ -58,17 +63,20 @@ export const useLegionWarStore = defineStore("legionWar", () => {
     }
 
     connecting.value = true;
+    controller.abort();
+    controller = new AbortController();
+    const { signal } = controller;
     try {
       const tokenId = tokenStore.selectedToken.id;
 
       // 1. 获取战场信息
       // 如果已经有 battlefieldId 且 token 没变，是否需要重新获取？
       // 为了安全起见，每次连接前重新获取 sid 和 battlefieldId
-      const getbattlefield = await tokenStore.sendMessageWithPromise(
+      const getbattlefield = await saltRequest(
+        tokenStore,
         tokenId,
+        signal,
         "legion_getbattlefield",
-        {},
-        10000,
       );
 
       if (!getbattlefield || !getbattlefield.info) {
@@ -93,17 +101,19 @@ export const useLegionWarStore = defineStore("legionWar", () => {
       });
 
       legionWarWebSocket.onConnect = () => {
+        if (signal.aborted) return;
         console.log("战场WebSocket连接成功");
         isConnected.value = true;
         connecting.value = false;
 
         // 延迟发送进入战场指令
         setTimeout(() => {
-          tryJoinBattlefield();
+          if (!signal.aborted) tryJoinBattlefield();
         }, 1000);
       };
 
       legionWarWebSocket.setMessageListener((msg) => {
+        if (signal.aborted || tokenId !== tokenStore.selectedToken?.id) return;
         const cmd = msg?.cmd || "unknown";
         // 1. war_getbattlefieldinfo: 完整的战场快照
         if (cmd.includes("war_getbattlefieldinfo")) {
@@ -113,18 +123,21 @@ export const useLegionWarStore = defineStore("legionWar", () => {
             validData.value = extracted;
             lastUpdateTime.value = getCurrentTimeByFormat("HH:mm:ss");
 
-            // 获取俱乐部详情以获取公告
-            Object.values(extracted.legionInfo).forEach((legion) => {
-              // 如果还没有该俱乐部的详情，则发送请求
-              if (!legionDetails.value[legion.id]) {
-                fetchLegionDetail(legion.id);
-              }
-            });
+            rosterSnapshot.value = {
+              tokenId,
+              battlefieldId: battlefieldId.value,
+              date: gettoday(),
+              clubs: battlefieldRosters(msg.rawData.battlefield),
+            };
+            if (!loadingDetails) loadDetails(extracted.legionInfo, signal);
           }
         }
       });
 
       legionWarWebSocket.onDisconnect = (event) => {
+        if (signal.aborted) return;
+        controller.abort();
+        loadingDetails = false;
         console.log("战场WebSocket断开", event);
         isConnected.value = false;
         isJoined.value = false;
@@ -135,6 +148,7 @@ export const useLegionWarStore = defineStore("legionWar", () => {
       };
 
       legionWarWebSocket.onError = (error) => {
+        if (signal.aborted) return;
         console.error("战场WebSocket错误", error);
         isConnected.value = false;
         isJoined.value = false;
@@ -143,6 +157,7 @@ export const useLegionWarStore = defineStore("legionWar", () => {
 
       legionWarWebSocket.init();
     } catch (error) {
+      if (signal.aborted) return;
       console.error("连接失败:", error);
       connecting.value = false;
       subscriberCount.value--; // 连接失败，回滚计数
@@ -185,6 +200,8 @@ export const useLegionWarStore = defineStore("legionWar", () => {
   };
 
   const performDisconnect = () => {
+    controller.abort();
+    loadingDetails = false;
     if (legionWarWebSocket) {
       legionWarWebSocket.disconnect();
       legionWarWebSocket = null;
@@ -216,21 +233,43 @@ export const useLegionWarStore = defineStore("legionWar", () => {
   };
 
   const fetchLegionDetail = async (legionId) => {
-    if (!tokenStore.selectedToken) return;
-    try {
-      const response = await tokenStore.sendMessageWithPromise(
-        tokenStore.selectedToken.id,
-        "legion_getinfobyid",
-        { legionId },
-      );
+    const tokenId = tokenStore.selectedToken?.id;
+    if (!tokenId) return;
+    const response = await saltRequest(
+      tokenStore,
+      tokenId,
+      controller.signal,
+      "legion_getinfobyid",
+      { legionId },
+    );
+    const info = response?.legionData || response?.info;
+    if (info) legionDetails.value[legionId] = info;
+  };
 
-      if (response && (response.legionData || response.info)) {
-        legionDetails.value[legionId] = response.legionData || response.info;
+  async function loadDetails(legions, signal) {
+    loadingDetails = true;
+    try {
+      for (const { id } of Object.values(legions)) {
+        if (signal.aborted || !subscriberCount.value) return;
+        if (!legionDetails.value[id]) await fetchLegionDetail(id);
       }
     } catch (error) {
-      console.error(`获取俱乐部[${legionId}]详情失败`, error);
+      if (!signal.aborted) console.warn("盐场公告查询已停止", error.message);
+    } finally {
+      if (!signal.aborted) loadingDetails = false;
     }
-  };
+  }
+
+  watch(
+    () => tokenStore.selectedToken?.id,
+    () => {
+      disconnect(true);
+      rosterSnapshot.value = null;
+      validData.value = null;
+      legionDetails.value = {};
+    },
+    { flush: "sync" },
+  );
 
   return {
     // State
@@ -238,6 +277,7 @@ export const useLegionWarStore = defineStore("legionWar", () => {
     connecting,
     battlefieldId,
     validData,
+    rosterSnapshot,
     legionDetails,
     lastUpdateTime,
     isJoined,
