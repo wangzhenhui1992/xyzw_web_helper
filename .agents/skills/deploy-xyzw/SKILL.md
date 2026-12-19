@@ -7,7 +7,22 @@ description: 部署、更新或恢复 XYZW（咸鱼之王）游戏助手前端�
 
 从任务中取目标主机、项目目录和要上线的分支或完整提交。用户说“部署最新版”时，本仓库默认取 `origin/work`。在已授权的 SSH 或 Workbench 会话中操作，复用已配置的凭据。以下服务器命令均在目标仓库根目录用 Bash 执行。
 
-## 1. 确认主机与目标版本
+## 1. 先推送并核对目标提交，再确认主机
+
+每次部署前先在开发端提交本次要上线的改动，执行 `git push`，再从 GitHub 读回目标分支的完整 SHA。推送失败或远端 SHA 与已验证的提交不一致时立即停止，解决问题后重新执行本步。禁止强推。默认部署 `work`，指定其他分支时替换 `branch`。用户指定完整提交时，将其作为 `requested_sha` 传入，校验它已包含在推送的分支中。
+
+```bash
+set -euo pipefail
+branch=work
+test "$(git branch --show-current)" = "$branch"
+tip=$(git rev-parse HEAD)
+target=${requested_sha:-$tip}
+git merge-base --is-ancestor "$target" "$tip"
+git push origin "$tip:refs/heads/$branch"
+remote=$(git ls-remote --exit-code origin "refs/heads/$branch" | cut -f1)
+test "$remote" = "$tip"
+printf '已核对分支 %s，分支提交 %s，部署提交 %s\n' "$branch" "$tip" "$target"
+```
 
 阿里云 Workbench 可在控制端用下面的命令检查目标。`profile` 是本机已配置的 Workbench 配置名，`region` 是地域 ID，`instance` 是 ECS 实例 ID。每次 `exec` 都会打开独立的 shell，后续调用需重新进入项目目录并传入本次确定的完整 SHA 和包路径。使用 JSON 输出时也要检查远程命令的 `exit_code`。[Workbench CLI 文档](https://help.aliyun.com/zh/ecs/user-guide/connect-to-an-instance-through-workbench-cli/)
 
@@ -17,13 +32,14 @@ workbench exec --profile "$profile" -r "$region" -i "$instance" -c 'hostname && 
 
 在服务器查看 `git status --short --branch`、`git branch --show-current`、`git rev-parse HEAD`、`free -h` 和 `ss -ltnp 'sport = :3000'`。核对该仓库对应预期的 origin。若是首次安装，先在指定目录克隆目标分支。Node.js 主版本取自 `.nvmrc`，pnpm 版本取自 `package.json` 的 `packageManager`。启动器会调用 Corepack 按锁文件安装依赖。
 
-部署 `work` 时，在该分支上固定这次部署的提交。若用户指定其他版本，改用相应引用。遇到分支分叉或本地改动影响更新、构建校验时，保留现场并说明冲突。
+将开发端核对过的 `branch`、`tip` 和 `target` 传入服务器会话。服务器拉取后再次核对，防止部署期间分支更新导致上线其他版本。遇到分支分叉或本地改动影响更新、构建校验时，保留现场并说明冲突。
 
 ```bash
 set -e
-test "$(git branch --show-current)" = work
-git fetch origin work
-target=$(git rev-parse 'FETCH_HEAD^{commit}')
+test "$(git branch --show-current)" = "$branch"
+git fetch origin "refs/heads/$branch"
+test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$tip"
+git merge-base --is-ancestor "$target" "$tip"
 git merge-base --is-ancestor HEAD "$target"
 printf '目标提交 %s\n' "$target"
 ```
