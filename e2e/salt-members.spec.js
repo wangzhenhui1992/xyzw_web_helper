@@ -113,3 +113,73 @@ test("两种盐场样式均按当前对手名单补查成员，排除本方并�
     ),
   ).toBe(2);
 });
+
+test("周六 21:56 查询战绩时可立即查看名单，20 家查完仍显示 19 家对手", async ({
+  page,
+}) => {
+  await seedGameRoles(page);
+  await page.route("**/*", (route) =>
+    new URL(route.request().url()).hostname === "127.0.0.1"
+      ? route.continue()
+      : route.abort(),
+  );
+  await page.clock.setFixedTime(new Date(2026, 11, 19, 21, 56, 50));
+  await page.goto("/admin/game-features");
+  await page.getByRole("button", { name: "切换到 测试主号" }).click();
+  await page.evaluate(() => {
+    const pinia =
+      document.querySelector("#app").__vue_app__.config.globalProperties.$pinia;
+    const store = [...pinia._s.values()].find(
+      (entry) => typeof entry.sendGetRoleInfo === "function",
+    );
+    const later = window.setTimeout;
+    window.setTimeout = (fn, ms, ...args) =>
+      later(fn, ms >= 3000 && ms <= 15000 ? 5 : ms, ...args);
+    store.getWebSocketStatus = () => "connected";
+    store.sendMessageWithPromise = async (_, command, params) => {
+      if (command === "legion_getinfo") return { info: { id: "1" } };
+      if (command === "legion_getwarrank")
+        return {
+          legionRankList: Array.from({ length: 20 }, (_, i) => ({
+            id: i + 1,
+            name: i ? `对手${i}` : "本方",
+          })),
+        };
+      if (command === "legion_getinfobyid") {
+        if (params.legionId === 3)
+          await new Promise((resolve) => {
+            window.resumeSalt = resolve;
+          });
+        return { legionData: { members: { [params.legionId * 100]: {} } } };
+      }
+      if (command === "rank_getroleinfo")
+        return {
+          roleInfo: { roleId: params.roleId, name: String(params.roleId) },
+        };
+      return {};
+    };
+  });
+  await page
+    .locator(".section-tabs")
+    .getByText("盐场", { exact: true })
+    .click();
+  const panel = page.locator(".salt-members");
+  for (const style of ["样式一", "样式二"]) {
+    if (style === "样式二")
+      await page.getByText(style, { exact: true }).click();
+    await expect(panel).toContainText("3/20");
+    await expect(panel.getByText("查看名单")).toBeEnabled();
+    await panel.getByText("查看名单").click();
+    await expect(panel).toContainText("对手1");
+    await expect(panel.getByText("查询全部成员")).toBeDisabled();
+    await page.waitForFunction(() => typeof window.resumeSalt === "function");
+    await page.evaluate(() => {
+      window.resumeSalt();
+      delete window.resumeSalt;
+    });
+    await expect(panel).toContainText("19 家俱乐部 · 已查 19/19 人");
+    await expect(panel.getByText("收起名单")).toBeVisible();
+    await expect(panel).toContainText("200");
+    await expect(panel).not.toContainText("本方");
+  }
+});

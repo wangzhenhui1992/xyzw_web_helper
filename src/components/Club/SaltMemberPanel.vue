@@ -1,37 +1,41 @@
 <template>
-  <section class="salt-members" v-if="busy || clubs.length">
-    <div class="controls" v-if="busy">
-      <span role="status">{{ busy }}</span>
-      <NButton size="small" @click="emit('stop')">停止查询</NButton>
+  <section class="salt-members">
+    <div class="controls">
+      <strong>对手成员</strong>
+      <span v-if="clubs.length"
+        >{{ clubs.length }} 家俱乐部 · 已查 {{ completed }}/{{ total }} 人</span
+      >
+      <NButton
+        size="small"
+        type="primary"
+        :disabled="!clubs.length"
+        @click="expanded = !expanded"
+      >
+        {{ expanded ? "收起名单" : "查看名单" }}
+      </NButton>
+      <NButton v-if="running" size="small" type="warning" @click="stop"
+        >停止查询</NButton
+      >
+      <NButton
+        v-else
+        size="small"
+        :disabled="!!busy || completed === total"
+        @click="start"
+      >
+        {{ started ? "继续查询" : "查询全部成员" }}
+      </NButton>
+      <NButton v-if="busy" size="small" type="warning" @click="emit('stop')"
+        >停止查询</NButton
+      >
     </div>
-    <template v-else>
-      <div class="controls">
-        <strong>对手成员</strong>
-        <span
-          >{{ clubs.length }} 家俱乐部 · 已查 {{ completed }}/{{
-            total
-          }}
-          人</span
-        >
-        <NButton size="small" @click="expanded = !expanded">
-          {{ expanded ? "收起名单" : "查看名单" }}
-        </NButton>
-        <NButton v-if="running" size="small" type="warning" @click="stop"
-          >停止查询</NButton
-        >
-        <NButton
-          v-else
-          size="small"
-          type="primary"
-          :disabled="completed === total"
-          @click="start"
-        >
-          {{ started ? "继续查询" : "查询全部成员" }}
-        </NButton>
-      </div>
+    <p v-if="busy" role="status">{{ busy }}</p>
+    <p v-else-if="!clubs.length">
+      暂无对手名单，请确认当前角色的俱乐部和查询日期后刷新。
+    </p>
+    <template v-if="clubs.length">
       <p v-if="status" role="status">{{ status }}</p>
       <p v-if="!clubs.every((club) => club.fromMap)">
-        匹配信息可能仅含展示成员。战场开放后可在「盐场地图」查询参战名单。
+        俱乐部资料可能只含展示成员。战场开放期间可从「盐场地图」获取参战名单。
       </p>
       <template v-if="expanded">
         <div class="controls">
@@ -92,7 +96,13 @@
             </tbody>
           </table>
         </div>
-        <p v-else>暂未获取到这家俱乐部的成员。</p>
+        <p v-else>
+          {{
+            busy
+              ? "正在逐家加载，可切换到已查询的俱乐部。"
+              : "暂未获取到这家俱乐部的成员。"
+          }}
+        </p>
       </template>
     </template>
     <small>每次请求前随机等待 3–6 秒，切换俱乐部时等待 8–15 秒。</small>
@@ -177,7 +187,7 @@ watch(
 onUnmounted(stop);
 
 async function start() {
-  if (running.value) return;
+  if (props.busy || running.value) return;
   const tokenId = tokenStore.selectedToken?.id;
   controller = new AbortController();
   const { signal } = controller;

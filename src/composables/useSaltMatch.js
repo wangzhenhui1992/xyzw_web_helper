@@ -55,21 +55,27 @@ export function useSaltMatch() {
 
   const opponents = computed(() => {
     const match = battleRecords1.value;
-    if (!match || !ScoreShow.value || loading1.value) return [];
+    if (!match) return [];
     const own =
       currentLegionInfo.value?.id ??
       currentLegionInfo.value?.legionId ??
       tokenStore.gameData?.roleInfo?.role?.legionId;
-    if (!own) return [];
+    const ownName = currentLegionInfo.value?.name;
+    if (!own && !ownName) return [];
     const snapshot = war.rosterSnapshot;
     const sameBattle =
       snapshot &&
       snapshot.tokenId === selectedTokenId.value &&
       snapshot.date === queryDate.value &&
-      match.battlefieldId != null &&
-      String(snapshot.battlefieldId) === String(match.battlefieldId);
+      (match.battlefieldId != null
+        ? String(snapshot.battlefieldId) === String(match.battlefieldId)
+        : match.legionRankList.every((club) =>
+            snapshot.clubs.some((item) => String(item.id) === String(club.id)),
+          ));
     return match.legionRankList
-      .filter((club) => String(club.id) !== String(own))
+      .filter((club) =>
+        own ? String(club.id) !== String(own) : club.name !== ownName,
+      )
       .map((club) => {
         const live =
           sameBattle &&
@@ -156,7 +162,7 @@ export function useSaltMatch() {
       if (!clubs.size) throw new Error("未获取到俱乐部 ID");
       battleRecords1.value = {
         ...result,
-        battlefieldId,
+        battlefieldId: battlefieldId ?? result.battlefieldId,
         legionRankList: [...clubs.values()],
       };
       const rows = battleRecords1.value.legionRankList;
