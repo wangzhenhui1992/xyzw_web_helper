@@ -1,16 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createPinia, defineStore, setActivePinia } from "pinia";
-import { computed, ref, shallowReactive } from "vue";
+import { computed, onScopeDispose, ref, shallowReactive, watch } from "vue";
 import { loadModule } from "./helpers/loadModule.js";
 
-async function fixture() {
+async function fixture({ autoOpen = true, refreshToken } = {}) {
   setActivePinia(createPinia());
   const logger = new Proxy({}, { get: () => () => {} });
+  const clients = [];
+  const storage = new Map();
   class FakeClient {
     init() {
-      this.onConnect();
+      clients.push(this);
+      if (autoOpen) this.onConnect();
     }
+    disconnect() {}
     send() {}
     setMessageListener(listener) {
       this.receive = listener;
@@ -21,8 +25,10 @@ async function fixture() {
     {
       "@vueuse/core": { useLocalStorage: (key, value) => ref(value) },
       pinia: { defineStore },
-      vue: { computed, ref, shallowReactive },
-      "@/hooks/useIndexedDB": { default: () => ({}) },
+      vue: { computed, onScopeDispose, ref, shallowReactive, watch },
+      "@/hooks/useIndexedDB": {
+        default: () => ({ deleteArrayBuffer: async () => {} }),
+      },
       "@/router": {
         default: { currentRoute: ref({ path: "/admin/game-features" }) },
       },
@@ -34,7 +40,10 @@ async function fixture() {
       },
       "@/utils/randomSeed": {},
       "@/utils/token": {},
-      "@/utils/wechatForceLogout": {},
+      "@/utils/wechatForceLogout": {
+        refreshTokenFromCombUser: refreshToken,
+        roleIndexFromServerId: () => 0,
+      },
       "@/utils/xyzwWebSocket": { XyzwWebSocketClient: FakeClient },
       "./events/index.js": {
         $emit: {},
@@ -45,7 +54,10 @@ async function fixture() {
     },
     {
       window: { location: { href: "http://localhost/admin/game-features" } },
-      localStorage: { getItem: () => null, removeItem: () => {} },
+      localStorage: {
+        getItem: (key) => storage.get(key),
+        removeItem: (key) => storage.delete(key),
+      },
     },
   );
   const store = module.useTokenStore();
@@ -62,8 +74,149 @@ async function fixture() {
       },
     };
   }
-  return { store, calls };
+  return { store, calls, clients, storage };
 }
+
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+async function connectedRole(t) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { store, clients, storage } = await fixture({ autoOpen: false });
+  delete store.wsConnections["role-a"];
+  store.selectToken("role-a");
+  await flush();
+  clients[0].onConnect();
+  return { store, clients, storage };
+}
+
+test("当前角色意外掉线后按 2、5、10、30 秒重试，连续握手失败后停止", async (t) => {
+  const { store, clients } = await connectedRole(t);
+  for (const [index, delay] of [2000, 5000, 10000, 30000].entries()) {
+    clients[index].onError(new Error("network"));
+    await clients[index].onDisconnect({ code: 1006 });
+    t.mock.timers.tick(delay - 1);
+    await flush();
+    assert.equal(clients.length, index + 1);
+    t.mock.timers.tick(1);
+    await flush();
+    assert.equal(clients.length, index + 2);
+    assert.equal(store.getWebSocketStatus("role-a"), "connecting");
+  }
+  await clients.at(-1).onDisconnect({ code: 1006 });
+  t.mock.timers.tick(60000);
+  await flush();
+  assert.equal(clients.length, 5);
+  assert.equal(store.getWebSocketStatus("role-a"), "disconnected");
+  assert.equal(store.reconnectingTokenId, null);
+});
+
+test("重连成功后下次掉线从 2 秒开始，旧连接事件不影响新连接", async (t) => {
+  const { store, clients } = await connectedRole(t);
+  await clients[0].onDisconnect({ code: 1012 });
+  t.mock.timers.tick(2000);
+  await flush();
+  clients[1].onConnect();
+  await clients[0].onDisconnect({ code: 1006 });
+  assert.equal(store.getWebSocketStatus("role-a"), "connected");
+  await clients[1].onDisconnect({ code: 1006 });
+  t.mock.timers.tick(2000);
+  await flush();
+  assert.equal(clients.length, 3);
+});
+
+for (const action of [
+  "切换角色",
+  "手动断开",
+  "移除角色",
+  "手动重连",
+  "销毁 store",
+]) {
+  test(`等待重连时${action}会取消定时重试`, async (t) => {
+    const { store, clients } = await connectedRole(t);
+    await clients[0].onDisconnect({ code: 1006 });
+    assert.equal(store.reconnectingTokenId, "role-a");
+    if (action === "切换角色") store.selectToken("role-b");
+    if (action === "手动断开") store.closeWebSocketConnection("role-a");
+    if (action === "移除角色") await store.removeToken("role-a");
+    if (action === "手动重连") store.selectToken("role-a");
+    if (action === "销毁 store") store.$dispose();
+    await flush();
+    assert.equal(store.reconnectingTokenId, null);
+    t.mock.timers.tick(60000);
+    await flush();
+    assert.equal(clients.length, action === "手动重连" ? 2 : 1);
+    if (action === "切换角色") assert.equal(store.selectedToken.id, "role-b");
+  });
+}
+
+test("正常关闭、策略拒绝、异地登录或后台角色断开时不抢连", async (t) => {
+  const { store, clients } = await connectedRole(t);
+  for (const event of [
+    { code: 1000 },
+    { code: 1008 },
+    { code: 4001 },
+    { code: 1001, reason: "账号已在其他设备登录" },
+  ]) {
+    await clients[0].onDisconnect(event);
+    t.mock.timers.tick(60000);
+    await flush();
+    assert.equal(clients.length, 1);
+    clients[0].onConnect();
+  }
+  store.selectToken("role-b");
+  await clients[0].onDisconnect({ code: 1006 });
+  t.mock.timers.tick(60000);
+  await flush();
+  assert.equal(clients.length, 1);
+  assert.equal(store.selectedToken.id, "role-b");
+});
+
+test("已收到异地登录提示，随后的无原因异常关闭不会抢连", async (t) => {
+  const { store, clients } = await connectedRole(t);
+  await clients[0].receive({ error: "账号异地登录" });
+  await clients[0].onDisconnect({ code: 1006 });
+  assert.equal(store.reconnectingTokenId, null);
+});
+
+test("等待期间另一标签页接管角色，不再新建连接", async (t) => {
+  const { store, clients, storage } = await connectedRole(t);
+  await clients[0].onDisconnect({ code: 1006 });
+  storage.set(
+    "ws_connection_role-a",
+    JSON.stringify({
+      sessionId: "other",
+      timestamp: Date.now(),
+      action: "connected",
+    }),
+  );
+  t.mock.timers.tick(2000);
+  await flush();
+  assert.equal(store.reconnectingTokenId, null);
+  assert.equal(clients.length, 1);
+});
+
+test("首次握手失败仍会刷新凭据，刷新期间切换角色不会切回原角色", async () => {
+  let finishRefresh;
+  const { store, clients } = await fixture({
+    autoOpen: false,
+    refreshToken: () =>
+      new Promise((resolve) => {
+        finishRefresh = resolve;
+      }),
+  });
+  delete store.wsConnections["role-a"];
+  store.updateToken("role-a", { combUser: { id: "synthetic" } });
+  store.selectToken("role-a");
+  await flush();
+  const closed = clients[0].onDisconnect({ code: 1006 });
+  store.selectToken("role-b");
+  finishRefresh({ token: "refreshed-role-a", role: { serverId: 1 } });
+  await closed;
+  await flush();
+  assert.equal(store.selectedToken.id, "role-b");
+  assert.equal(store.gameTokens[0].token, "refreshed-role-a");
+  assert.equal(clients.length, 1);
+});
 
 test("switching roles immediately selects only that role's game data", async () => {
   const { store } = await fixture();

@@ -104,6 +104,38 @@ test("身份牌显示连接状态并只对当前角色断开和重连", async ({
   await expect(second).toContainText("未连接");
 });
 
+test("当前角色断线后自动恢复，身份牌可取消下一次重连", async ({ page }) => {
+  await page.clock.install();
+  await page.goto("/admin/game-features");
+  const role = page.getByRole("button", { name: "切换到 测试主号" });
+  const identity = page.getByRole("group", { name: "角色连接状态" });
+  await role.click();
+  await expect(identity).toContainText("已连接");
+  const dropConnection = () =>
+    page.evaluate(() => {
+      const pinia =
+        document.querySelector("#app").__vue_app__.config.globalProperties
+          .$pinia;
+      const socket = pinia._s.get("tokens").getWebSocketClient("role-a").socket;
+      socket.readyState = WebSocket.CLOSED;
+      socket.onclose(new CloseEvent("close", { code: 1006 }));
+    });
+
+  await dropConnection();
+  await expect(role).toContainText("等待重连");
+  await expect(identity).toContainText("等待重连");
+  await page.clock.fastForward(2000);
+  await expect(identity).toContainText("已连接");
+  await expect(role).toContainText("已连接");
+
+  await dropConnection();
+  await identity.getByRole("button", { name: "取消重连" }).click();
+  await expect(identity).toContainText("未连接");
+  await page.clock.fastForward(60000);
+  await expect(role).toContainText("未连接");
+  expect(await page.evaluate(() => window.__testWebSockets.created)).toBe(2);
+});
+
 test("旧链接的 Token 参数仍可导入并在合并页选中角色", async ({ page }) => {
   const query = new URLSearchParams({
     token: "synthetic-linked-role-token",

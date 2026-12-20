@@ -2,7 +2,7 @@ import type { ProtoMsg } from "@/utils/bonProtocol";
 import { useLocalStorage } from "@vueuse/core";
 import { defineStore } from "pinia";
 
-import { computed, ref, shallowReactive } from "vue";
+import { computed, onScopeDispose, ref, shallowReactive, watch } from "vue";
 import useIndexedDB from "@/hooks/useIndexedDB";
 import router from "@/router";
 import { g_utils } from "@/utils/bonProtocol";
@@ -48,6 +48,10 @@ declare interface WebSocketConnection {
   status:
     "connecting" | "connected" | "disconnecting" | "disconnected" | "error";
   client: XyzwWebSocketClient | null;
+  connectedAt?: string | null;
+  closeCode?: number;
+  reconnectAttempts: number;
+  reconnectBlocked?: boolean;
   lastError: { timestamp: string; error: string } | null;
   tokenId: string;
   sessionId: string;
@@ -89,6 +93,11 @@ export const selectedRoleInfo = useLocalStorage<any>("selectedRoleInfo", null);
 // 跨标签页连接协调
 const activeConnections = useLocalStorage("activeConnections", {});
 
+const reconnectDelays = [2000, 5000, 10000, 30000];
+const transientCloseCodes = new Set([1001, 1005, 1006, 1011, 1012, 1013, 1014]);
+const loginConflict =
+  /(?:异地|重复|(?:其他|其它|别处).{0,8})登[录陆]|被踢下线|顶号|(?:other|duplicate)[_ ]?login|logged in (?:elsewhere|on another device)|kick(?:ed)? out/i;
+
 // Token分组管理
 export const tokenGroups = useLocalStorage<TokenGroup[]>("tokenGroups", []);
 
@@ -99,6 +108,18 @@ export const tokenGroups = useLocalStorage<TokenGroup[]>("tokenGroups", []);
 export const useTokenStore = defineStore("tokens", () => {
   const wsConnections = ref<WebCtx>({}); // WebSocket连接状态
   const connectionLocks = ref<LockCtx>({}); // 连接操作锁，防止竞态条件
+  // 仅当前角色等待自动重连。任务、页面和手动连接共用同一条连接。
+  const reconnectingTokenId = ref<string | null>(null);
+  let reconnectTimer: ReturnType<typeof setTimeout>;
+  const cancelReconnect = (tokenId: string) => {
+    if (reconnectingTokenId.value !== tokenId) return;
+    clearTimeout(reconnectTimer);
+    reconnectingTokenId.value = null;
+  };
+  watch(selectedTokenId, (_, previous) => cancelReconnect(previous), {
+    flush: "sync",
+  });
+  onScopeDispose(() => cancelReconnect(selectedTokenId.value));
 
   // 每个角色保留独立数据，切换角色后旧连接的响应不会覆盖当前页面。
   const createGameData = () =>
@@ -383,6 +404,7 @@ export const useTokenStore = defineStore("tokens", () => {
 
     const gameToken = gameTokens.value.find((t) => t.id === tokenId);
     if (!gameToken) return false;
+    const originalConnection = wsConnections.value[tokenId];
 
     wsLogger.info(`尝试自动刷新Token [${tokenId}]`);
     let refreshSuccess = false;
@@ -469,12 +491,13 @@ export const useTokenStore = defineStore("tokens", () => {
         currentPath === "/tokens" ||
         currentPath === "/admin/game-features";
 
-      if (shouldReconnect) {
+      if (
+        shouldReconnect &&
+        selectedTokenId.value === tokenId &&
+        wsConnections.value[tokenId] === originalConnection &&
+        originalConnection?.status !== "disconnecting"
+      ) {
         wsLogger.info(`触发自动重连 [${tokenId}]`);
-        // 重置重连状态以允许立即重连
-        if (wsConnections.value[tokenId]) {
-          wsConnections.value[tokenId].reconnectAttempts = 0;
-        }
         selectToken(tokenId, true);
       }
       return true;
@@ -497,10 +520,15 @@ export const useTokenStore = defineStore("tokens", () => {
       }
       if (message.error) {
         const errText = String(message.error).toLowerCase();
+        const conn = wsConnections.value[tokenId];
         gameLogger.warn(`消息处理跳过 [${tokenId}]:`, message.error);
+        if (conn && loginConflict.test(errText)) {
+          conn.reconnectBlocked = true;
+          return;
+        }
         if (errText.includes("token") && errText.includes("expired")) {
-          const conn = wsConnections.value[tokenId];
           if (conn) {
+            conn.reconnectBlocked = true;
             conn.status = "error";
             conn.lastError = {
               timestamp: new Date().toISOString(),
@@ -758,11 +786,25 @@ export const useTokenStore = defineStore("tokens", () => {
     tokenId: string,
     base64Token: string,
     customWsUrl = null,
+    retryOf?: WebCtx[string],
   ) => {
+    if (!retryOf) cancelReconnect(tokenId);
     wsLogger.info(`开始创建连接: ${tokenId}`);
 
     // 1. 获取连接锁，防止竞态条件
     const lockAcquired = await acquireConnectionLock(tokenId, "connect");
+    if (retryOf) {
+      const stillPending =
+        reconnectingTokenId.value === tokenId &&
+        selectedToken.value?.id === tokenId &&
+        wsConnections.value[tokenId] === retryOf &&
+        retryOf.status === "disconnected";
+      cancelReconnect(tokenId);
+      if (!stillPending) {
+        if (lockAcquired) releaseConnectionLock(tokenId, "connect");
+        return null;
+      }
+    }
     if (!lockAcquired) {
       wsLogger.error(`无法获取连接锁: ${tokenId}`);
       return null;
@@ -781,7 +823,8 @@ export const useTokenStore = defineStore("tokens", () => {
       updateCrossTabConnectionState(tokenId, "connecting");
 
       // 4. 如果存在现有连接，先优雅关闭
-      if (wsConnections.value[tokenId]) {
+      // 自动重试来自 onclose，旧传输已经关闭并清理了请求和定时器。
+      if (!retryOf && wsConnections.value[tokenId]) {
         wsLogger.debug(`优雅关闭现有连接: ${tokenId}`);
         await closeWebSocketConnectionAsync(tokenId);
       }
@@ -825,7 +868,7 @@ export const useTokenStore = defineStore("tokens", () => {
         connectedAt: null,
         lastMessage: null,
         lastError: null,
-        reconnectAttempts: 0,
+        reconnectAttempts: retryOf ? (retryOf.reconnectAttempts ?? 0) + 1 : 0,
         randomSeedSynced: false,
         lastRandomSeedSource: null,
         lastRandomSeed: null,
@@ -839,6 +882,8 @@ export const useTokenStore = defineStore("tokens", () => {
       // 9. 设置事件监听（增强版）
       wsClient.onConnect = () => {
         if (!isCurrentConnection()) return;
+        cancelReconnect(tokenId);
+        connection.closeCode = undefined;
         wsLogger.wsConnect(tokenId);
         if (wsConnections.value[tokenId]) {
           wsConnections.value[tokenId].status = "connected";
@@ -862,21 +907,52 @@ export const useTokenStore = defineStore("tokens", () => {
         if (!isCurrentConnection()) return;
         const reason = event.code === 1006 ? "异常断开" : event.reason || "";
         wsLogger.wsDisconnect(tokenId, reason);
-        if (wsConnections.value[tokenId]) {
-          const conn = wsConnections.value[tokenId];
-          const wasDisconnecting = conn.status === "disconnecting";
-          conn.status = "disconnected";
-          conn.randomSeedSynced = false;
-          updateCrossTabConnectionState(tokenId, "disconnected");
+        const wasDisconnecting = connection.status === "disconnecting";
+        connection.closeCode = event.code;
+        connection.status = "disconnected";
+        connection.randomSeedSynced = false;
+        updateCrossTabConnectionState(tokenId, "disconnected");
+        if (!connection.connectedAt) releaseConnectionLock(tokenId, "connect");
 
-          // 如果连接异常断开(1006)且从未连接成功(握手失败)，尝试刷新Token
-          // connectedAt 为 null 表示 socket.onopen 还没触发就断开了，通常意味着握手失败（如403 Forbidden）
-          if (event.code === 1006 && !conn.connectedAt && !wasDisconnecting) {
+        if (
+          wasDisconnecting ||
+          connection.reconnectBlocked ||
+          loginConflict.test(event.reason)
+        )
+          return;
+
+        // 仅首次握手失败时尝试刷新 Token，重连握手失败沿用当前重试次数。
+        const attempts = connection.reconnectAttempts ?? 0;
+        if (!connection.connectedAt && attempts === 0) {
+          if (event.code === 1006) {
             wsLogger.warn(`检测到握手失败(1006)，尝试刷新Token [${tokenId}]`);
-            // 强制刷新并重连
             await attemptTokenRefresh(tokenId, true);
           }
+          return;
         }
+
+        const delay = reconnectDelays[attempts];
+        if (
+          selectedToken.value?.id !== tokenId ||
+          !transientCloseCodes.has(event.code) ||
+          delay === undefined ||
+          reconnectingTokenId.value === tokenId
+        )
+          return;
+        reconnectingTokenId.value = tokenId;
+        reconnectTimer = setTimeout(() => {
+          const token = selectedToken.value;
+          if (token?.id !== tokenId || !isCurrentConnection()) {
+            cancelReconnect(tokenId);
+            return;
+          }
+          void createWebSocketConnection(
+            tokenId,
+            token.token,
+            token.wsUrl,
+            connection,
+          );
+        }, delay);
       };
 
       wsClient.onError = (error) => {
@@ -928,6 +1004,7 @@ export const useTokenStore = defineStore("tokens", () => {
    * @returns {Promise<void>} Resolves after transport closure or the five-second limit.
    */
   const closeWebSocketConnectionAsync = async (tokenId: string) => {
+    cancelReconnect(tokenId);
     const lockAcquired = await acquireConnectionLock(tokenId, "disconnect");
     if (!lockAcquired) {
       wsLogger.warn(`无法获取断开连接锁: ${tokenId}`);
@@ -1493,9 +1570,10 @@ export const useTokenStore = defineStore("tokens", () => {
 
             if (
               newState.action === "connected" &&
-              newState.sessionId !== currentSessionId &&
-              localConnection?.status === "connected"
+              newState.sessionId !== currentSessionId
             ) {
+              cancelReconnect(tokenId);
+              if (localConnection?.status !== "connected") return;
               wsLogger.info(
                 `检测到其他标签页已连接同一token，关闭本地连接: ${tokenId}`,
               );
@@ -1671,6 +1749,7 @@ export const useTokenStore = defineStore("tokens", () => {
     // 状态
     gameTokens,
     selectedTokenId,
+    reconnectingTokenId,
     wsConnections,
     gameData,
 

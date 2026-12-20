@@ -23,7 +23,7 @@
                 ? 'success'
                 : wsStatus === 'error'
                   ? 'error'
-                  : connectionBusy
+                  : connectionBusy || waitingForReconnect
                     ? 'warning'
                     : 'default'
             "
@@ -40,9 +40,11 @@
             {{
               connectionBusy
                 ? connectionStatusText
-                : wsStatus === "connected"
-                  ? "断开连接"
-                  : "重新连接"
+                : waitingForReconnect
+                  ? "取消重连"
+                  : wsStatus === "connected"
+                    ? "断开连接"
+                    : "重新连接"
             }}
           </n-button>
         </div>
@@ -190,6 +192,9 @@ const wsStatus = computed(() => {
   if (!tokenStore.selectedToken) return "disconnected";
   return tokenStore.getWebSocketStatus(tokenStore.selectedToken.id);
 });
+const waitingForReconnect = computed(
+  () => tokenStore.reconnectingTokenId === tokenStore.selectedToken?.id,
+);
 
 const connectionLabels: Record<string, string> = {
   connected: "已连接",
@@ -198,8 +203,10 @@ const connectionLabels: Record<string, string> = {
   disconnected: "未连接",
   error: "连接失败",
 };
-const connectionStatusText = computed(
-  () => connectionLabels[wsStatus.value] || "未连接",
+const connectionStatusText = computed(() =>
+  waitingForReconnect.value
+    ? "等待重连"
+    : connectionLabels[wsStatus.value] || "未连接",
 );
 const connectionBusy = computed(
   () => wsStatus.value === "connecting" || wsStatus.value === "disconnecting",
@@ -208,7 +215,10 @@ const connectionBusy = computed(
 const toggleConnection = () => {
   const tokenId = tokenStore.selectedToken?.id;
   if (!tokenId || connectionBusy.value) return;
-  if (wsStatus.value === "connected") {
+  if (waitingForReconnect.value) {
+    tokenStore.closeWebSocketConnection(tokenId);
+    message.info("已取消自动重连");
+  } else if (wsStatus.value === "connected") {
     tokenStore.closeWebSocketConnection(tokenId);
     message.info("WebSocket连接已断开");
   } else {

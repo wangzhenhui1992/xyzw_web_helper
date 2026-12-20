@@ -172,7 +172,9 @@ const connectionLabels = {
   error: "连接失败",
 };
 const getRoleStatusText = (tokenId) =>
-  connectionLabels[tokenStore.getWebSocketStatus(tokenId)] || "未连接";
+  tokenStore.reconnectingTokenId === tokenId
+    ? "等待重连"
+    : connectionLabels[tokenStore.getWebSocketStatus(tokenId)] || "未连接";
 
 // 计算属性
 const connectionStatus = computed(() => {
@@ -213,7 +215,11 @@ onMounted(() => {
   // 检查是否需要连接 WebSocket
   if (tokenStore.selectedToken) {
     const status = tokenStore.getWebSocketStatus(tokenStore.selectedToken.id);
-    if (status !== "connected" && status !== "connecting") {
+    if (
+      status !== "connected" &&
+      status !== "connecting" &&
+      tokenStore.reconnectingTokenId !== tokenStore.selectedToken.id
+    ) {
       connectWebSocket();
     }
   }
