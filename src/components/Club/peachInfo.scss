@@ -1,0 +1,271 @@
+// 两种信息样式共用。以游戏工作区的实际宽度排版，侧栏展开时也能切换。
+.peach-group .peach-info-card {
+  .main-title,
+  .table-title,
+  .lineup-stats-label {
+    color: var(--text-primary);
+  }
+
+  .toolbar .left .title,
+  .enroll-count,
+  .member-id-cell {
+    color: var(--text-secondary);
+  }
+
+  .peach-calendar-panel,
+  .peach-calendar-header button,
+  .n-data-table .n-data-table-th {
+    color: #293f52;
+  }
+
+  .club-id-text,
+  .club-power-text,
+  .club-announce-text {
+    color: #374151;
+  }
+
+  .toolbar,
+  .toolbar .right,
+  .club-name-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .toolbar .left {
+    min-width: 0;
+    .title {
+      flex: none;
+    }
+    .arco-picker {
+      width: 156px;
+      min-width: 0;
+    }
+  }
+
+  .club-vs-container {
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  }
+
+  .club-info,
+  .club-details {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .club-stats.announcement {
+    margin-inline: auto;
+  }
+
+  @container peach (width < 640px) {
+    padding: 12px;
+
+    .toolbar {
+      padding: 0;
+    }
+
+    .toolbar .left {
+      position: relative;
+      width: 100%;
+      .peach-date-dropdown {
+        position: static;
+      }
+      .peach-calendar-panel {
+        max-width: 100%;
+        box-sizing: border-box;
+      }
+    }
+
+    .toolbar .right {
+      flex: 1 0 100%;
+      .n-button {
+        flex: 1 0 auto;
+      }
+    }
+
+    .main-title {
+      font-size: 17px;
+    }
+
+    .header-section {
+      padding: 10px;
+      margin-bottom: 0;
+    }
+
+    .club-vs-container {
+      grid-template-columns: minmax(0, 1fr);
+      justify-items: center;
+      gap: 10px;
+      margin-bottom: 0;
+    }
+
+    .club-info:is(.own, .opponent) {
+      justify-self: center;
+      border-radius: 12px;
+      padding: 8px;
+      &::after {
+        display: none;
+      }
+    }
+
+    .club-name,
+    .club-server {
+      font-size: 16px;
+    }
+
+    .club-stats {
+      font-size: 13px;
+    }
+
+    .vs-badge {
+      width: 40px;
+      height: 40px;
+      line-height: 40px;
+    }
+
+    .vs-badge,
+    .vs-v,
+    .vs-s {
+      font-size: 20px;
+    }
+  }
+}
+
+// 沿用表格的单元格渲染与点击事件，窄屏将每行按角色分组。
+@mixin member-cards {
+  table {
+    display: block;
+  }
+  colgroup,
+  thead {
+    display: none;
+  }
+  tbody {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 390px), 1fr));
+    gap: 12px;
+    background: var(--bg-secondary);
+  }
+  tbody tr {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-content: start;
+    padding: 6px;
+    background: var(--n-td-color);
+    border: 1px solid var(--n-border-color);
+    border-radius: 10px;
+  }
+  tbody td.n-data-table-td {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    padding: 6px 2px;
+    min-width: 0;
+    width: auto !important;
+    background: transparent;
+    border: 0;
+    overflow-wrap: anywhere;
+
+    &::before {
+      content: attr(data-label);
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+    &:is(
+        [data-col-key="index"],
+        [data-col-key="headImg"],
+        [data-col-key="name"]
+      )::before {
+      display: none;
+    }
+    &[data-col-key="index"],
+    &[data-col-key="headImg"] {
+      position: absolute;
+      top: 6px;
+      left: 12px;
+    }
+    &[data-col-key="index"] {
+      inset: 12px 12px auto auto;
+      color: var(--text-secondary);
+    }
+    &[data-col-key="name"] {
+      grid-column: 1 / -1;
+      grid-row: 1;
+      align-items: flex-start;
+      justify-content: center;
+      padding-inline: 48px 36px;
+      min-height: 46px;
+      border-bottom: 1px solid var(--n-border-color);
+    }
+    &[data-col-key="battleSim"] {
+      grid-column: span 2;
+    }
+    &[data-col-key="lineup"] {
+      grid-column: 1 / -1;
+      order: 1;
+      align-items: flex-start;
+      padding-inline: 8px;
+    }
+  }
+}
+
+@container peach (width < 900px) {
+  .peach-info-card .n-data-table:not(.members-data-table) {
+    @include member-cards;
+  }
+}
+@container peach (width < 1400px) {
+  .peach-info-card .members-data-table {
+    @include member-cards;
+  }
+}
+
+// 弹窗挂载在工作区外，按视口宽度换行。
+.peach-player-modal .duel-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+}
+
+@media (max-width: 560px) {
+  .n-modal.peach-player-modal {
+    .player-info-content {
+      padding: 0;
+      overflow-wrap: anywhere;
+    }
+    .player-avatar {
+      flex: none;
+    }
+    .duel-controls {
+      display: contents;
+    }
+    .action-section {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      row-gap: 12px;
+      align-items: center;
+    }
+    .fight-count-container {
+      grid-column: 1 / -1;
+      flex-wrap: wrap;
+    }
+    .progress-info,
+    .progress-stats,
+    .result-actions {
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .hero-list {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .n-modal.peach-hero-modal .hero-modal-content {
+    padding: 0;
+    overflow-wrap: anywhere;
+  }
+}

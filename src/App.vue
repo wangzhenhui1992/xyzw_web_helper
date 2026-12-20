@@ -80,9 +80,9 @@ html[data-theme="dark"] {
   color-scheme: dark;
 }
 
-/* 全局深色主题文字颜色 */
-html.dark *,
-html[data-theme="dark"] * {
+/* 盐场、蟠桃园包含浅底导出报表，文字颜色由各区块随背景设置。 */
+html:is(.dark, [data-theme="dark"])
+  :not(:where(.salt-field-group *, .peach-group *)) {
   color: #ffffff;
 }
 
@@ -162,26 +162,10 @@ html[data-theme="dark"] .n-tag {
 }
 
 /* 标题和文本 */
-html.dark h1,
-html.dark h2,
-html.dark h3,
-html.dark h4,
-html.dark h5,
-html.dark h6,
-html.dark p,
-html.dark span,
-html.dark div,
-html.dark label,
-html[data-theme="dark"] h1,
-html[data-theme="dark"] h2,
-html[data-theme="dark"] h3,
-html[data-theme="dark"] h4,
-html[data-theme="dark"] h5,
-html[data-theme="dark"] h6,
-html[data-theme="dark"] p,
-html[data-theme="dark"] span,
-html[data-theme="dark"] div,
-html[data-theme="dark"] label {
+html:is(.dark, [data-theme="dark"])
+  :is(h1, h2, h3, h4, h5, h6, p, span, div, label):not(
+    :where(.salt-field-group *, .peach-group *)
+  ) {
   color: #ffffff !important;
 }
 

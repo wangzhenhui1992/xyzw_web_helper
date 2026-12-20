@@ -18,7 +18,6 @@
           :disabled="!opponentMembers.length"
           @click="handleExportImage"
           class="action-btn export-btn"
-          style="margin-right: 8px"
         >
           <template #icon
             ><NIcon> <Copy /> </NIcon></template
@@ -117,7 +116,6 @@
         :bordered="false"
         size="small"
         striped
-        flex-height
       />
     </div>
 
@@ -129,9 +127,10 @@
     <!-- 玩家信息模态框 -->
     <NModal
       v-model:show="showPlayerInfoModal"
+      class="peach-player-modal"
       preset="card"
       title="对手信息"
-      :style="{ width: '800px' }"
+      :style="{ width: 'min(800px, 94vw)' }"
       :bordered="false"
       :segmented="{ content: 'soft', footer: 'soft' }"
       :show-close="false"
@@ -177,7 +176,7 @@
         </div>
 
         <div class="action-section">
-          <div style="display: flex; align-items: center; gap: 8px; flex: 1">
+          <div class="duel-controls">
             <div class="fight-count-container">
               <label for="fightCount" class="fight-count-label"
                 >切磋次数:</label
@@ -422,10 +421,10 @@
     <!-- 武将详情模态框 -->
     <NModal
       v-model:show="showHeroModal"
-      class="hero-detail-modal"
+      class="hero-detail-modal peach-hero-modal"
       preset="card"
       title="武将详情"
-      :style="{ width: '600px' }"
+      :style="{ width: 'min(600px, 94vw)' }"
       :bordered="false"
       :segmented="{ content: 'soft', footer: 'soft' }"
     >
@@ -453,7 +452,11 @@
         </div>
 
         <div class="hero-modal-details">
-          <NDescriptions label-placement="left" column="3" bordered>
+          <NDescriptions
+            label-placement="left"
+            :column="narrowHeroModal ? 1 : 3"
+            bordered
+          >
             <NDescriptionsItem label="战力">
               {{ formatPower(heroModealTemp.power) }}
             </NDescriptionsItem>
@@ -577,6 +580,7 @@
 
 <script setup>
 import { Copy, Refresh } from "@vicons/ionicons5";
+import { useMediaQuery } from "@vueuse/core";
 
 import html2canvas from "html2canvas";
 import {
@@ -596,6 +600,7 @@ import {
 } from "naive-ui";
 import { computed, h, onMounted, reactive, ref } from "vue";
 import { useTokenStore } from "@/stores/tokenStore";
+import { memberBatches, queryClubMember } from "@/utils/clubMembers";
 import { isSameGameValue } from "@/utils/gameValue.js";
 
 import {
@@ -605,8 +610,10 @@ import {
   legacycolor,
   LINEUP_RULES,
 } from "@/utils/HeroList";
-import { downloadCanvasAsImage } from "@/utils/imageExport";
+import { downloadCanvasAsImage, expandPeachReport } from "@/utils/imageExport";
+import "./peachInfo.scss";
 const message = useMessage();
+const narrowHeroModal = useMediaQuery("(max-width: 620px)");
 const tokenStore = useTokenStore();
 const info = computed(() => tokenStore.gameData?.legionInfo || null);
 const club = computed(() => info.value?.info || null);
@@ -798,7 +805,7 @@ const getHeroInfo = (heroObj) => {
         artifactId: hero.artifactId || "", //英雄装备ID，用于匹配鱼灵信息
         power: hero.power || 0, //英雄战力
         star: hero.star || 0, //英雄星级
-        equipment: hero.equipment, //英雄具体孔数和红数
+        equipment: hero.equipment ?? {}, //英雄具体孔数和红数
         heroName, //英雄姓名
         heroAvate: hero.heroAvate || heroInfo.avatar || "",
         level: hero.level || 0, //英雄等级
@@ -1267,7 +1274,10 @@ const columns = [
       );
     },
   },
-];
+].map((column) => ({
+  ...column,
+  cellProps: () => ({ "data-label": column.title }),
+}));
 
 //日期选择时调用查询战绩方法
 const fetchBattleRecordsByDate = (val) => {
@@ -1426,29 +1436,10 @@ const fetchBattleInfo = async () => {
       memberIds = Object.keys(members);
     }
 
-    const totalMembers = memberIds.length;
-
-    // Fetch details for each member
-    // We'll process them in chunks to avoid overwhelming the server/client
-    const chunkSize = 5;
-    for (let i = 0; i < totalMembers; i += chunkSize) {
-      const chunk = memberIds.slice(i, i + chunkSize);
+    for (const chunk of memberBatches(memberIds)) {
       const promises = chunk.map(async (roleId) => {
         try {
-          const roleRes = await tokenStore.sendMessageWithPromise(
-            tokenId,
-            "rank_getroleinfo",
-            {
-              roleId: Number.parseInt(roleId),
-              includeBottleTeam: false,
-              isSearch: false, // Need equipment for red count
-              bottleType: 0,
-              includeHero: true,
-              includeHeroDetail: true,
-              includePearl: true,
-            },
-            5000,
-          );
+          const roleRes = await queryClubMember(tokenStore, tokenId, roleId);
 
           if (roleRes && roleRes.roleInfo) {
             // Process Heroes
@@ -1524,89 +1515,23 @@ const fetchBattleInfo = async () => {
 };
 
 const handleExportImage = async () => {
-  // 校验：确保DOM已正确绑定
-  if (!exportDom.value) {
-    message.error("未找到要导出的内容");
-    return;
-  }
-
-  // 获取 table-container
-  const tableContainer = exportDom.value.querySelector(".n-data-table");
-  // 保存滚动位置
-
+  if (!exportDom.value) return message.error("未找到要导出的内容");
   try {
     message.loading("正在生成图片，请稍候...");
-
-    // 临时调整表格容器高度，确保所有内容可见
-    // 对于 n-data-table，我们需要处理它的内部滚动容器
-    if (tableContainer) {
-      // 尝试找到 n-data-table 的滚动容器
-      const scrollContainer = tableContainer.querySelector(
-        ".n-data-table-base-table-body",
-      );
-      if (scrollContainer) {
-        // 保存原始样式
-        scrollContainer.dataset.originalHeight = scrollContainer.style.height;
-        scrollContainer.dataset.originalOverflow =
-          scrollContainer.style.overflow;
-
-        // 强制展开
-        scrollContainer.style.height = "auto";
-        scrollContainer.style.overflow = "visible";
-      }
-    }
-
-    // 调整外层容器
-    exportDom.value.style.height = "auto";
-    exportDom.value.style.overflow = "visible";
-
-    // 等待DOM更新
-    await new Promise((resolve) => setTimeout(resolve, 500));
-
-    // 5. 用html2canvas渲染DOM为Canvas
     const canvas = await html2canvas(exportDom.value, {
-      scale: 2, // 放大2倍，解决图片模糊问题
-      useCORS: true, // 允许跨域图片
-      backgroundColor: "#ffffff", // 避免透明背景
-      logging: false, // 关闭控制台日志
-      allowTaint: true, // 允许跨域图片污染画布
+      scale: 2,
+      useCORS: true,
+      backgroundColor: "#ffffff",
+      logging: false,
+      allowTaint: true,
+      onclone: expandPeachReport,
     });
-
-    // 6. Canvas转图片链接并下载
     const filename = `蟠桃园敌方信息_${queryDate.value.replace(/\//g, "-")}.png`;
     downloadCanvasAsImage(canvas, filename);
-
     message.success("图片导出成功");
   } catch (err) {
     console.error("DOM转图片失败：", err);
     message.error("导出图片失败，请重试");
-  } finally {
-    // 恢复原始样式
-    exportDom.value.style.height = "";
-    exportDom.value.style.overflow = "";
-
-    if (tableContainer) {
-      const scrollContainer = tableContainer.querySelector(
-        ".n-data-table-base-table-body",
-      );
-      if (scrollContainer) {
-        if (scrollContainer.dataset.originalHeight) {
-          scrollContainer.style.height = scrollContainer.dataset.originalHeight;
-        } else {
-          scrollContainer.style.removeProperty("height");
-        }
-
-        if (scrollContainer.dataset.originalOverflow) {
-          scrollContainer.style.overflow =
-            scrollContainer.dataset.originalOverflow;
-        } else {
-          scrollContainer.style.removeProperty("overflow");
-        }
-
-        delete scrollContainer.dataset.originalHeight;
-        delete scrollContainer.dataset.originalOverflow;
-      }
-    }
   }
 };
 
@@ -1618,15 +1543,13 @@ onMounted(() => {
 
 <style scoped lang="scss">
 .peach-info-card {
-  background: #fff;
+  background: var(--bg-primary);
   border-radius: 8px;
   padding: 16px;
   min-height: 400px;
-  height: 100%;
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
-  overflow: hidden;
 }
 
 .toolbar {
@@ -1751,9 +1674,6 @@ onMounted(() => {
 
 .members-table {
   margin-top: 20px;
-  flex: 1;
-  overflow: hidden;
-  /* Use NDataTable's scroll or auto here */
   display: flex;
   flex-direction: column;
 }
@@ -1765,10 +1685,6 @@ onMounted(() => {
   margin-bottom: 10px;
   padding-left: 8px;
   border-left: 4px solid #1890ff;
-}
-
-:deep(.n-data-table) {
-  height: 100%;
 }
 
 :deep(.n-data-table .n-data-table-th) {

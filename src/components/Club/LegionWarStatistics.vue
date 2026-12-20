@@ -127,6 +127,7 @@
           <n-data-table
             v-if="viewMode === 'legion'"
             :columns="legionColumns"
+            :scroll-x="900"
             :data="legionData"
             :loading="false"
             :pagination="{ pageSize: 20 }"
@@ -165,6 +166,7 @@
           <n-data-table
             v-else-if="viewMode === 'individual'"
             :columns="individualColumns"
+            :scroll-x="800"
             :data="individualData"
             :loading="false"
             :pagination="{ pageSize: 30 }"
@@ -202,6 +204,7 @@
           <n-data-table
             v-else-if="viewMode === 'all_individual'"
             :columns="allIndividualColumns"
+            :scroll-x="950"
             :data="allIndividualData"
             :loading="false"
             :pagination="false"
@@ -260,6 +263,7 @@ import { useTokenStore } from "@/stores/tokenStore";
 import { isLegionWarAccessible } from "@/utils/clubBattleUtils";
 import { getCurrentTimeByFormat } from "@/utils/DateTimeUtils";
 import { isSameGameValue } from "@/utils/gameValue.js";
+import { expandSaltReport } from "@/utils/imageExport";
 import { formatPower } from "@/utils/legionWar";
 
 const message = useMessage();
@@ -369,6 +373,7 @@ const exportImage = async () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
 
     const canvas = await html2canvas(element, {
+      onclone: expandSaltReport,
       useCORS: true,
       scale: 2, // Higher quality
       backgroundColor: "#ffffff",
@@ -680,7 +685,7 @@ onUnmounted(() => {
   padding: 8px;
 
   .legion-war-statistics-card {
-    background: #fff;
+    background: var(--bg-primary);
     border-radius: 8px;
     box-shadow:
       0 1px 2px -2px rgba(0, 0, 0, 0.08),
@@ -728,20 +733,20 @@ onUnmounted(() => {
           h2 {
             margin: 0;
             font-size: 18px;
-            color: #333;
+            color: var(--text-primary);
           }
           p {
             margin: 4px 0 0;
             font-size: 12px;
-            color: #999;
+            color: var(--text-secondary);
           }
         }
       }
     }
 
     .function-section {
-      padding: 12px 16px;
-      background: #f9f9f9;
+      padding: 12px;
+      background: var(--bg-secondary);
       border-bottom: 1px solid #eee;
 
       .function-left {
@@ -757,7 +762,7 @@ onUnmounted(() => {
 
           .stat-label {
             font-size: 12px;
-            color: #666;
+            color: var(--text-secondary);
           }
         }
       }

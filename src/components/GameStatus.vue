@@ -762,6 +762,96 @@ onUnmounted(() => {
   flex-direction: column;
 }
 
+.salt-field-group,
+.peach-group {
+  container-type: inline-size;
+  min-width: 0;
+
+  .warrank-full-container {
+    height: auto;
+    min-height: 0;
+    overflow: visible;
+  }
+
+  :deep(.header-section),
+  :deep(.header-section .stats-section),
+  :deep(.function-section),
+  :deep(.function-section .function-right),
+  :deep(.function-left .export-options) {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  :deep(.function-section .arco-picker) {
+    width: 156px;
+    max-width: 100%;
+  }
+}
+
+.peach-group {
+  container-name: peach;
+}
+
+.salt-field-group {
+  container-name: salt-field;
+
+  :deep(.club-warrank-card .table-content) {
+    container: salt-results / inline-size;
+    flex: auto;
+  }
+
+  :deep(.club-warrank-card .alliance-tabs-section) {
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+
+  :deep(.club-warrank-card .alliance-tab) {
+    flex: 1 0 100px;
+    padding-inline: 4px;
+    white-space: nowrap;
+  }
+
+  @container salt-field (max-width: 500px) {
+    .sub-nav {
+      :deep(.n-tabs-tab-wrapper) {
+        min-width: 0;
+      }
+
+      :deep(.n-tabs-tab) {
+        height: 44px;
+        padding: 0;
+        font-size: 12px;
+        white-space: normal;
+        text-align: center;
+      }
+
+      :deep(.n-tabs-tab__label) {
+        max-width: 4em;
+        line-height: 1.4;
+      }
+    }
+
+    :deep(.function-section .function-right) {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    :deep(.function-right .arco-picker) {
+      grid-column: 1 / -1;
+      width: 100%;
+    }
+
+    :deep(.function-right .action-btn:last-child:nth-child(even)) {
+      grid-column: 1 / -1;
+    }
+
+    :deep(.header-section .stats-section) {
+      gap: 8px;
+    }
+  }
+}
+
 .monthly-tasks .description.muted {
   color: var(--text-tertiary);
   margin-top: var(--spacing-sm);

@@ -118,7 +118,12 @@
         </div>
       </div>
 
-      <SaltMemberPanel :clubs="opponents" :busy="progress" @stop="stop" />
+      <SaltMemberPanel
+        :clubs="opponents"
+        :busy="progress"
+        :resume="resumeQuery"
+        @stop="stop"
+      />
       <!-- 表格内容区 -->
       <div ref="exportDom" class="table-content">
         <!-- 公告区域 -->
@@ -282,7 +287,9 @@
                 getMemberAlliance(member)
               }}</span>
             </div>
-            <div class="table-cell server">{{ member.serverId || 0 }}</div>
+            <div class="table-cell server" data-label="服务器">
+              {{ member.serverId || 0 }}
+            </div>
             <div class="table-cell avatar">
               <img
                 v-if="member.logo"
@@ -296,10 +303,16 @@
               </div>
             </div>
             <div class="table-cell name">{{ member.name }}</div>
-            <div class="table-cell score" v-if="member.sRScore !== -1">
+            <div
+              class="table-cell score"
+              data-label="积分"
+              v-if="member.sRScore !== -1"
+            >
               {{ formatScore(member.sRScore) || 0 }}
             </div>
-            <div class="table-cell red-quench">{{ member.redQuench || 0 }}</div>
+            <div class="table-cell red-quench" data-label="红淬">
+              {{ member.redQuench || 0 }}
+            </div>
             <div class="table-cell first-3">
               <div class="hero-avatars">
                 <div
@@ -334,17 +347,17 @@
                       <span
                         class="hero-redquench"
                         :class="getRedQuenchClass(hero.redQuench)"
-                        >{{ hero.redQuench }}红</span
+                        >{{ hero.redQuench ?? "—" }}红</span
                       >
                     </div>
                   </div>
                 </div>
               </div>
             </div>
-            <div class="table-cell power">
+            <div class="table-cell power" data-label="战力">
               {{ formatPower(member.power) || 0 }}
             </div>
-            <div class="table-cell level">
+            <div class="table-cell level" data-label="等级">
               <span>{{ member.level || 30 }}</span>
             </div>
             <div class="table-cell announcement">
@@ -877,6 +890,7 @@ const {
   queryDate,
   progress,
   opponents,
+  resumeQuery,
   stop,
   queryRole,
 } = useSaltMatch();
@@ -1774,6 +1788,7 @@ const exportToImage = async () => {
   try {
     // 临时调整表格容器高度，确保所有内容可见
     exportDom.value.style.height = "auto";
+    exportDom.value.style.minWidth = "1380px";
     exportDom.value.style.overflow = "visible";
 
     if (tableContainer) {
@@ -1813,6 +1828,7 @@ const exportToImage = async () => {
   } finally {
     // 恢复原始样式
     exportDom.value.style.removeProperty("height");
+    exportDom.value.style.removeProperty("min-width");
     exportDom.value.style.removeProperty("overflow");
 
     if (tableContainer) {
@@ -3292,6 +3308,106 @@ defineExpose({
 // 输入框样式调整
 :deep(.n-input-wrapper) {
   font-size: var(--font-size-sm);
+}
+
+// 工作区放不下完整表头时，每家俱乐部独立展示指标和前三名。
+@container salt-results (width < 1340px) {
+  .table-content .table-container {
+    .table-header {
+      display: none;
+    }
+
+    .table-row {
+      flex-wrap: wrap;
+      padding: 12px 8px;
+      row-gap: 8px;
+
+      &:hover {
+        transform: none;
+      }
+
+      .table-cell {
+        width: auto;
+        min-width: 0;
+
+        &.rank,
+        &.avatar,
+        &.name {
+          order: -1;
+        }
+
+        &.name {
+          flex: 1 1 90px;
+          overflow-wrap: anywhere;
+        }
+
+        &[data-label] {
+          flex: 1 0 0;
+          order: 1;
+          flex-direction: column;
+          font-size: 13px;
+          overflow-wrap: anywhere;
+
+          &::before {
+            content: attr(data-label);
+            background: none;
+            width: auto;
+            height: auto;
+            margin: 0;
+            font-size: 12px;
+            font-weight: normal;
+            color: var(--text-secondary);
+          }
+        }
+
+        &.first-3 {
+          order: 2;
+          flex: 1 1 100%;
+          justify-content: center;
+
+          .hero-avatars {
+            justify-content: center;
+          }
+
+          .hero-card {
+            min-width: 0;
+            max-width: 200px;
+          }
+
+          .hero-stats {
+            flex-wrap: wrap;
+          }
+
+          .hero-holy-beast {
+            position: static;
+            padding: 1px 4px;
+            margin-top: 4px;
+          }
+
+          .hero-avatar-container {
+            flex-direction: column;
+          }
+        }
+
+        &.announcement {
+          order: 3;
+          flex-basis: 100%;
+          min-height: 0;
+
+          &:empty {
+            display: none;
+          }
+        }
+      }
+    }
+  }
+}
+
+@container salt-results (max-width: 680px) {
+  .table-container .table-row::after {
+    content: "";
+    flex-basis: 100%;
+  }
 }
 
 // 响应式设计

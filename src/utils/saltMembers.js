@@ -1,3 +1,5 @@
+import { watch } from "vue";
+import { memberBatches, queryClubMember } from "./clubMembers.js";
 import {
   formatWeapon,
   getLineupType,
@@ -20,13 +22,16 @@ function wait(ms, signal) {
   });
 }
 
-// 地图、两种匹配样式和手动查看共用同一队列。上一条结束后才开始计时。
+// 地图、匹配和手动查看共用队列。俱乐部内的成员详情单独按蟠桃方式分批。
+const clubInterval = (random = Math.random) =>
+  Math.floor(8000 + random() * 7000);
+
 export function createSaltQueue(sleep = wait, random = Math.random) {
   let tail = Promise.resolve();
   return (signal, request, newClub = false) => {
     const result = tail.then(async () => {
       signal.throwIfAborted();
-      const ms = newClub ? 8000 + random() * 7000 : 3000 + random() * 3000;
+      const ms = newClub ? clubInterval(random) : 3000 + random() * 3000;
       await sleep(Math.floor(ms), signal);
       signal.throwIfAborted();
       const response = await request();
@@ -46,7 +51,7 @@ export function saltRequest(
   signal,
   command,
   params = {},
-  newClub = false,
+  newClub = command === "legion_getinfobyid",
 ) {
   return queueSaltRequest(
     signal,
@@ -59,8 +64,110 @@ export function saltRequest(
       }
       return store.sendMessageWithPromise(tokenId, command, params, 10000);
     },
-    newClub || command === "legion_getinfobyid",
+    newClub,
   );
+}
+
+// 只为盐场批量读取保留断点。等待重连时释放共享队列，恢复后仍按原间隔发送。
+export function createSaltBatchRequest(store, tokenId, signal, showConnection) {
+  const run = async (send) => {
+    while (true) {
+      signal.throwIfAborted();
+      if (store.selectedToken?.id !== tokenId) throw new Error("角色已切换");
+      const connection = store.wsConnections[tokenId];
+      if (store.getWebSocketStatus(tokenId) === "connected") {
+        showConnection("");
+        try {
+          return await send();
+        } catch (error) {
+          signal.throwIfAborted();
+          // 连接正常时的超时、业务错误等仍交给调用方处理。
+          if (
+            store.wsConnections[tokenId] === connection &&
+            store.getWebSocketStatus(tokenId) === "connected"
+          )
+            throw error;
+          continue;
+        }
+      }
+
+      const code = connection?.closeCode;
+      const reason = code ? `连接断开（${code}）` : "连接中断";
+      if (store.reconnectingTokenId === tokenId) {
+        showConnection(`${reason}，正在尝试重连，已保留进度。`);
+      } else {
+        showConnection(
+          connection?.status === "connecting"
+            ? "连接中，连上后自动继续查询。"
+            : `${reason}，已暂停。请手动连接当前角色，连上后自动继续查询。`,
+        );
+      }
+      await waitForConnectionChange(store, tokenId, signal);
+    }
+  };
+
+  const request = (command, params, newClub) =>
+    run(() => saltRequest(store, tokenId, signal, command, params, newClub));
+
+  const loaded = new Map();
+  async function loadMembers(members, progress) {
+    for (const member of members) {
+      if (member.loaded) loaded.set(member.id, member);
+      else if (loaded.has(member.id))
+        Object.assign(member, loaded.get(member.id));
+    }
+    const pending = members.filter((member) => !member.loaded);
+    for (const batch of memberBatches(pending)) {
+      signal.throwIfAborted();
+      progress(batch);
+      // 整批共用一次重连。保留同批已返回的详情，恢复时只补未完成的成员。
+      await run(async () => {
+        const results = await Promise.allSettled(
+          batch
+            .filter((member) => !member.loaded)
+            .map(async (member) => {
+              const response = await queryClubMember(store, tokenId, member.id);
+              signal.throwIfAborted();
+              if (store.selectedToken?.id !== tokenId)
+                throw new Error("角色已切换");
+              Object.assign(member, memberSummary(response, member));
+              loaded.set(member.id, member);
+            }),
+        );
+        const failed = results.find((result) => result.status === "rejected");
+        if (failed) throw failed.reason;
+      });
+    }
+  }
+
+  return { request, loadMembers };
+}
+
+export function waitBetweenClubs(signal) {
+  signal.throwIfAborted();
+  return wait(clubInterval(), signal);
+}
+
+function waitForConnectionChange(store, tokenId, signal) {
+  return new Promise((resolve, reject) => {
+    const unwatch = watch(
+      () => [
+        store.selectedToken?.id,
+        store.getWebSocketStatus(tokenId),
+        store.reconnectingTokenId,
+      ],
+      () => {
+        unwatch();
+        signal.removeEventListener("abort", cancel);
+        resolve();
+      },
+    );
+    function cancel() {
+      unwatch();
+      reject(signal.reason);
+    }
+    signal.addEventListener("abort", cancel, { once: true });
+  });
 }
 
 export function memberList(...sources) {
@@ -150,43 +257,8 @@ export function memberSummary(response, member) {
   };
 }
 
-export function roleParams(roleId) {
-  return {
-    roleId,
-    bottleType: 0,
-    includeBottleTeam: false,
-    isSearch: false,
-    includeHero: true,
-    includeHeroDetail: true,
-    includePearl: true,
-  };
-}
-
 export function memberOrder(a, b) {
   return (
     (b.redQuench ?? -1) - (a.redQuench ?? -1) || (b.power || 0) - (a.power || 0)
   );
-}
-
-export async function loadMembers(clubs, request, signal, progress) {
-  const seen = new Map();
-  for (const club of clubs) {
-    for (const member of club.members) {
-      if (member.loaded) seen.set(member.id, member);
-    }
-  }
-  for (const [index, club] of clubs.entries()) {
-    let first = true;
-    for (const member of club.members) {
-      signal.throwIfAborted();
-      if (!seen.has(member.id)) {
-        progress(index, member);
-        const response = await request(member.id, first);
-        signal.throwIfAborted();
-        seen.set(member.id, memberSummary(response, member));
-        first = false;
-      }
-      Object.assign(member, seen.get(member.id));
-    }
-  }
 }

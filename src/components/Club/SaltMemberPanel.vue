@@ -19,10 +19,10 @@
       <NButton
         v-else
         size="small"
-        :disabled="!!busy || completed === total"
-        @click="start"
+        :disabled="!!busy || (!resume && completed === total)"
+        @click="resume ? resume() : start()"
       >
-        {{ started ? "继续查询" : "查询全部成员" }}
+        {{ started || resume ? "继续查询" : "查询全部成员" }}
       </NButton>
       <NButton v-if="busy" size="small" type="warning" @click="emit('stop')"
         >停止查询</NButton
@@ -33,9 +33,9 @@
       暂无对手名单，请确认当前角色的俱乐部和查询日期后刷新。
     </p>
     <template v-if="clubs.length">
-      <p v-if="status" role="status">{{ status }}</p>
+      <p v-if="status" role="status">{{ status }} {{ connectionNotice }}</p>
       <p v-if="!clubs.every((club) => club.fromMap)">
-        俱乐部资料可能只含展示成员。战场开放期间可从「盐场地图」获取参战名单。
+        匹配和俱乐部资料可能只含展示成员。战场开放时会自动合并本场参战名单。
       </p>
       <template v-if="expanded">
         <div class="controls">
@@ -84,14 +84,18 @@
                     </div>
                   </div>
                 </td>
-                <td>{{ row.redQuench ?? "—" }}</td>
-                <td>{{ row.power == null ? "—" : formatPower(row.power) }}</td>
-                <td>{{ row.lineupType || "—" }}</td>
-                <td>{{ row.heroes || "—" }}</td>
-                <td>{{ row.holyBeast ?? "—" }}</td>
-                <td>{{ row.legacy || "—" }}</td>
-                <td>{{ row.toy || "—" }}</td>
-                <td>{{ row.pet || "—" }}</td>
+                <td data-label="红淬">{{ row.redQuench ?? "—" }}</td>
+                <td data-label="战力">
+                  {{ row.power == null ? "—" : formatPower(row.power) }}
+                </td>
+                <td data-label="阵容">{{ row.lineupType || "—" }}</td>
+                <td data-label="上阵武将" class="heroes">
+                  {{ row.heroes || "—" }}
+                </td>
+                <td data-label="圣兽">{{ row.holyBeast ?? "—" }}</td>
+                <td data-label="功法">{{ row.legacy || "—" }}</td>
+                <td data-label="玩具">{{ row.toy || "—" }}</td>
+                <td data-label="宠物">{{ row.pet || "—" }}</td>
               </tr>
             </tbody>
           </table>
@@ -105,7 +109,7 @@
         </p>
       </template>
     </template>
-    <small>每次请求前随机等待 3–6 秒，切换俱乐部时等待 8–15 秒。</small>
+    <small>每家按 5 人一组查询，切换俱乐部时随机等待 8–15 秒。</small>
   </section>
 </template>
 
@@ -115,15 +119,15 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import { useTokenStore } from "@/stores/tokenStore";
 import { formatPower } from "@/utils/legionWar";
 import {
-  loadMembers,
+  createSaltBatchRequest,
   memberOrder,
-  roleParams,
-  saltRequest,
+  waitBetweenClubs,
 } from "@/utils/saltMembers";
 
 const props = defineProps({
   clubs: { type: Array, required: true },
   busy: { type: String, default: "" },
+  resume: Function,
 });
 const emit = defineEmits(["stop"]);
 const tokenStore = useTokenStore();
@@ -132,6 +136,7 @@ const selected = ref(null);
 const running = ref(false);
 const started = ref(false);
 const status = ref("");
+const connectionNotice = ref("");
 const clubs = ref([]);
 const active = computed(
   () => clubs.value.find((c) => c.id === selected.value) || clubs.value[0],
@@ -154,6 +159,7 @@ let controller;
 
 function stop() {
   controller?.abort();
+  connectionNotice.value = "";
   running.value = false;
   status.value = "已停止，已查询的成员保留在当前页面。";
 }
@@ -191,27 +197,30 @@ async function start() {
   const tokenId = tokenStore.selectedToken?.id;
   controller = new AbortController();
   const { signal } = controller;
+  const { loadMembers } = createSaltBatchRequest(
+    tokenStore,
+    tokenId,
+    signal,
+    (text) => {
+      connectionNotice.value = text;
+    },
+  );
   expanded.value = true;
   running.value = true;
   started.value = true;
   try {
-    await loadMembers(
-      clubs.value,
-      (id, first) =>
-        saltRequest(
-          tokenStore,
-          tokenId,
-          signal,
-          "rank_getroleinfo",
-          roleParams(id),
-          first,
-        ),
-      signal,
-      (index, member) => {
-        const club = clubs.value[index];
-        status.value = `正在查询第 ${index + 1}/${clubs.value.length} 家 · ${club.name || club.id} · ${member.name || member.id}`;
-      },
-    );
+    let first = true;
+    for (const [index, club] of clubs.value.entries()) {
+      if (club.members.every((m) => m.loaded)) continue;
+      if (!first) {
+        status.value = "正在等待切换俱乐部";
+        await waitBetweenClubs(signal);
+      }
+      first = false;
+      await loadMembers(club.members, () => {
+        status.value = `正在查询第 ${index + 1}/${clubs.value.length} 家 · ${club.name || club.id} · 已查 ${club.members.filter((m) => m.loaded).length}/${club.members.length} 人`;
+      });
+    }
     if (!signal.aborted) status.value = "已查询当前名单中的所有成员。";
   } catch (error) {
     if (!signal.aborted)
@@ -224,6 +233,8 @@ async function start() {
 
 <style scoped>
 .salt-members {
+  container-type: inline-size;
+  overflow-wrap: anywhere;
   padding: 14px 16px;
   margin: 12px 0;
   border: 1px solid var(--border-color, #8899aa45);
@@ -249,7 +260,6 @@ async function start() {
 table {
   width: 100%;
   border-collapse: collapse;
-  white-space: nowrap;
 }
 td,
 th {
@@ -272,5 +282,47 @@ small {
 }
 p {
   margin: 6px 0;
+}
+@container (max-width: 840px) {
+  table,
+  tbody {
+    display: block;
+  }
+  thead {
+    display: none;
+  }
+  tr {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    padding: 12px 0;
+    border-bottom: 1px solid #8899aa30;
+  }
+  td {
+    padding: 0;
+    border: none;
+  }
+  td:first-child {
+    grid-column: span 2;
+    font-weight: 600;
+  }
+  td::before {
+    display: block;
+    content: attr(data-label);
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+  .heroes {
+    order: 1;
+    grid-column: 1 / -1;
+  }
+}
+@container (max-width: 410px) {
+  .controls strong {
+    flex-grow: 1;
+  }
+  .controls .n-button {
+    flex: 1 0 40%;
+  }
 }
 </style>

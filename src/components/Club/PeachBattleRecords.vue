@@ -1283,7 +1283,7 @@ import { onMounted, ref, watch } from "vue";
 import { useTokenStore } from "@/stores/tokenStore";
 import { isSameGameValue } from "@/utils/gameValue.js";
 
-import { downloadCanvasAsImage } from "@/utils/imageExport";
+import { downloadCanvasAsImage, expandPeachReport } from "@/utils/imageExport";
 
 // 获取最近的周日日期
 // 如果今天是周日，返回今天的日期；否则返回上周日的日期
@@ -1661,34 +1661,12 @@ const exportToImage = async () => {
   }
 
   try {
-    // 临时移除战神榜内容区域的最大高度限制，确保所有内容都可见
-    const godRankingContents = exportDom.value.querySelectorAll(
-      ".god-ranking-content",
-    );
-    const originalStyles = [];
-
-    godRankingContents.forEach((content) => {
-      originalStyles.push({
-        element: content,
-        maxHeight: content.style.maxHeight,
-        overflow: content.style.overflow,
-      });
-      content.style.maxHeight = "none";
-      content.style.overflow = "visible";
-    });
-
-    // 5. 用html2canvas渲染DOM为Canvas
     const canvas = await html2canvas(exportDom.value, {
-      scale: 2, // 放大2倍，解决图片模糊问题
-      useCORS: true, // 允许跨域图片（若DOM内有远程图片，需开启）
-      backgroundColor: "#ffffff", // 避免透明背景（默认透明）
-      logging: false, // 关闭控制台日志
-    });
-
-    // 恢复战神榜内容区域的原始样式
-    originalStyles.forEach(({ element, maxHeight, overflow }) => {
-      element.style.maxHeight = maxHeight;
-      element.style.overflow = overflow;
+      scale: 2,
+      useCORS: true,
+      backgroundColor: "#ffffff",
+      logging: false,
+      onclone: expandPeachReport,
     });
 
     // 6. Canvas转图片链接并下载
@@ -1722,11 +1700,9 @@ onMounted(() => {
   background: var(--bg-primary);
   border-radius: 0;
   box-shadow: none;
-  overflow: hidden;
   display: flex;
   flex-direction: column;
   width: 100%;
-  height: 100%;
   padding: 0;
   box-sizing: border-box;
 }
@@ -1853,10 +1829,9 @@ onMounted(() => {
 }
 
 .battle-records-content {
-  flex: 1;
-  overflow-y: auto;
   padding: var(--spacing-md);
   min-height: 200px;
+  overflow-wrap: anywhere;
 }
 
 .loading-state,
@@ -1913,6 +1888,7 @@ onMounted(() => {
   flex-direction: column;
   gap: var(--spacing-xs);
   flex: 1;
+  min-width: 0;
 }
 
 .club-side.own {
@@ -2160,6 +2136,7 @@ onMounted(() => {
 }
 
 .god-ranking {
+  min-width: 0;
   background: var(--bg-secondary);
   border-radius: var(--border-radius-medium);
   padding: var(--spacing-md);
@@ -2172,16 +2149,6 @@ onMounted(() => {
   padding-bottom: var(--spacing-sm);
   border-bottom: 1px solid var(--border-light);
   text-align: center;
-}
-
-.god-ranking-content {
-  max-height: 400px;
-  overflow-y: auto;
-  padding-right: var(--spacing-xs);
-}
-
-.god-ranking-content::-webkit-scrollbar {
-  width: 6px;
 }
 
 .god-ranking-header {
@@ -2209,12 +2176,12 @@ onMounted(() => {
 }
 
 .header-player {
-  width: 140px;
+  min-width: 0;
+  flex: 1;
   padding-left: var(--spacing-sm);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  flex-shrink: 0;
 }
 
 .header-id {
@@ -2302,83 +2269,19 @@ onMounted(() => {
   flex-shrink: 0;
 }
 
-.god-ranking-content::-webkit-scrollbar-track {
-  background: var(--bg-primary);
-  border-radius: 3px;
-}
-
-.god-ranking-content::-webkit-scrollbar-thumb {
-  background: var(--border-light);
-  border-radius: 3px;
-}
-
-.god-ranking-content::-webkit-scrollbar-thumb:hover {
-  background: var(--text-secondary);
-}
-
-/* 响应式设计 */
-@media (max-width: 1200px) {
-  .overall-stats {
-    grid-template-columns: 1fr;
-  }
-
-  .ranking-content {
-    grid-template-columns: 1fr;
-  }
-
+@container peach (width < 1050px) {
   .god-rankings {
-    grid-template-columns: 1fr;
-  }
-
-  .club-info {
-    flex-direction: column;
-    gap: var(--spacing-md);
-  }
-
-  .club-side.own {
-    align-items: center;
-  }
-
-  .club-side.opponent {
-    align-items: center;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
-@media (max-width: 768px) {
-  .inline-header {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: var(--spacing-sm);
-  }
-
-  .header-actions {
-    width: 100%;
-    justify-content: space-between;
-  }
-
-  .stats-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .ranking-item {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: var(--spacing-xs);
-  }
-
-  .god-ranking-item {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: var(--spacing-xs);
-  }
-
-  .player-stat {
-    min-width: auto;
-    text-align: left;
+@container peach (width < 700px) {
+  .overall-stats,
+  .ranking-content {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
-/* Comparison Layout */
 .comparison-header {
   text-align: center;
   margin-bottom: 20px;
@@ -2395,6 +2298,7 @@ onMounted(() => {
 
 .club-column {
   flex: 1;
+  min-width: 0;
   background: #fff;
   border-radius: 8px;
   overflow: hidden;
@@ -2628,8 +2532,14 @@ onMounted(() => {
   border-bottom: 1px solid #ddd;
 }
 
+.style-1-wrapper,
+.style-2-wrapper {
+  --text-secondary: #536273;
+}
+
 /* Style 2 */
 .style-2-wrapper {
+  color: #333;
   background: #eef2f7;
   padding: 20px;
   font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
@@ -2863,7 +2773,7 @@ onMounted(() => {
   color: #4caf50;
 }
 
-@media (max-width: 768px) {
+@container peach (width < 1100px) {
   .comparison-container {
     flex-direction: column;
   }
@@ -2884,5 +2794,124 @@ onMounted(() => {
 
 .opponent-column.style-2 .summary-title {
   background: #e53935;
+}
+
+@container peach (max-width: 560px) {
+  .header-section,
+  .function-section,
+  .battle-records-content,
+  .style-1-wrapper,
+  .style-2-wrapper,
+  .battle-header,
+  .battle-header h2,
+  .stats-side,
+  .god-ranking {
+    padding: 8px;
+  }
+
+  .function-section .function-right {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+
+    :deep(.arco-picker) {
+      grid-column: 1 / -1;
+      min-width: 100%;
+    }
+  }
+
+  .battle-header h2 {
+    font-size: 16px;
+  }
+
+  .club-info {
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 0;
+    .club-side,
+    .club-side .club-logo {
+      align-items: center;
+      align-self: center;
+      text-align: center;
+    }
+  }
+
+  .style1-summary-row,
+  .style2-rankings-row,
+  .overall-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  // 战神榜和两种对比表均把姓名、排名放在首行，五项战绩并排显示。
+  .god-ranking-header,
+  .comparison-container thead {
+    display: none;
+  }
+
+  .comparison-container table,
+  .comparison-container tbody {
+    display: block;
+  }
+
+  .god-ranking-item,
+  .comparison-container tbody tr {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    align-items: center;
+    padding: 6px 0;
+    row-gap: 6px;
+    border-bottom: 1px solid var(--border-light);
+  }
+
+  .god-ranking-item .god-rank-number,
+  .comparison-container td:first-child {
+    justify-self: center;
+  }
+
+  .god-ranking-item .header-player {
+    grid-column: 3 / -1;
+  }
+
+  .comparison-container td {
+    width: auto;
+    height: auto;
+    padding: 2px;
+    border: 0;
+    &:nth-child(2) {
+      grid-column: 2 / -1;
+    }
+  }
+
+  .bar-cell {
+    justify-content: center;
+    .bar-val {
+      width: auto;
+      text-align: center;
+    }
+    .progress-bg {
+      display: none;
+    }
+  }
+
+  .god-ranking-item .player-stat,
+  .comparison-container td:nth-child(n + 3) {
+    width: auto;
+    font-size: 12px;
+    &::before {
+      display: block;
+      font-weight: normal;
+      color: var(--text-secondary);
+      margin-bottom: 2px;
+    }
+  }
+
+  @each $index, $label in (5: "击杀", 4: "连杀", 3: "抢船", 2: "复活", 1: "K/D")
+  {
+    .god-ranking-item .player-stat:nth-last-child(#{$index})::before,
+    .comparison-container td:nth-last-child(#{$index})::before {
+      content: $label;
+    }
+  }
 }
 </style>

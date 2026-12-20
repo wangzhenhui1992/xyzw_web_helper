@@ -739,7 +739,7 @@ import {
   getLastSaturday,
 } from "@/utils/clubBattleUtils";
 import { isSameGameValue } from "@/utils/gameValue.js";
-import { downloadCanvasAsImage } from "@/utils/imageExport";
+import { downloadCanvasAsImage, expandSaltReport } from "@/utils/imageExport";
 
 const currentStyle = ref(
   localStorage.getItem("club_battle_records_style") || "style1",
@@ -1079,6 +1079,7 @@ const exportToImage = async () => {
 
     // 5. 用html2canvas渲染DOM为Canvas
     const canvas = await html2canvas(exportDom.value, {
+      onclone: expandSaltReport,
       scale: 2, // 放大2倍，解决图片模糊问题
       useCORS: true, // 允许跨域图片（若DOM内有远程图片，需开启）
       backgroundColor: "#ffffff", // 避免透明背景（默认透明）
@@ -1318,6 +1319,7 @@ onMounted(() => {
 
 .style1-table {
   width: 100%;
+  min-width: 460px;
   border-collapse: collapse;
   font-size: 13px;
 }
@@ -1771,11 +1773,12 @@ onMounted(() => {
   padding: 0;
   border-radius: 12px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
-  overflow: hidden;
+  overflow-x: auto;
 }
 
 .style2-table {
   width: 100%;
+  min-width: 620px;
   border-collapse: collapse;
 }
 
@@ -1900,13 +1903,14 @@ onMounted(() => {
   color: #4caf50;
 }
 
-@media (max-width: 768px) {
+@container salt-field (max-width: 850px) {
   .style1-content {
     flex-direction: column;
   }
   .style1-table-container,
   .style1-summary {
     width: 100%;
+    min-width: 0;
   }
 
   .style2-dashboard {

@@ -2,13 +2,17 @@ import { useMessage } from "naive-ui";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useLegionWarStore } from "@/stores/legionWarStore";
 import { useTokenStore } from "@/stores/tokenStore";
-import { formatTimestamp1, getLastSaturday } from "@/utils/clubBattleUtils";
+import {
+  formatTimestamp1,
+  getLastSaturday,
+  isLegionWarAccessible,
+} from "@/utils/clubBattleUtils";
+import { roleParams } from "@/utils/clubMembers";
 import { allianceincludes, gettoday } from "@/utils/clubWarrankUtils";
 import {
+  createSaltBatchRequest,
   memberList,
   memberOrder,
-  memberSummary,
-  roleParams,
   saltRequest,
 } from "@/utils/saltMembers";
 
@@ -50,20 +54,27 @@ export function useSaltMatch() {
   const battleRecords1 = ref(null);
   const loading1 = ref(false);
   const progress = ref("");
+  const connectionNotice = ref("");
+  const unfinished = ref(false);
   const ScoreShow = ref(1);
   let controller = new AbortController();
 
-  const opponents = computed(() => {
-    const match = battleRecords1.value;
-    if (!match) return [];
+  function isOpponent(club) {
     const own =
       currentLegionInfo.value?.id ??
       currentLegionInfo.value?.legionId ??
       tokenStore.gameData?.roleInfo?.role?.legionId;
     const ownName = currentLegionInfo.value?.name;
-    if (!own && !ownName) return [];
+    return own
+      ? String(club.id) !== String(own)
+      : ownName && club.name !== ownName;
+  }
+
+  const battleRosters = computed(() => {
+    const match = battleRecords1.value;
     const snapshot = war.rosterSnapshot;
     const sameBattle =
+      match &&
       snapshot &&
       snapshot.tokenId === selectedTokenId.value &&
       snapshot.date === queryDate.value &&
@@ -72,22 +83,27 @@ export function useSaltMatch() {
         : match.legionRankList.every((club) =>
             snapshot.clubs.some((item) => String(item.id) === String(club.id)),
           ));
-    return match.legionRankList
-      .filter((club) =>
-        own ? String(club.id) !== String(own) : club.name !== ownName,
-      )
+    return new Map(
+      sameBattle
+        ? snapshot.clubs.map((club) => [String(club.id), club.members])
+        : [],
+    );
+  });
+
+  const opponents = computed(() => {
+    if (!battleRecords1.value) return [];
+    return battleRecords1.value.legionRankList
+      .filter(isOpponent)
       .map((club) => {
-        const live =
-          sameBattle &&
-          snapshot.clubs.find((item) => String(item.id) === String(club.id));
-        const members = memberList(club.roster, live?.members);
+        const live = battleRosters.value.get(String(club.id));
+        const members = memberList(club.roster, live);
         const loaded = new Map(
           club.roster.filter((m) => m.loaded).map((m) => [m.id, m]),
         );
         return {
           id: club.id,
           name: club.name,
-          fromMap: Boolean(live),
+          fromMap: Boolean(live?.length),
           members: members.map((member) => loaded.get(member.id) || member),
         };
       });
@@ -98,6 +114,7 @@ export function useSaltMatch() {
     controller = new AbortController();
     loading1.value = false;
     progress.value = "";
+    connectionNotice.value = "";
   };
 
   const queryRole = (id) =>
@@ -106,88 +123,128 @@ export function useSaltMatch() {
       selectedTokenId.value,
       controller.signal,
       "rank_getroleinfo",
-      roleParams(Number(id)),
+      roleParams(id),
     );
 
-  async function fetchBattleRecords1() {
+  async function fetchMatch(request, signal) {
+    saltFetchStartTime.value = new Date();
+    queryDate.value = formatTimestamp1(inputDate1.value || getLastSaturday());
+    const accessible = isLegionWarAccessible();
+    const live =
+      queryDate.value === gettoday() &&
+      (new Date().getHours() < 21 || accessible);
+    ScoreShow.value = live ? 1 : 0;
+    progress.value = "正在查询盐场匹配";
+    const own = await request("legion_getinfo");
+    currentLegionInfo.value = own?.info ?? own?.legionData ?? null;
+    let result;
+    let battlefieldId;
+    if (live) {
+      const field = await request("legion_getbattlefield");
+      if (!field?.info) throw new Error(field?.message || "未查询到盐场战场");
+      battlefieldId = field.info.battlefieldId;
+      result = await request("legion_getopponent", {
+        phase: field.info.phase,
+        battlefieldId,
+      });
+      if (accessible && field.info.sid && result?.opponentList?.length) {
+        progress.value = "正在获取本场参战名单";
+        try {
+          await war.fetchRoster(field.info, signal);
+        } catch {
+          if (!signal.aborted)
+            message.warning("暂时无法获取战场名单，将按匹配和俱乐部资料查询");
+        }
+        signal.throwIfAborted();
+      }
+    } else {
+      result = await request("legion_getwarrank", { date: queryDate.value });
+    }
+    const list = live ? result?.opponentList : result?.legionRankList;
+    if (!list?.length)
+      throw new Error(result?.message || "未查询到盐场匹配数据");
+    const clubs = new Map();
+    for (const club of list) {
+      const id = club.id ?? club.legionId;
+      if (!id || clubs.has(String(id))) continue;
+      clubs.set(String(id), {
+        ...club,
+        id,
+        sRScore: live ? club.sRScore : -1,
+        roster: memberList(club.members, club.membersV2),
+        detailsLoaded: false,
+        finished: false,
+        topHeroes: [],
+        alliance: allianceincludes(club.announcement),
+      });
+    }
+    if (!clubs.size) throw new Error("未获取到俱乐部 ID");
+    battleRecords1.value = {
+      ...result,
+      battlefieldId: battlefieldId ?? result.battlefieldId,
+      legionRankList: [...clubs.values()],
+    };
+  }
+
+  async function fetchBattleRecords1(resume = false) {
     stop();
     const { signal } = controller;
     const tokenId = selectedTokenId.value;
-    currentLegionInfo.value = null;
-    battleRecords1.value = null;
-    if (!tokenId) return message.warning("请先选择游戏角色");
-    if (tokenStore.getWebSocketStatus(tokenId) !== "connected") {
-      return message.warning("请先连接游戏角色");
+    if (resume !== true) {
+      currentLegionInfo.value = null;
+      battleRecords1.value = null;
+      unfinished.value = false;
     }
-    const request = (cmd, params) =>
-      saltRequest(tokenStore, tokenId, signal, cmd, params);
-    saltFetchStartTime.value = new Date();
-    queryDate.value = formatTimestamp1(inputDate1.value || getLastSaturday());
-    const live = queryDate.value === gettoday() && new Date().getHours() < 21;
-    ScoreShow.value = live ? 1 : 0;
+    if (!tokenId) return message.warning("请先选择游戏角色");
+    const { request, loadMembers } = createSaltBatchRequest(
+      tokenStore,
+      tokenId,
+      signal,
+      (text) => {
+        connectionNotice.value = text;
+      },
+    );
     loading1.value = true;
-    progress.value = "正在查询盐场匹配";
     try {
-      const own = await request("legion_getinfo");
-      currentLegionInfo.value = own?.info ?? own?.legionData ?? null;
-      let result;
-      let battlefieldId;
-      if (live) {
-        const field = await request("legion_getbattlefield");
-        if (!field?.info) throw new Error(field?.message || "未查询到盐场战场");
-        battlefieldId = field.info.battlefieldId;
-        result = await request("legion_getopponent", {
-          phase: field.info.phase,
-          battlefieldId,
-        });
-      } else {
-        result = await request("legion_getwarrank", { date: queryDate.value });
-      }
-      const list = live ? result?.opponentList : result?.legionRankList;
-      if (!list?.length)
-        throw new Error(result?.message || "未查询到盐场匹配数据");
-      const clubs = new Map();
-      for (const club of list) {
-        const id = club.id ?? club.legionId;
-        if (!id || clubs.has(String(id))) continue;
-        clubs.set(String(id), {
-          ...club,
-          id,
-          sRScore: live ? club.sRScore : -1,
-          roster: memberList(club.members, club.membersV2),
-          topHeroes: [],
-          alliance: allianceincludes(club.announcement),
-        });
-      }
-      if (!clubs.size) throw new Error("未获取到俱乐部 ID");
-      battleRecords1.value = {
-        ...result,
-        battlefieldId: battlefieldId ?? result.battlefieldId,
-        legionRankList: [...clubs.values()],
-      };
+      if (!battleRecords1.value) await fetchMatch(request, signal);
+      signal.throwIfAborted();
+      unfinished.value = true;
       const rows = battleRecords1.value.legionRankList;
       for (const [index, club] of rows.entries()) {
-        progress.value = `正在查询 ${club.name || club.id}（${index + 1}/${rows.length}）`;
-        const response = await request("legion_getinfobyid", {
-          legionId: club.id,
-        });
-        const info = response?.legionData ?? response?.info;
-        if (!info) continue;
-        club.roster = memberList(club.roster, info.members, info.membersV2);
-        club.name ||= info.name;
-        club.redQuench = info.quenchNum ?? club.redQuench ?? 0;
-        club.power = info.power ?? club.power ?? 0;
-        club.announcement = info.announcement || club.announcement || "";
-        club.alliance = allianceincludes(club.announcement);
-        club.level = info.level || club.level || 30;
-        setTopThree(club);
-        for (const member of club.topHeroes) {
-          const role = await request("rank_getroleinfo", roleParams(member.id));
-          if (role?.roleInfo)
-            Object.assign(member, memberSummary(role, member));
+        if (club.finished) continue;
+        const label = `正在查询 ${club.name || club.id}（${index + 1}/${rows.length}）`;
+        progress.value = label;
+        if (!club.detailsLoaded) {
+          const response = await request(
+            "legion_getinfobyid",
+            { legionId: club.id },
+            index > 0,
+          );
+          const info = response?.legionData ?? response?.info ?? {};
+          club.roster = memberList(
+            club.roster,
+            info.members,
+            info.membersV2,
+            battleRosters.value.get(String(club.id)),
+          );
+          club.name ||= info.name;
+          club.redQuench = info.quenchNum ?? club.redQuench ?? 0;
+          club.power = info.power ?? club.power ?? 0;
+          club.announcement = info.announcement || club.announcement || "";
+          club.alliance = allianceincludes(club.announcement);
+          club.level = info.level || club.level || 30;
+          setTopThree(club);
+          club.detailsLoaded = true;
         }
+        const members = isOpponent(club) ? club.roster : club.topHeroes;
+        await loadMembers(members, () => {
+          progress.value = `${label} · 已查 ${members.filter((m) => m.loaded).length}/${members.length} 人`;
+        });
+        signal.throwIfAborted();
         setTopThree(club);
+        club.finished = true;
       }
+      unfinished.value = false;
       battleRecords1.value.legionRankList = sortByAlliance(rows);
       message.success("盐场匹配数据加载成功");
     } catch (error) {
@@ -195,6 +252,7 @@ export function useSaltMatch() {
     } finally {
       if (!signal.aborted) {
         progress.value = "";
+        connectionNotice.value = "";
         loading1.value = false;
       }
     }
@@ -213,7 +271,14 @@ export function useSaltMatch() {
     saltFetchStartTime,
     ScoreShow,
     opponents,
-    progress,
+    resumeQuery: computed(() =>
+      unfinished.value && !loading1.value
+        ? () => fetchBattleRecords1(true)
+        : undefined,
+    ),
+    progress: computed(() =>
+      [progress.value, connectionNotice.value].filter(Boolean).join(" · "),
+    ),
     stop,
     queryRole,
   };

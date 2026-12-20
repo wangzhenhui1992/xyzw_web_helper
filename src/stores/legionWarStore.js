@@ -19,6 +19,7 @@ export const useLegionWarStore = defineStore("legionWar", () => {
   const rosterSnapshot = ref(null);
   let controller = new AbortController();
   let loadingDetails = false;
+  let needsDetails = false;
   const lastUpdateTime = ref("");
   const isJoined = ref(false); // 是否已进入战场
 
@@ -35,8 +36,10 @@ export const useLegionWarStore = defineStore("legionWar", () => {
   // 但为了方便，我们可以返回 Promise，组件 catch 错误显示。
 
   // 连接 WebSocket
-  const connect = async () => {
+  const connect = async (fieldInfo) => {
     subscriberCount.value++;
+    // 匹配页只取一份战场名单，俱乐部资料由匹配页逐家查询。
+    if (!fieldInfo) needsDetails = true;
 
     // 如果有待执行的断开操作，取消它
     if (disconnectTimer) {
@@ -54,6 +57,8 @@ export const useLegionWarStore = defineStore("legionWar", () => {
       // 已经连接，如果还没进入战场（可能是之前的连接还在但状态不对），尝试重新进入
       if (!isJoined.value && !connecting.value) {
         tryJoinBattlefield();
+      } else if (!fieldInfo && !loadingDetails && validData.value) {
+        loadDetails(validData.value.legionInfo, controller.signal);
       }
       return;
     }
@@ -70,27 +75,28 @@ export const useLegionWarStore = defineStore("legionWar", () => {
       const tokenId = tokenStore.selectedToken.id;
 
       // 1. 获取战场信息
-      // 如果已经有 battlefieldId 且 token 没变，是否需要重新获取？
-      // 为了安全起见，每次连接前重新获取 sid 和 battlefieldId
-      const getbattlefield = await saltRequest(
-        tokenStore,
-        tokenId,
-        signal,
-        "legion_getbattlefield",
-      );
-
-      if (!getbattlefield || !getbattlefield.info) {
+      const info =
+        fieldInfo ??
+        (
+          await saltRequest(
+            tokenStore,
+            tokenId,
+            signal,
+            "legion_getbattlefield",
+          )
+        )?.info;
+      if (!info) {
         throw new Error("无法获取战场信息");
       }
 
-      battlefieldId.value = getbattlefield.info.battlefieldId;
+      battlefieldId.value = info.battlefieldId;
 
       // 2. 构建 WS URL
       const baseWsUrl =
         "wss://xxz-xyzw-new.hortorgames.com/agent" +
         `?p=${encodeURIComponent(tokenStore.selectedToken.token)}` +
-        `&e=x&sid2=${getbattlefield.info.sid}&lang=chinese` +
-        `&sid2=${getbattlefield.info.sid}`;
+        `&e=x&sid2=${info.sid}&lang=chinese` +
+        `&sid2=${info.sid}`;
 
       // 3. 建立连接
       legionWarWebSocket = new XyzwLegionWarWebSocketClient({
@@ -116,20 +122,23 @@ export const useLegionWarStore = defineStore("legionWar", () => {
         if (signal.aborted || tokenId !== tokenStore.selectedToken?.id) return;
         const cmd = msg?.cmd || "unknown";
         // 1. war_getbattlefieldinfo: 完整的战场快照
-        if (cmd.includes("war_getbattlefieldinfo")) {
-          // 更新数据
+        if (
+          cmd.includes("war_getbattlefieldinfo") &&
+          msg.rawData?.battlefield
+        ) {
+          rosterSnapshot.value = {
+            tokenId,
+            battlefieldId: battlefieldId.value,
+            date: gettoday(),
+            clubs: battlefieldRosters(msg.rawData.battlefield),
+          };
           const extracted = extractValidData(msg.rawData);
           if (extracted) {
             validData.value = extracted;
             lastUpdateTime.value = getCurrentTimeByFormat("HH:mm:ss");
 
-            rosterSnapshot.value = {
-              tokenId,
-              battlefieldId: battlefieldId.value,
-              date: gettoday(),
-              clubs: battlefieldRosters(msg.rawData.battlefield),
-            };
-            if (!loadingDetails) loadDetails(extracted.legionInfo, signal);
+            if (needsDetails && !loadingDetails)
+              loadDetails(extracted.legionInfo, signal);
           }
         }
       });
@@ -202,6 +211,7 @@ export const useLegionWarStore = defineStore("legionWar", () => {
   const performDisconnect = () => {
     controller.abort();
     loadingDetails = false;
+    needsDetails = false;
     if (legionWarWebSocket) {
       legionWarWebSocket.disconnect();
       legionWarWebSocket = null;
@@ -213,6 +223,42 @@ export const useLegionWarStore = defineStore("legionWar", () => {
     battlefieldId.value = null;
     disconnectTimer = null;
   };
+
+  async function fetchRoster(fieldInfo, signal) {
+    const tokenId = tokenStore.selectedToken?.id;
+    const ready = () =>
+      rosterSnapshot.value?.tokenId === tokenId &&
+      rosterSnapshot.value?.date === gettoday() &&
+      String(rosterSnapshot.value?.battlefieldId) ===
+        String(fieldInfo.battlefieldId);
+    if (ready()) return;
+    await connect(fieldInfo);
+    try {
+      if (
+        ready() ||
+        signal.aborted ||
+        (!connecting.value && !isConnected.value)
+      )
+        return;
+      // 战场尚未开放或没有快照时，仍可用匹配和俱乐部资料继续查询。
+      await new Promise((resolve) => {
+        const timer = setTimeout(finish, 10000);
+        const unwatch = watch(
+          () => ready() || (!connecting.value && !isConnected.value),
+          finish,
+        );
+        signal.addEventListener("abort", finish, { once: true });
+        function finish() {
+          clearTimeout(timer);
+          unwatch();
+          signal.removeEventListener("abort", finish);
+          resolve();
+        }
+      });
+    } finally {
+      if (tokenStore.selectedToken?.id === tokenId) disconnect();
+    }
+  }
 
   const refreshData = () => {
     if (!isConnected.value || !legionWarWebSocket) {
@@ -284,6 +330,7 @@ export const useLegionWarStore = defineStore("legionWar", () => {
 
     // Actions
     connect,
+    fetchRoster,
     disconnect,
     refreshData,
     fetchLegionDetail,

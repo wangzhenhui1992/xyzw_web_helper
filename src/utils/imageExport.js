@@ -1,3 +1,22 @@
+// 仅在 html2canvas 的副本中展开盐场报表，避免把手机上可横滑的列裁掉。
+export function expandSaltReport(_document, report) {
+  const container = report.closest(".salt-field-group") || report;
+  container.style.minWidth = "1100px";
+}
+
+// 只在导出副本中恢复宽屏表格，保留页面的尺寸和滚动位置。
+export function expandPeachReport(_document, report) {
+  const container = report.closest(".peach-group") || report;
+  container.style.minWidth = "1640px";
+  report.querySelector(".toolbar")?.remove();
+  // html2canvas 在重排前已将窄屏的 ::before 字段名复制成实体节点。
+  report
+    .querySelectorAll(
+      "td > html2canvaspseudoelement, .player-stat > html2canvaspseudoelement",
+    )
+    .forEach((label) => label.remove());
+}
+
 /**
  * 将Canvas导出为图片并下载
  * 兼容处理移动端大图导出问题

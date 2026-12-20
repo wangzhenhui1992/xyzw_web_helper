@@ -1,5 +1,7 @@
 export async function seedGameRoles(page) {
   await page.addInitScript(() => {
+    // 导出报表的 iframe 与主页面共享存储，避免再次初始化清空当前角色。
+    if (window.top !== window) return;
     localStorage.clear();
     localStorage.setItem(
       "gameTokens",

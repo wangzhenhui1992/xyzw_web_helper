@@ -49,7 +49,6 @@
           :loading="batchDuelRunning"
           @click="handleBatchDuel"
           class="action-btn batch-duel-btn"
-          style="margin-right: 8px"
         >
           <template #icon
             ><NIcon><Flash /></NIcon
@@ -61,7 +60,6 @@
           :disabled="!opponentMembers.length"
           @click="handleExportImage"
           class="action-btn export-btn"
-          style="margin-right: 8px"
         >
           <template #icon
             ><NIcon> <Copy /> </NIcon></template
@@ -193,7 +191,6 @@
         :bordered="false"
         size="small"
         striped
-        :scroll-x="1400"
         class="members-data-table"
       />
     </div>
@@ -206,9 +203,10 @@
     <!-- 玩家信息模态框 -->
     <NModal
       v-model:show="showPlayerInfoModal"
+      class="peach-player-modal"
       preset="card"
       title="对手信息"
-      :style="{ width: '800px' }"
+      :style="{ width: 'min(800px, 94vw)' }"
       :bordered="false"
       :segmented="{ content: 'soft', footer: 'soft' }"
       :show-close="false"
@@ -254,7 +252,7 @@
         </div>
 
         <div class="action-section">
-          <div style="display: flex; align-items: center; gap: 8px; flex: 1">
+          <div class="duel-controls">
             <div class="fight-count-container">
               <label for="fightCount" class="fight-count-label"
                 >切磋次数:</label
@@ -499,10 +497,10 @@
     <!-- 武将详情模态框 -->
     <NModal
       v-model:show="showHeroModal"
-      class="hero-detail-modal"
+      class="hero-detail-modal peach-hero-modal"
       preset="card"
       title="武将详情"
-      :style="{ width: '600px' }"
+      :style="{ width: 'min(600px, 94vw)' }"
       :bordered="false"
       :segmented="{ content: 'soft', footer: 'soft' }"
     >
@@ -530,7 +528,11 @@
         </div>
 
         <div class="hero-modal-details">
-          <NDescriptions label-placement="left" column="3" bordered>
+          <NDescriptions
+            label-placement="left"
+            :column="narrowHeroModal ? 1 : 3"
+            bordered
+          >
             <NDescriptionsItem label="战力">
               {{ formatPower(heroModealTemp.power) }}
             </NDescriptionsItem>
@@ -654,6 +656,7 @@
 
 <script setup>
 import { Copy, Flash, Refresh } from "@vicons/ionicons5";
+import { useMediaQuery } from "@vueuse/core";
 
 import html2canvas from "html2canvas";
 import {
@@ -673,6 +676,7 @@ import {
 } from "naive-ui";
 import { computed, h, onMounted, reactive, ref, watch } from "vue";
 import { useTokenStore } from "@/stores/tokenStore";
+import { memberBatches, queryClubMember } from "@/utils/clubMembers";
 import { isSameGameValue } from "@/utils/gameValue.js";
 
 import {
@@ -683,9 +687,11 @@ import {
   legacycolor,
   LINEUP_RULES,
 } from "@/utils/HeroList";
-import { downloadCanvasAsImage } from "@/utils/imageExport";
+import { downloadCanvasAsImage, expandPeachReport } from "@/utils/imageExport";
 import { getShowPet } from "@/utils/PetList";
+import "./peachInfo.scss";
 const message = useMessage();
+const narrowHeroModal = useMediaQuery("(max-width: 620px)");
 const tokenStore = useTokenStore();
 const selectedTokenId = computed(() => tokenStore.selectedToken?.id || "");
 const currentClubInfo = ref(null);
@@ -980,7 +986,7 @@ const getHeroInfo = (heroObj) => {
         artifactId: hero.artifactId || "", //英雄装备ID，用于匹配鱼灵信息
         power: hero.power || 0, //英雄战力
         star: hero.star || 0, //英雄星级
-        equipment: hero.equipment, //英雄具体孔数和红数
+        equipment: hero.equipment ?? {}, //英雄具体孔数和红数
         heroName, //英雄姓名
         heroAvate: hero.heroAvate || heroInfo.avatar || "",
         level: hero.level || 0, //英雄等级
@@ -1773,7 +1779,10 @@ const columns = [
       return h("span", { class: "sim-result" }, parts);
     },
   },
-];
+].map((column) => ({
+  ...column,
+  cellProps: () => ({ "data-label": column.title }),
+}));
 
 //日期选择时调用查询战绩方法
 const fetchBattleRecordsByDate = (val) => {
@@ -1956,29 +1965,10 @@ const fetchBattleInfo = async () => {
     // 兜底路径下报名人数即为查询到的成员数
     battleInfo.value.opponentClub.enrolledCount = memberIds.length;
 
-    const totalMembers = memberIds.length;
-
-    // Fetch details for each member
-    // We'll process them in chunks to avoid overwhelming the server/client
-    const chunkSize = 5;
-    for (let i = 0; i < totalMembers; i += chunkSize) {
-      const chunk = memberIds.slice(i, i + chunkSize);
+    for (const chunk of memberBatches(memberIds)) {
       const promises = chunk.map(async (roleId) => {
         try {
-          const roleRes = await tokenStore.sendMessageWithPromise(
-            tokenId,
-            "rank_getroleinfo",
-            {
-              roleId: Number.parseInt(roleId),
-              includeBottleTeam: false,
-              isSearch: false, // Need equipment for red count
-              bottleType: 0,
-              includeHero: true,
-              includeHeroDetail: true,
-              includePearl: true,
-            },
-            5000,
-          );
+          const roleRes = await queryClubMember(tokenStore, tokenId, roleId);
 
           if (roleRes && roleRes.roleInfo) {
             // Process Heroes
@@ -2067,86 +2057,23 @@ const fetchBattleInfo = async () => {
 };
 
 const handleExportImage = async () => {
-  if (!exportDom.value) {
-    message.error("未找到要导出的内容");
-    return;
-  }
-
-  const root = exportDom.value;
-  const tableContainer = root.querySelector(".n-data-table");
-  const toolbarEl = root.querySelector(".toolbar");
-  const bodyEl = root.querySelector(".n-data-table-base-table-body");
-
-  // 保存所有会被临时改动的内联样式，finally 里逐个还原
-  const touched = [];
-  const setStyle = (el, props) => {
-    if (!el) return;
-    touched.push({ el, cssText: el.style.cssText });
-    Object.assign(el.style, props);
-  };
-
-  const toolbarOrigDisplay = toolbarEl ? toolbarEl.style.display : "";
-  const scrollLeft = bodyEl ? bodyEl.scrollLeft : 0;
-  const scrollTop = bodyEl ? bodyEl.scrollTop : 0;
-
+  if (!exportDom.value) return message.error("未找到要导出的内容");
   try {
     message.loading("正在生成图片，请稍候...");
-
-    // 表格真实内容宽度（min-width 已从 CSS 移除，靠 scrollWidth 拿）
-    const tableWidth = tableContainer
-      ? Math.max(tableContainer.scrollWidth, bodyEl?.scrollWidth || 0, 1400)
-      : 1400;
-    // 卡片左右各 16px padding
-    const exportWidth = Math.ceil(tableWidth) + 32;
-
-    // 导出期间放开所有横向/纵向限制，让内容完整展开
-    root.classList.add("exporting-image");
-    setStyle(root, {
-      width: `${exportWidth}px`,
-      height: "auto",
-      overflow: "visible",
-    });
-    if (toolbarEl) toolbarEl.style.display = "none";
-    if (bodyEl) {
-      bodyEl.scrollLeft = 0;
-      bodyEl.scrollTop = 0;
-    }
-
-    // 等一帧让浏览器完成重排，再量高度
-    await new Promise((resolve) => setTimeout(resolve, 500));
-
-    const rect = root.getBoundingClientRect();
-    const exportHeight = Math.ceil(rect.height);
-
-    const canvas = await html2canvas(root, {
+    const canvas = await html2canvas(exportDom.value, {
       scale: 2,
       useCORS: true,
       backgroundColor: "#ffffff",
       logging: false,
       allowTaint: true,
-      width: exportWidth,
-      height: exportHeight,
-      windowWidth: exportWidth,
-      windowHeight: exportHeight,
-      scrollX: 0,
-      scrollY: 0,
+      onclone: expandPeachReport,
     });
-
     const filename = `蟠桃园敌方信息_${queryDate.value.replace(/\//g, "-")}.png`;
     downloadCanvasAsImage(canvas, filename);
-
     message.success("图片导出成功");
   } catch (err) {
     console.error("DOM转图片失败：", err);
     message.error("导出图片失败，请重试");
-  } finally {
-    root.classList.remove("exporting-image");
-    for (const { el, cssText } of touched) el.style.cssText = cssText;
-    if (toolbarEl) toolbarEl.style.display = toolbarOrigDisplay || "";
-    if (bodyEl) {
-      bodyEl.scrollLeft = scrollLeft;
-      bodyEl.scrollTop = scrollTop;
-    }
   }
 };
 
@@ -2169,47 +2096,13 @@ watch(selectedTokenId, (newTokenId, oldTokenId) => {
 
 <style scoped lang="scss">
 .peach-info-card {
-  background: #fff;
+  background: var(--bg-primary);
   border-radius: 8px;
   padding: 16px;
   min-height: 400px;
-  height: 100%;
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
-  overflow: hidden;
-  /* flex 子项默认 min-width:auto，会被 1400px 的表格内容撑宽，这里显式压回去 */
-  min-width: 0;
-  max-width: 100%;
-}
-
-/* 导出图片时临时展开：让表格铺满真实内容宽度，
-   由 handleExportImage 加/去这个 class，并配合内联的固定宽度 */
-.peach-info-card.exporting-image {
-  height: auto;
-  max-width: none;
-  overflow: visible;
-
-  .members-table {
-    max-width: none;
-    overflow: visible;
-  }
-
-  :deep(.members-data-table),
-  :deep(.members-data-table .n-data-table-wrapper),
-  :deep(.members-data-table .n-data-table-base-table),
-  :deep(.members-data-table .n-data-table-base-table-header),
-  :deep(.members-data-table .n-data-table-base-table-body) {
-    max-width: none !important;
-    height: auto !important;
-    max-height: none !important;
-    overflow: visible !important;
-  }
-
-  /* 固定表头在导出时会重叠，还原成普通流 */
-  :deep(.members-data-table .n-data-table-th) {
-    position: static !important;
-  }
 }
 
 .toolbar {
@@ -2574,27 +2467,8 @@ watch(selectedTokenId, (newTokenId, oldTokenId) => {
 
 .members-table {
   margin-top: 20px;
-  flex: 1;
-  overflow: hidden;
-  /* Use NDataTable's scroll or auto here */
   display: flex;
   flex-direction: column;
-  /* 关键：不让表格的 1400px 内容宽度撑破外层 flex 列，
-     否则 toolbar 会被顶出可视区域（导出图片/刷新按钮看不见） */
-  min-width: 0;
-  max-width: 100%;
-}
-
-/* 横向溢出只允许发生在 n-data-table 自己的滚动容器里 */
-:deep(.members-data-table) {
-  width: 100%;
-  min-width: 0;
-  max-width: 100%;
-}
-
-:deep(.members-data-table .n-data-table-wrapper) {
-  min-width: 0;
-  max-width: 100%;
 }
 
 .table-title {
@@ -2626,10 +2500,6 @@ watch(selectedTokenId, (newTokenId, oldTokenId) => {
   font-size: 14px;
   font-weight: bold;
   color: #333;
-}
-
-:deep(.n-data-table) {
-  height: 100%;
 }
 
 :deep(.n-data-table .n-data-table-th) {
@@ -2694,7 +2564,7 @@ watch(selectedTokenId, (newTokenId, oldTokenId) => {
 /* 阵容卡片列：每个武将一张小卡片，卡内上下两行居中对齐 */
 :deep(.lineup-card-list) {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: stretch;
   gap: 4px;
   padding: 2px 0;
@@ -2705,7 +2575,7 @@ watch(selectedTokenId, (newTokenId, oldTokenId) => {
   flex-direction: column;
   justify-content: center;
   gap: 2px;
-  min-width: 0;
+  max-width: 100%;
   padding: 3px 6px;
   border-radius: 5px;
   background-color: rgba(64, 169, 255, 0.07);

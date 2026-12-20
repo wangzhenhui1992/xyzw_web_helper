@@ -365,10 +365,10 @@ const allianceGroups = computed(() => {
 
 // Canvas 相关配置
 const dpr = window.devicePixelRatio || 1;
-let hexSize = 15.5;
+const hexSize = 12;
 const gap = 3;
-let hexWidth = 2 * hexSize;
-let hexHeight = Math.sqrt(3) * hexSize;
+const hexWidth = 2 * hexSize;
+const hexHeight = Math.sqrt(3) * hexSize;
 const arr = Array.from({ length: 41 }, () =>
   Array.from({ length: 41 }, () => 0),
 );
@@ -473,14 +473,25 @@ const drawCanvasContent = () => {
   const graph = HexGraph.getInstance();
   graph.removeAllNode();
 
-  // 计算需要绘制的行列数以铺满画布
-  const canvasWidth = ctx.canvas.width / dpr;
-  const canvasHeight = ctx.canvas.height / dpr;
+  // 按地图坐标整体缩放，格子、间距和文字始终保持同一比例。
   const horizontalStep = hexWidth * 0.75 + gap;
   const verticalStep = hexHeight + gap;
-
-  const maxCols = Math.ceil(canvasWidth / horizontalStep) + 2;
-  const maxRows = Math.ceil(canvasHeight / verticalStep) + 2;
+  const maxCols = 41;
+  const maxRows = 35;
+  const mapWidth = (maxCols - 1) * horizontalStep + hexWidth;
+  const mapHeight = maxRows * verticalStep;
+  const scale = Math.min(
+    ctx.canvas.width / mapWidth,
+    ctx.canvas.height / mapHeight,
+  );
+  ctx.setTransform(
+    scale,
+    0,
+    0,
+    scale,
+    (ctx.canvas.width - mapWidth * scale) / 2,
+    (ctx.canvas.height - mapHeight * scale) / 2,
+  );
 
   // 绘制背景网格
   ctx.strokeStyle = "#e0e0e0"; // 浅灰色边框
@@ -507,11 +518,6 @@ const drawCanvasContent = () => {
       //drawText(x, y, `${col},${row}`, "#e0e0e0", 8);
     }
   }
-
-  // 平移画布以居中显示有效区域
-  // 假设有效区域左上角偏移约为 (-2, -3) 个六边形
-  ctx.save();
-  ctx.translate(2 * (hexWidth * 0.75 + gap), -1 * (hexHeight + gap));
 
   // 使用静态数据作为基础，结合 validData 处理颜色和状态
   // 1. 准备数据
@@ -623,9 +629,12 @@ const drawCanvasContent = () => {
           const textWidth = ctx.measureText(nameStr).width;
           const padding = 10;
           const height = 24;
-          const bgX = x - textWidth / 2 - padding / 2;
           const bgY = y - 32;
           const bgWidth = textWidth + padding;
+          const bgX = Math.max(
+            0,
+            Math.min(x - bgWidth / 2, mapWidth - bgWidth),
+          );
 
           ctx.fillStyle = allianceColor;
 
@@ -639,7 +648,7 @@ const drawCanvasContent = () => {
           ctx.closePath();
           ctx.fill();
 
-          drawText(x, bgY + height / 2, nameStr, "#fff", 12);
+          drawText(bgX + bgWidth / 2, bgY + height / 2, nameStr, "#fff", 12);
         }
       }
     });
@@ -661,38 +670,7 @@ const resizeAndRedraw = () => {
   canvas.width = w * dpr;
   canvas.height = h * dpr;
 
-  // 根据容器大小动态计算合适的 hexSize
-  // 地图尺寸: 41列 * 41行
-  const cols = 41;
-  const rows = 41;
-
-  // 计算可用空间下最大的 hexSize
-  // 宽度公式: w = cols * (1.5 * s + gap) + 0.5 * s
-  // 高度公式: h = rows * (sqrt(3) * s + gap) + sqrt(3)/2 * s
-
-  // 简化计算 (减少边距以最大化显示)
-  const padding = 10;
-  const availableW = w - padding * 2;
-  const availableH = h - padding * 2;
-
-  const sizeW = (availableW - (cols - 1) * gap) / (cols * 1.5 + 0.5);
-  const sizeH =
-    (availableH - (rows - 1) * gap) / (rows * Math.sqrt(3) + Math.sqrt(3) / 2);
-
-  // 取较小值以确保完整显示
-  hexSize = Math.min(sizeW, sizeH);
-
-  // 限制最大最小尺寸，避免极端情况
-  hexSize = Math.max(12, Math.min(hexSize, 30));
-
-  // 更新依赖变量
-  hexWidth = 2 * hexSize;
-  hexHeight = Math.sqrt(3) * hexSize;
-
-  if (ctx) {
-    ctx.scale(dpr, dpr);
-    drawCanvasContent();
-  }
+  drawCanvasContent();
 };
 
 const toggleBattlefieldEntry = async () => {
@@ -766,7 +744,7 @@ onUnmounted(() => {
   padding: 8px;
 
   .legion-war-map-card {
-    background: #fff;
+    background: var(--bg-primary);
     border-radius: 8px;
     box-shadow:
       0 1px 2px -2px rgba(0, 0, 0, 0.08),
@@ -814,29 +792,31 @@ onUnmounted(() => {
           h2 {
             margin: 0;
             font-size: 18px;
-            color: #333;
+            color: var(--text-primary);
           }
           p {
             margin: 4px 0 0;
             font-size: 12px;
-            color: #999;
+            color: var(--text-secondary);
           }
         }
       }
 
       .stats-section {
         display: flex;
+        flex-wrap: wrap;
         gap: 16px;
         align-items: center;
 
         .stat-item {
           display: flex;
+          flex-wrap: wrap;
           align-items: center;
           gap: 8px;
 
           .stat-label {
             font-size: 13px;
-            color: #666;
+            color: var(--text-secondary);
           }
         }
       }
@@ -845,7 +825,7 @@ onUnmounted(() => {
     .main-content-layout {
       position: relative;
       width: 100%;
-      height: 960px;
+      height: clamp(400px, 75vh, 960px);
       display: flex;
       overflow: hidden;
 
@@ -893,7 +873,7 @@ onUnmounted(() => {
       .side-info-panel {
         width: 300px;
         height: 100%;
-        background: #fff;
+        background: var(--bg-primary);
         border-left: 1px solid #eee;
         display: flex;
         flex-direction: column;
@@ -922,14 +902,14 @@ onUnmounted(() => {
             align-items: center;
             padding: 2px 4px; /* 进一步减小内边距 */
             margin-bottom: 2px; /* 进一步减小外边距 */
-            background: #f8f9fa;
+            background: var(--bg-secondary);
             border-radius: 4px;
             border-left: 4px solid transparent;
             transition: all 0.2s;
             height: 32px; /* 进一步减小固定高度 */
 
             &:hover {
-              background: #f0f0f0;
+              background: var(--bg-tertiary);
               transform: translateX(2px);
             }
 
@@ -957,7 +937,7 @@ onUnmounted(() => {
 
               .legion-name {
                 font-size: 13px; /* 缩小字体 */
-                color: #333;
+                color: var(--text-primary);
                 font-weight: 500;
                 white-space: nowrap;
                 overflow: hidden;
@@ -1003,7 +983,7 @@ onUnmounted(() => {
               .group-name {
                 font-weight: bold;
                 font-size: 13px; /* 缩小字体 */
-                color: #333;
+                color: var(--text-primary);
                 margin-right: 6px;
               }
 
@@ -1030,9 +1010,22 @@ onUnmounted(() => {
       justify-content: space-between;
     }
   }
+}
 
-  .map-container-wrapper {
-    height: 400px !important;
+@container salt-field (max-width: 760px) {
+  .legion-war-map-container .legion-war-map-card .main-content-layout {
+    flex-direction: column;
+    height: auto;
+
+    .map-container-wrapper {
+      flex: none;
+      height: clamp(320px, 85cqi, 540px);
+    }
+
+    .side-info-panel {
+      width: 100%;
+      height: auto;
+    }
   }
 }
 </style>

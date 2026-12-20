@@ -867,7 +867,7 @@ import { NRadioButton, NRadioGroup, useMessage } from "naive-ui";
 import { computed, onMounted, ref, watch } from "vue";
 import { useTokenStore } from "@/stores/tokenStore";
 
-import { downloadCanvasAsImage } from "@/utils/imageExport";
+import { downloadCanvasAsImage, expandSaltReport } from "@/utils/imageExport";
 
 defineProps({
   visible: {
@@ -1319,6 +1319,7 @@ const exportToImage = async () => {
   try {
     // 用html2canvas渲染DOM为Canvas
     const canvas = await html2canvas(exportDom.value, {
+      onclone: expandSaltReport,
       scale: 2, // 放大2倍，解决图片模糊问题
       useCORS: true, // 允许跨域图片（若DOM内有远程图片，需开启）
       backgroundColor: "#ffffff", // 避免透明背景（默认透明）
@@ -1662,7 +1663,7 @@ onMounted(() => {
 // 响应式设计
 @media (max-width: 768px) {
   .stats-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .stats-header {
@@ -1727,6 +1728,7 @@ onMounted(() => {
 
 .style1-table {
   width: 100%;
+  min-width: 460px;
   border-collapse: collapse;
   font-size: 13px;
 }
@@ -2109,12 +2111,13 @@ onMounted(() => {
   padding: 0;
   border-radius: 12px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
-  overflow: hidden;
+  overflow-x: auto;
   margin-top: 20px;
 }
 
 .style2-table {
   width: 100%;
+  min-width: 620px;
   border-collapse: collapse;
 }
 
@@ -2234,10 +2237,11 @@ onMounted(() => {
 }
 
 /* Responsive adjustments for Style 1 & 2 */
-@media (max-width: 1024px) {
+@container salt-field (max-width: 850px) {
   .style1-content {
     flex-direction: column;
   }
+  .style1-table-container,
   .style1-summary {
     width: 100%;
     min-width: auto;
@@ -2251,7 +2255,7 @@ onMounted(() => {
   }
 }
 
-@media (max-width: 768px) {
+@container salt-field (max-width: 540px) {
   .style2-rankings-grid {
     grid-template-columns: 1fr;
   }
@@ -2259,7 +2263,8 @@ onMounted(() => {
     flex-wrap: wrap;
   }
   .stat-card-mini {
-    min-width: 120px;
+    min-width: 0;
+    flex-basis: 40%;
   }
 }
 </style>

@@ -156,7 +156,12 @@
         </div>
       </div>
 
-      <SaltMemberPanel :clubs="opponents" :busy="progress" @stop="stop" />
+      <SaltMemberPanel
+        :clubs="opponents"
+        :busy="progress"
+        :resume="resumeQuery"
+        @stop="stop"
+      />
       <!-- 表格内容区 -->
       <div ref="exportDom" class="table-content">
         <!-- 公告区域 -->
@@ -263,7 +268,6 @@
             class="salt-table"
             :row-class-name="getSaltTableRowClassName"
             size="small"
-            :scroll-x="1380"
           />
         </div>
 
@@ -796,6 +800,7 @@ const {
   queryDate,
   progress,
   opponents,
+  resumeQuery,
   stop,
   queryRole,
   currentLegionInfo,
@@ -1264,13 +1269,10 @@ const saltTableColumns = [
           style: {
             display: "flex",
             flexDirection: "row",
-            flexWrap: "nowrap",
+            flexWrap: "wrap",
             gap: "9px",
             justifyContent: "center",
             alignItems: "flex-start",
-            width: "calc(100% + 8px)",
-            minWidth: "528px",
-            margin: "0 -4px",
           },
         },
         row.topHeroes.map((hero) =>
@@ -1282,12 +1284,13 @@ const saltTableColumns = [
                 flexDirection: "row",
                 alignItems: "center",
                 gap: "6px",
-                width: "170px",
+                flex: "1 1 165px",
+                maxWidth: "360px",
+                minWidth: "0",
                 padding: "5px 5px 5px 5px",
                 background: "#ffffff",
                 borderRadius: "8px",
                 border: "1px solid #e5e7eb",
-                flexShrink: "0",
               },
             },
             [
@@ -1412,6 +1415,7 @@ const saltTableColumns = [
                         display: "flex",
                         alignItems: "center",
                         gap: "4px",
+                        flexWrap: "wrap",
                         width: "100%",
                         minWidth: "0",
                         whiteSpace: "nowrap",
@@ -1447,7 +1451,7 @@ const saltTableColumns = [
                             color: "#ef4444",
                           },
                         },
-                        `${hero.redQuench}红`,
+                        `${hero.redQuench ?? "—"}红`,
                       ),
                     ],
                   ),
@@ -1472,7 +1476,11 @@ const saltTableColumns = [
     width: 300,
     colSpan: getHiddenMergedTableCellColSpan,
   },
-];
+].map((column) => ({
+  ...column,
+  className: `salt-col-${column.key}`,
+  cellProps: () => ({ "data-label": column.title }),
+}));
 
 // 提取英雄信息
 const getHeroInfo = (heroObj) => {
@@ -3255,7 +3263,7 @@ defineExpose({
 // 联盟分类标签�?
 .alliance-tabs-section {
   display: flex;
-  background: var(--bg-secondary);
+  background: #f3f4f6;
   padding: var(--spacing-xs);
   gap: var(--spacing-xs);
   flex-shrink: 0;
@@ -3420,7 +3428,7 @@ defineExpose({
 
       .alliance-tab.active & {
         background: rgba(255, 255, 255, 0.3);
-        color: white;
+        color: inherit;
       }
     }
   }
@@ -3991,6 +3999,14 @@ defineExpose({
 }
 
 .salt-table {
+  :deep(.n-data-table-table) {
+    background: #fff;
+  }
+
+  :deep(.n-data-table-td) {
+    color: #374151;
+  }
+
   :deep(.n-data-table-th),
   :deep(.n-data-table-td),
   :deep(.n-data-table-cell) {
@@ -5108,37 +5124,106 @@ defineExpose({
     padding: var(--spacing-xs) var(--spacing-xs);
   }
 
-  .table-content {
-    overflow-x: auto;
-    overflow-y: hidden;
-  }
-
-  .announcement-section,
-  .alliance-tabs-section,
-  .table-container {
-    width: 1380px;
-    min-width: 1380px;
-    max-width: none;
-  }
-
-  .alliance-tabs-section {
-    overflow: visible;
-    justify-content: center;
-
-    .alliance-tab {
-      flex: 1 1 0;
-      min-width: 0;
-      white-space: nowrap;
-    }
-  }
-
-  .table-container {
-    overflow-x: visible;
-    overflow-y: auto;
+  .header-section .stats-section .stat-item .stat-calendar-panel {
+    left: -60px;
   }
 
   :deep(.n-date-picker) {
     width: 180px !important;
+  }
+}
+
+@container salt-results (width < 1380px) {
+  .announcement-section .announcement-content {
+    gap: 6px;
+
+    .announcement-text {
+      font-size: 16px !important;
+    }
+  }
+
+  .salt-table {
+    :deep(colgroup),
+    :deep(thead) {
+      display: none;
+    }
+
+    :deep(.n-data-table-table),
+    :deep(tbody),
+    :deep(.salt-club-name-cell) {
+      display: block;
+      min-width: 0 !important;
+    }
+
+    :deep(tr) {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    :deep(td) {
+      width: auto !important;
+      min-width: 0;
+      padding-block: 6px;
+    }
+
+    :deep(.salt-alliance-group-row td),
+    :deep(.salt-fetch-time-footer-row td),
+    :deep(.salt-col-topHeroes),
+    :deep(.salt-col-announcement) {
+      flex-basis: 100%;
+    }
+
+    :deep(.salt-col-name) {
+      flex: 1 1 130px;
+    }
+
+    :deep(.salt-club-name-text) {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+
+    :deep(
+      .salt-alliance-row
+        td:is(
+          .salt-col-serverId,
+          .salt-col-power,
+          .salt-col-redQuench,
+          .salt-col-level
+        )
+    ) {
+      order: 1;
+      flex: 1 0 0;
+      overflow-wrap: anywhere;
+
+      &::before {
+        content: attr(data-label);
+        display: block;
+        font-size: 12px;
+        color: #64748b;
+      }
+    }
+
+    :deep(.salt-col-topHeroes),
+    :deep(.salt-col-announcement) {
+      order: 2;
+    }
+
+    :deep(.salt-col-announcement:empty) {
+      display: none;
+    }
+
+    :deep(.salt-alliance-group-title),
+    :deep(.salt-fetch-time-footer) {
+      white-space: normal;
+    }
+  }
+}
+
+@container salt-results (max-width: 680px) {
+  .salt-table :deep(.salt-alliance-row::after) {
+    content: "";
+    flex-basis: 100%;
   }
 }
 </style>
