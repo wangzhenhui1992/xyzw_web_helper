@@ -68,7 +68,7 @@
         <NButton
           size="small"
           :disabled="loading"
-          @click="fetchBattleRecordsByDate"
+          @click="fetchBattleInfo"
           class="refresh-btn"
         >
           <template #icon>
@@ -688,6 +688,7 @@ import {
   LINEUP_RULES,
 } from "@/utils/HeroList";
 import { downloadCanvasAsImage, expandPeachReport } from "@/utils/imageExport";
+import { queryPeachOpponentId } from "@/utils/peachBattle.js";
 import { getShowPet } from "@/utils/PetList";
 import "./peachInfo.scss";
 const message = useMessage();
@@ -1791,8 +1792,6 @@ const fetchBattleRecordsByDate = (val) => {
   } else {
     queryDate.value = getLastSunday();
   }
-  battleInfo.value = null;
-  opponentMembers.value = [];
   fetchBattleInfo();
 };
 
@@ -1811,80 +1810,32 @@ const fetchBattleInfo = async () => {
   }
 
   loading.value = true;
+  battleInfo.value = null;
   opponentMembers.value = [];
   try {
-    let opponentLegionId;
-    let ownLegionId;
-    let memberIds = [];
     const shortDate = formatDateToShort(queryDate.value);
     const clubInfoResult =
       currentClubInfo.value || (await fetchCurrentClubInfo(tokenId));
-    const ownClubInfo = clubInfoResult?.info;
+    const ownLegionId = clubInfoResult?.info?.id;
     if (selectedTokenId.value !== tokenId) return;
-    if (!ownClubInfo?.id) {
+    if (!ownLegionId) {
       message.error("未获取到当前账号俱乐部信息");
       return;
     }
 
-    // Time-based Logic
-    // If selected date is today AND it is currently battle time, fetch live data
-    if (queryDate.value === getLastSunday() && isSundayBattleTime()) {
-      // Sunday 18:00-20:30: Use legion_getpayloadbf
-      const res = await tokenStore.sendMessageWithPromise(
-        tokenId,
-        "legion_getpayloadbf",
-        {},
-        10000,
+    const live = queryDate.value === getLastSunday() && isSundayBattleTime();
+    const opponentLegionId = await queryPeachOpponentId(tokenStore, tokenId, {
+      ownLegionId,
+      shortDate,
+      live,
+    });
+    if (!opponentLegionId) {
+      message.warning(
+        live
+          ? "实时战场和当天记录均暂无对手信息，请稍后刷新"
+          : `未找到 ${queryDate.value} 的对战记录`,
       );
-      if (!res || !res.legions) {
-        message.error("未获取到战场信息");
-        loading.value = false;
-        return;
-      }
-      ownLegionId = ownClubInfo.id;
-      opponentLegionId = res.legions[0].id;
-      if (ownLegionId === opponentLegionId) {
-        opponentLegionId = res.legions[1].id;
-      }
-      if (!opponentLegionId) {
-        message.error("未获取到对战俱乐部ID");
-        return;
-      }
-    } else {
-      // Other times: Use legion_getpayloadrecord + legion_getpayloadkillrecord
-      // 1. Get Task (for own ID reference, though not strictly needed if we trust the map)
-      await tokenStore.sendMessageWithPromise(
-        tokenId,
-        "legion_getpayloadtask",
-        {},
-        10000,
-      );
-
-      // 2. Get Record Map
-      ownLegionId = ownClubInfo.id;
-      const res = await tokenStore.sendMessageWithPromise(
-        tokenId,
-        "legion_getpayloadrecord",
-        {},
-        10000,
-      );
-      if (!res || !res.enemyLegionMap) {
-        message.warning("未获取到历史对战记录");
-        loading.value = false;
-        return;
-      }
-      const record = res.enemyLegionMap[shortDate];
-      if (record) {
-        opponentLegionId = record.id;
-      } else {
-        message.warning(`未找到 ${queryDate.value} 的对战记录`);
-        loading.value = false;
-        return;
-      }
-      if (!opponentLegionId) {
-        message.error("未获取到对战俱乐部ID");
-        return;
-      }
+      return;
     }
 
     const killRes = await tokenStore.sendMessageWithPromise(
@@ -1893,11 +1844,10 @@ const fetchBattleInfo = async () => {
       { date: shortDate },
       10000,
     );
-
-    if (killRes && killRes.recordsMap && killRes.recordsMap[opponentLegionId]) {
-      const records = killRes.recordsMap[opponentLegionId];
-      memberIds = records.map((r) => r.roleInfo.roleId);
-    }
+    const recordsMap = killRes?.recordsMap ?? {};
+    let memberIds = (recordsMap[opponentLegionId] ?? []).map(
+      (r) => r.roleInfo.roleId,
+    );
 
     // Get Opponent Club Details (Name, Logo, etc.)
     const ownLegionIdInfo = await tokenStore.sendMessageWithPromise(
@@ -1938,7 +1888,7 @@ const fetchBattleInfo = async () => {
         logo: ownLegionIdInfo?.legionData?.logo || "",
         quenchNum: ownLegionIdInfo?.legionData?.quenchNum || 0,
         announcement: ownLegionIdInfo?.legionData?.announcement || "",
-        memberCount: killRes.recordsMap[ownLegionId]?.length || 0,
+        memberCount: recordsMap[ownLegionId]?.length || 0,
       },
       opponentClub: {
         id: opponentLegionId,
@@ -1949,7 +1899,7 @@ const fetchBattleInfo = async () => {
         logo: clubInfoRes?.legionData?.logo || "",
         quenchNum: clubInfoRes?.legionData?.quenchNum || 0,
         announcement: clubInfoRes?.legionData?.announcement || "",
-        memberCount: killRes.recordsMap[opponentLegionId]?.length || 0,
+        memberCount: recordsMap[opponentLegionId]?.length || 0,
         // 报名参战人数（战绩记录中的成员），兜底路径下在下方修正
         enrolledCount: memberIds.length,
       },

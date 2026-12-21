@@ -1,17 +1,17 @@
 import { expect, test } from "@playwright/test";
 import { seedGameRoles } from "./helpers/gameRoles.js";
 
-async function openPeach(page) {
+async function openPeach(page, live) {
   await seedGameRoles(page);
   await page.route("**/*", (route) =>
     new URL(route.request().url()).hostname === "127.0.0.1"
       ? route.continue()
       : route.abort(),
   );
-  await page.clock.setFixedTime(new Date(2026, 11, 20, 22));
+  await page.clock.setFixedTime(new Date(2026, 11, 20, live ? 18 : 22, 8));
   await page.goto("/admin/game-features");
   await page.getByRole("button", { name: "切换到 测试主号" }).click();
-  await page.evaluate(() => {
+  await page.evaluate((live) => {
     const store = document
       .querySelector("#app")
       .__vue_app__.config.globalProperties.$pinia._s.get("tokens");
@@ -28,18 +28,24 @@ async function openPeach(page) {
         carCnt: 4,
       }));
     store.gameData.legionInfo = { info: { id: 1 } };
+    window.peachQueries = [];
     store.sendMessageWithPromise = async (_, cmd, params) => {
+      if (cmd.startsWith("legion_getpayload")) window.peachQueries.push(cmd);
       if (cmd === "legion_getinfo") return { info: { id: 1 } };
+      if (cmd === "legion_getpayloadbf") return live.battlefield;
       if (cmd === "legion_getpayloadtask") return { firstLegionId: 1 };
       if (cmd === "legion_getpayloadrecord")
-        return { enemyLegionMap: { 261220: { id: 2 } } };
+        return { enemyLegionMap: live?.history ?? { 261220: { id: 2 } } };
       if (cmd === "legion_getpayloadkillrecord")
-        return { recordsMap: { 1: records(100), 2: records(200) } };
+        return (
+          live?.kills ?? { recordsMap: { 1: records(100), 2: records(200) } }
+        );
       if (cmd === "legion_getinfobyid")
         return {
           legionData: {
             id: params.legionId,
             name: params.legionId === 1 ? "我方俱乐部" : "对手俱乐部",
+            members: { 200: {} },
             serverId: 12345,
             power: 12345678900,
             announcement: `公告${"A".repeat(65)}`,
@@ -60,13 +66,63 @@ async function openPeach(page) {
         };
       return {};
     };
-  });
+  }, live);
   await page
     .locator(".section-tabs")
     .getByText("蟠桃园", { exact: true })
     .click();
   return page.locator(".peach-group");
 }
+
+test("实时战场缺少双方时，两种样式补查当天记录并支持刷新", async ({ page }) => {
+  const group = await openPeach(page, { battlefield: {}, kills: {} });
+  for (const style of ["样式一", "样式二"]) {
+    await group.getByText(style, { exact: true }).click();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt) await group.locator(".refresh-btn").click();
+      await expect(group.locator(".header-section")).toContainText(
+        "我方俱乐部",
+      );
+      await expect(group.locator(".header-section")).toContainText(
+        "对手俱乐部",
+      );
+      await expect(group.locator(".members-table")).toContainText("选手200");
+      expect(await page.evaluate(() => window.peachQueries.splice(0))).toEqual([
+        "legion_getpayloadbf",
+        "legion_getpayloadrecord",
+        "legion_getpayloadkillrecord",
+      ]);
+    }
+  }
+});
+
+test("实时已有对手时直接查询，不补查历史记录", async ({ page }) => {
+  const group = await openPeach(page, {
+    battlefield: { legions: [{ id: "1" }, { id: 2 }] },
+  });
+  await expect(group.locator(".members-table")).toContainText("选手211");
+  expect(await page.evaluate(() => window.peachQueries)).toEqual([
+    "legion_getpayloadbf",
+    "legion_getpayloadkillrecord",
+  ]);
+});
+
+test("实时无对手且只有上周记录时提示稍后刷新，不展示上周对手", async ({
+  page,
+}) => {
+  const group = await openPeach(page, {
+    battlefield: { legions: [{ id: 1 }] },
+    history: { 261213: { id: 2 } },
+  });
+  await expect(
+    page.getByText("实时战场和当天记录均暂无对手信息，请稍后刷新"),
+  ).toBeVisible();
+  await expect(group.locator(".header-section")).toHaveCount(0);
+  expect(await page.evaluate(() => window.peachQueries)).toEqual([
+    "legion_getpayloadbf",
+    "legion_getpayloadrecord",
+  ]);
+});
 
 async function checkWidths(page, group) {
   for (const width of [1440, 1024, 768, 375, 320]) {
