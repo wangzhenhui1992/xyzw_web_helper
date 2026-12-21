@@ -1,423 +1,339 @@
 <template>
   <div class="default-layout">
-    <!-- 顶部导航 -->
-    <nav class="dashboard-nav">
-      <div class="nav-container">
-        <div class="nav-brand">
-          <img src="/icons/xiaoyugan.png" alt="XYZW" class="brand-logo" />
-          <div class="brand-toggle" @click="isMobileMenuOpen = true">
-            <n-icon>
-              <Menu />
-            </n-icon>
-            <span class="brand-text">XYZW 控制台</span>
-          </div>
-        </div>
-
-        <div class="nav-menu">
-          <router-link
-            to="/admin/dashboard"
-            class="nav-item"
-            active-class="active"
+    <header class="topbar today-ui">
+      <div class="bar-inner">
+        <RouterLink class="wordmark" to="/admin/dashboard">
+          <svg width="38" height="38" viewBox="0 0 44 44" aria-hidden="true">
+            <rect width="44" height="44" rx="14" fill="#117967" />
+            <path
+              d="M5 16Q11 16 14 20Q27 6 39 22Q27 37 14 25Q10 29 5 29Q9 22 5 16Z"
+              fill="#fff7df"
+            />
+            <path
+              d="M15 21Q23 12 31 16Q18 18 24 29Q17 28 15 21"
+              fill="#ffac61"
+            />
+            <circle cx="32" cy="21" r="2" fill="#163a34" />
+            <circle cx="34" cy="10" r="2" fill="#9de1c8" />
+          </svg>
+          咸鱼助手
+        </RouterLink>
+        <nav aria-label="主导航">
+          <RouterLink
+            v-for="(item, i) in menus"
+            :key="item.path"
+            :to="item.path"
+            :class="{ chosen: active === i }"
+            :aria-current="active === i ? 'page' : undefined"
           >
-            <n-icon>
-              <Home />
-            </n-icon>
-            <span>首页</span>
-          </router-link>
-          <router-link
-            to="/admin/game-features"
-            class="nav-item"
-            active-class="active"
-          >
-            <n-icon>
-              <Cube />
-            </n-icon>
-            <span>游戏功能</span>
-          </router-link>
-          <router-link
-            to="/admin/batch-daily-tasks"
-            class="nav-item"
-            active-class="active"
-          >
-            <n-icon>
-              <Layers />
-            </n-icon>
-            <span>批量日常</span>
-          </router-link>
-          <router-link
-            to="/admin/PushingLevels"
-            class="nav-item"
-            active-class="active"
-          >
-            <n-icon>
-              <ArrowUpCircle />
-            </n-icon>
-            <span>主线推关</span>
-          </router-link>
-          <router-link
-            to="/admin/message-test"
-            class="nav-item"
-            active-class="active"
-          >
-            <n-icon>
-              <ChatbubbleEllipsesSharp />
-            </n-icon>
-            <span>消息测试</span>
-          </router-link>
-          <!-- Full backup / restore entry -->
-          <router-link
-            to="/admin/backup"
-            class="nav-item"
-            active-class="active"
-          >
-            <n-icon>
-              <Archive />
-            </n-icon>
-            <span>备份恢复</span>
-          </router-link>
-          <router-link
-            to="/admin/legion-war"
-            class="nav-item"
-            active-class="active"
-            v-if="isNowInLegionWarTime()"
-          >
-            <n-icon>
-              <LockOpen />
-            </n-icon>
-            <span>实时盐场</span>
-          </router-link>
-        </div>
-
-        <div class="nav-user">
-          <!-- 主题切换按钮 -->
-          <ThemeToggle />
-
-          <n-dropdown :options="userMenuOptions" @select="handleUserAction">
-            <div class="user-info">
-              <n-avatar
-                :src="selectedToken?.avatar || '/icons/xiaoyugan.png'"
-                size="medium"
-                fallback-src="/icons/xiaoyugan.png"
-              />
-              <span class="username">{{
-                selectedToken?.name || "未选择Token"
-              }}</span>
-              <n-icon>
-                <ChevronDown />
-              </n-icon>
-            </div>
-          </n-dropdown>
+            <NIcon :size="19"><component :is="item.icon" /></NIcon
+            >{{ item.title }}
+          </RouterLink>
+        </nav>
+        <div class="bar-end">
+          <button class="server-link" @click="show = true">
+            <span class="lamp" :class="{ online: session && !unreachable }" />{{
+              session ? (unreachable ? "连接异常" : "后台已连接") : "连接后台"
+            }}
+          </button>
+          <button class="icon-btn" aria-label="切换主题" @click="toggleTheme">
+            <NIcon :size="20"
+              ><SunnyOutline v-if="isDark" /><MoonOutline v-else
+            /></NIcon>
+          </button>
         </div>
       </div>
-    </nav>
-    <n-drawer
-      v-model:show="isMobileMenuOpen"
-      placement="left"
-      style="width: 260px"
+    </header>
+    <RouterView />
+    <NModal
+      v-model:show="show"
+      preset="card"
+      title="托管服务"
+      style="width: min(440px, 92vw)"
+      @after-leave="password = ''"
     >
-      <div class="drawer-menu">
-        <router-link
-          to="/admin/dashboard"
-          class="drawer-item"
-          @click="isMobileMenuOpen = false"
-        >
-          <n-icon>
-            <Home />
-          </n-icon>
-          <span>首页</span>
-        </router-link>
-        <router-link
-          to="/admin/game-features"
-          class="drawer-item"
-          @click="isMobileMenuOpen = false"
-        >
-          <n-icon>
-            <Cube />
-          </n-icon>
-          <span>游戏功能</span>
-        </router-link>
-        <router-link
-          to="/admin/daily-tasks"
-          class="drawer-item"
-          @click="isMobileMenuOpen = false"
-        >
-          <n-icon>
-            <Settings />
-          </n-icon>
-          <span>任务管理</span>
-        </router-link>
-        <router-link
-          to="/admin/batch-daily-tasks"
-          class="drawer-item"
-          @click="isMobileMenuOpen = false"
-        >
-          <n-icon>
-            <Layers />
-          </n-icon>
-          <span>批量日常</span>
-        </router-link>
-        <router-link
-          to="/admin/PushingLevels"
-          class="drawer-item"
-          @click="isMobileMenuOpen = false"
-        >
-          <n-icon>
-            <ArrowUpCircle />
-          </n-icon>
-          <span>主线推关</span>
-        </router-link>
-        <router-link
-          to="/admin/message-test"
-          class="drawer-item"
-          @click="isMobileMenuOpen = false"
-        >
-          <n-icon>
-            <ChatbubbleEllipsesSharp />
-          </n-icon>
-          <span>消息测试</span>
-        </router-link>
-        <router-link
-          to="/admin/backup"
-          class="drawer-item"
-          @click="isMobileMenuOpen = false"
-        >
-          <n-icon>
-            <Archive />
-          </n-icon>
-          <span>备份恢复</span>
-        </router-link>
-        <router-link
-          to="/admin/legion-war"
-          class="nav-item"
-          active-class="active"
-          v-if="isNowInLegionWarTime()"
-        >
-          <n-icon>
-            <LockOpen />
-          </n-icon>
-          <span>实时盐场</span>
-        </router-link>
-        <router-link
-          to="/admin/profile"
-          class="drawer-item"
-          @click="isMobileMenuOpen = false"
-        >
-          <n-icon>
-            <Settings />
-          </n-icon>
-          <span>个人设置</span>
-        </router-link>
+      <div class="today-ui pairing">
+        <template v-if="session">
+          <p>
+            已登录单用户后台。退出管理会话后，已开启的计划仍继续运行。要停止托管，请在角色计划中暂停或撤销授权。
+          </p>
+          <button class="btn" @click="logout">退出管理会话</button>
+        </template>
+        <template v-else>
+          <p>
+            后台可在关掉网页后继续运行。连接只读取托管状态，逐个角色授权后才会发送该角色的
+            Token。
+          </p>
+          <form v-if="secure" @submit.prevent="login">
+            <label
+              >管理密钥<input
+                v-model="password"
+                class="field"
+                type="password"
+                required
+                autocomplete="off"
+                placeholder="输入 admin.key 中的密钥"
+            /></label>
+            <button class="btn primary" :disabled="sending">
+              连接托管服务
+            </button>
+          </form>
+          <p v-else>当前连接不安全，请改用 HTTPS 或 SSH 隧道。</p>
+          <details>
+            <summary>如何连接</summary>
+            在服务器构建后运行 pnpm run automation，通过 SSH 隧道访问本机 3100
+            端口。密钥保存在服务器的 ~/.config/xyzw/admin.key。
+          </details>
+        </template>
       </div>
-    </n-drawer>
-    <div class="main">
-      <router-view />
-    </div>
+    </NModal>
   </div>
 </template>
-
 <script setup>
 import {
-  Archive,
-  ArrowUpCircle,
-  ChatbubbleEllipsesSharp,
-  ChevronDown,
-  Cube,
-  Home,
-  Layers,
-  LockOpen,
-  Menu,
-  Settings,
+  GameControllerOutline,
+  GridOutline,
+  MoonOutline,
+  PeopleOutline,
+  SunnyOutline,
 } from "@vicons/ionicons5";
 import { useMessage } from "naive-ui";
-import { ref } from "vue";
-
-import { useRouter } from "vue-router";
-import ThemeToggle from "@/components/Common/ThemeToggle.vue";
-import { selectedToken, useTokenStore } from "@/stores/tokenStore";
-import { isNowInLegionWarTime } from "@/utils/clubBattleUtils";
-
-const tokenStore = useTokenStore();
-const router = useRouter();
+import { computed, onMounted, onUnmounted, provide, ref, watch } from "vue";
+import { useRoute } from "vue-router";
+import { useTheme } from "@/composables/useTheme";
+import { useTokenStore } from "@/stores/tokenStore";
+import { api, disconnect, foreground, secure, session } from "@/tasks/api";
+import "@/assets/styles/today.scss";
+const route = useRoute();
+const store = useTokenStore();
 const message = useMessage();
-
-const isMobileMenuOpen = ref(false);
-
-const userMenuOptions = [
+const { isDark, toggleTheme } = useTheme();
+const menus = [
+  { title: "今日进度", icon: GridOutline, path: "/admin/dashboard" },
   {
-    label: "清除所有Token并退出",
-    key: "logout",
+    title: "游戏功能",
+    icon: GameControllerOutline,
+    path: "/admin/game-features",
+  },
+  {
+    title: "角色管理",
+    icon: PeopleOutline,
+    path: "/admin/game-features?manage=true",
   },
 ];
-
-// 方法
-const handleUserAction = async (key) => {
-  switch (key) {
-    case "logout":
-      await tokenStore.clearAllTokens();
-      message.success("已清除所有Token");
-      router.push("/tokens");
-      break;
+const active = computed(() =>
+  route.query.manage === "true" ||
+  ["BackupRestore", "Profile"].includes(route.name)
+    ? 2
+    : route.name === "Dashboard"
+      ? 0
+      : 1,
+);
+const show = ref(false);
+const password = ref("");
+const sending = ref(false);
+const unreachable = ref(false);
+const state = ref({ roles: [], runs: [] });
+let timer;
+let lease;
+let poll = 0;
+async function refresh() {
+  const id = ++poll;
+  if (!session.value) {
+    unreachable.value = false;
+    state.value = { roles: [], runs: [] };
+    return;
   }
-};
+  try {
+    const payload = await api("status");
+    if (id === poll) {
+      state.value = payload;
+      unreachable.value = false;
+    }
+  } catch {
+    if (id === poll) unreachable.value = true;
+  }
+}
+async function login() {
+  sending.value = true;
+  try {
+    await api("login", { key: password.value.trim() });
+    show.value = false;
+    await renew();
+  } catch (e) {
+    message.error(e.message);
+  } finally {
+    sending.value = false;
+    password.value = "";
+  }
+}
+async function logout() {
+  try {
+    await api("logout");
+  } catch {
+    message.warning("已退出本机，服务端会话将到期");
+  } finally {
+    disconnect();
+    show.value = false;
+  }
+}
+async function renew() {
+  if (!session.value) return;
+  const online = store.gameTokens.filter((t) =>
+    ["connected", "connecting"].includes(store.getWebSocketStatus(t.id)),
+  );
+  for (const t of online) {
+    try {
+      await foreground(t.id);
+    } catch {
+      message.warning(`${t.name} 前台接管失败，请检查托管服务`);
+    }
+  }
+}
+watch(session, refresh, { immediate: true });
+onMounted(() => {
+  timer = setInterval(refresh, 5000);
+  lease = setInterval(renew, 30000);
+});
+onUnmounted(() => {
+  clearInterval(timer);
+  clearInterval(lease);
+});
+provide("automation", {
+  state,
+  refresh,
+  unreachable,
+  connect: () => {
+    show.value = true;
+  },
+});
 </script>
-
 <style scoped lang="scss">
-// 导航栏
-.dashboard-nav {
-  background: var(--bg-primary);
-  border-bottom: 1px solid var(--border-light);
-  padding: 0 var(--spacing-lg);
+.default-layout {
+  background: var(--canvas);
+  min-height: 100vh;
+}
+.topbar {
+  background: var(--sheet);
+  border-bottom: 1px solid var(--stroke);
   position: sticky;
   top: 0;
-  z-index: var(--z-sticky);
+  z-index: 101;
 }
-
-.nav-container {
+.bar-inner,
+.bar-end,
+.wordmark,
+nav,
+nav a,
+.server-link {
   display: flex;
   align-items: center;
-  height: 64px;
-  max-width: 1400px;
-  margin: 0 auto;
 }
-
-.nav-brand {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-xs);
-  margin-right: var(--spacing-xl);
+.bar-inner {
+  max-width: 1496px;
+  padding: 0 4%;
+  margin: auto;
+  height: 70px;
+  gap: 6%;
 }
-
-.brand-logo {
-  width: 40px;
-  height: 40px;
-  border-radius: var(--border-radius-small);
+.wordmark {
+  gap: 10px;
+  white-space: nowrap;
+  color: var(--ink);
+  font-size: 20px;
+  letter-spacing: 1px;
+  font-weight: 800;
 }
-
-.brand-text {
-  font-size: var(--font-size-lg);
-  font-weight: var(--font-weight-semibold);
-  color: var(--text-primary);
+nav {
+  align-self: stretch;
+  gap: 34px;
 }
-
-.brand-toggle {
-  display: none;
-  align-items: center;
-  gap: var(--spacing-xs);
-  cursor: pointer;
-  font-size: var(--font-size-lg);
+nav a {
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 550;
+  position: relative;
+  padding: 0 4px;
+  height: 100%;
+  color: var(--sub);
+  white-space: nowrap;
 }
-
-.brand-toggle .n-icon {
-  font-size: inherit;
+nav a.chosen,
+nav a:hover {
+  color: var(--teal);
 }
-
-.nav-menu {
-  display: flex;
-  gap: var(--spacing-md);
-  flex: 1;
+.chosen::after {
+  content: "";
+  position: absolute;
+  bottom: -1px;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--teal);
+  border-radius: 4px;
 }
-
-.nav-item {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-xs);
-  padding: var(--spacing-sm) var(--spacing-md);
-  border-radius: var(--border-radius-medium);
-  color: var(--text-secondary);
-  text-decoration: none;
-  transition: all var(--transition-fast);
-
-  &:hover {
-    background: var(--bg-tertiary);
-    color: var(--text-primary);
-  }
-
-  &.active {
-    background: var(--primary-color-light);
-    color: var(--primary-color);
-  }
-}
-
-.nav-user {
+.bar-end {
+  gap: 16px;
   margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-md);
 }
-
-.user-info {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-sm);
-  padding: var(--spacing-sm);
-  border-radius: var(--border-radius-medium);
-  cursor: pointer;
-  transition: background var(--transition-fast);
-
-  &:hover {
-    background: var(--bg-tertiary);
-  }
+.server-link {
+  color: var(--sub);
+  gap: 8px;
+  font-size: 13px;
+  border-right: 1px solid var(--stroke);
+  padding: 2px 16px 2px 0;
 }
-
-.username {
-  font-weight: var(--font-weight-medium);
-  color: var(--text-primary);
+.lamp {
+  height: 8px;
+  width: 8px;
+  border-radius: 50%;
+  background: #9ba8b5;
+  box-shadow: 0 0 0 4px var(--canvas);
 }
-
-@media (max-width: 768px) {
-  .nav-item span {
-    display: none;
-  }
-
-  .nav-menu {
-    display: none;
-  }
-
-  .nav-item {
-    padding: var(--spacing-sm);
-    flex: 0 0 auto;
-  }
-
-  .nav-container {
-    height: 56px;
-  }
-
-  .brand-logo {
-    display: none;
-  }
-
-  .brand-toggle {
-    display: inline-flex;
-  }
+.lamp.online {
+  background: #18b788;
+  box-shadow: 0 0 0 4px #1bbc880f;
 }
-
-.drawer-menu {
-  display: flex;
-  flex-direction: column;
-  gap: var(--spacing-sm);
-  padding: var(--spacing-md);
+.pairing {
+  background: none;
+  line-height: 1.8;
 }
-
-.drawer-item {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-sm);
-  padding: var(--spacing-sm) var(--spacing-md);
-  border-radius: var(--border-radius-medium);
-  color: var(--text-secondary);
-  text-decoration: none;
+.pairing .btn,
+.pairing .field,
+.pairing details {
+  margin-top: 14px;
 }
-
-.drawer-item.router-link-active {
-  background: var(--primary-color-light);
-  color: var(--primary-color);
+.pairing .field {
+  width: 100%;
 }
-
-/* 禁用样式：灰化、鼠标禁止、无hover效果 */
-.nav-item.disabled {
-  background: #cccccc;
-  color: #999999;
-  cursor: not-allowed; /* 鼠标样式：禁止 */
-  pointer-events: none; /* 可选：直接禁用所有鼠标事件（比阻止click更彻底） */
+.pairing form {
+  margin-top: 18px;
+}
+@media (max-width: 840px) {
+  .bar-inner {
+    height: auto;
+    flex-wrap: wrap;
+    gap: 0;
+    padding-top: 12px;
+  }
+  .wordmark {
+    font-size: 17px;
+  }
+  .wordmark svg {
+    width: 31px;
+    height: 31px;
+  }
+  nav {
+    order: 3;
+    justify-content: space-around;
+    gap: 8px;
+    width: 100%;
+    height: 48px;
+  }
+  nav a {
+    font-size: 14px;
+    gap: 5px;
+    padding: 0;
+  }
 }
 </style>

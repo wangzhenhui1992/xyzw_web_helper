@@ -19,6 +19,8 @@ const BACKUP_VERSION = 1;
 /** localStorage keys excluded from backup (by prefix or exact name) */
 const SKIP_PREFIXES = ["ws_connection_", "bin_data_"];
 const SKIP_KEYS = new Set([
+  "xyzw-managed-ids",
+  "xyzw:local-task-report:v1",
   "activeConnections",
   "multi-game_active_launch_v1",
   "FORCE_LOGIN",

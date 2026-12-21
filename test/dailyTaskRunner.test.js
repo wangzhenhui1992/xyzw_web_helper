@@ -213,7 +213,7 @@ function arenaFixture(count, claimed = false) {
 }
 
 test("arena daily fills three fights even though the official task only requires one", async (t) => {
-  t.mock.method(Date.prototype, "getHours", () => 12);
+  t.mock.method(Date.prototype, "getUTCHours", () => 12);
   const f = arenaFixture(0);
   const result = await f.runner().run(
     "account-a",
@@ -232,7 +232,7 @@ test("arena daily fills three fights even though the official task only requires
 });
 
 test("arena daily fills two remaining fights after the official point was claimed", async (t) => {
-  t.mock.method(Date.prototype, "getHours", () => 12);
+  t.mock.method(Date.prototype, "getUTCHours", () => 12);
   const f = arenaFixture(1, true);
   const result = await f.runner().run(
     "account-a",
@@ -255,7 +255,7 @@ test("arena daily fills two remaining fights after the official point was claime
 });
 
 test("arena only fills the confirmed daily gap and does not repeat completed fights", async (t) => {
-  t.mock.method(Date.prototype, "getHours", () => 12);
+  t.mock.method(Date.prototype, "getUTCHours", () => 12);
   for (const count of [0, 1, 2, 3, 5]) {
     const f = arenaFixture(count);
     const arenaSettings = { ...settings, arenaEnable: true };
@@ -281,7 +281,7 @@ test("arena only fills the confirmed daily gap and does not repeat completed fig
 });
 
 test("arena starts a new server day without using yesterday's completed count", async (t) => {
-  t.mock.method(Date.prototype, "getHours", () => 12);
+  t.mock.method(Date.prototype, "getUTCHours", () => 12);
   const f = arenaFixture(3);
   f.role.dailyTask.dailyTime += 86400;
   f.role.dailyTask.complete[13] = 0;
@@ -301,10 +301,10 @@ test("disabled arena does not require arena state or defer the supplementary tar
 });
 
 test("arena unknown state or closed hours defer without sending arena commands", async (t) => {
-  const hour = t.mock.method(Date.prototype, "getHours", () => 12);
+  const hour = t.mock.method(Date.prototype, "getUTCHours", () => 12);
   for (const mode of ["unknown", "early", "late"]) {
     hour.mock.mockImplementation(() =>
-      mode === "early" ? 5 : mode === "late" ? 23 : 12,
+      mode === "early" ? 5 : mode === "late" ? 22 : 12,
     );
     const f = arenaFixture(0, true);
     if (mode === "unknown") delete f.role.statistics;
@@ -330,7 +330,7 @@ for (const mode of [
   "unknown-counter",
 ]) {
   test(`arena keeps partial completion pending after ${mode} and restores formation`, async (t) => {
-    t.mock.method(Date.prototype, "getHours", () => 12);
+    t.mock.method(Date.prototype, "getUTCHours", () => 12);
     const f = arenaFixture(0);
     let formation = 1;
     let fights = 0;
@@ -390,7 +390,7 @@ for (const mode of [
   "day-reset",
 ]) {
   test(`arena stops without replay after ${mode}`, async (t) => {
-    t.mock.method(Date.prototype, "getHours", () => 12);
+    t.mock.method(Date.prototype, "getUTCHours", () => 12);
     const f = arenaFixture(0);
     let stopped = false;
     f.store.wsConnections = { "account-a": { client: {} } };

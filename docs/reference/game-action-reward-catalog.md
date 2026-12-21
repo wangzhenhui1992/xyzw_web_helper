@@ -7,11 +7,30 @@
 | 想查什么 | 打开哪张表 | 怎么用 |
 | --- | --- | --- |
 | 某玩法能做什么，适合什么时候排 | [133 项动作及动作组](game-catalog/actions.csv) | 筛选「周期或触发」，再看投入、产出、完成条件。编号供四表关联，同一玩法可有多个动作。 |
-| 具体要做几次、哪一档给几个道具 | [384 条任务与奖励档位](game-catalog/rewards.csv) | 按主表动作编号筛选。覆盖 15 张配置表，包括全部 10 个每日目标、日周积分档、月表、怪异塔、营地、蟠桃大会等。每行可追到原表和记录 ID。 |
+| 具体要做几次、哪一档给几个道具 | [419 条任务与奖励档位](game-catalog/rewards.csv) | 按主表动作编号筛选。覆盖 18 张配置表，包括全部 10 个每日目标、日周积分档、月表、怪异塔、营地、蟠桃大会等。每行可追到原表和记录 ID。 |
 | 一件道具从哪来、能用在哪 | [道具与资源反查](game-catalog/items.csv) | 搜中文名，再按「定义表＋定义 ID」区分同名物。收录 1,140 条背包道具定义和 171 条其他资源定义，后者含金砖、体力、勋章、外观等。 |
 | 游戏里还有哪些入口 | [172 个官方模块入口](game-catalog/modules.csv) | 对照客户端 `ModuleConf`。123 个入口已关联主表；29 个是界面、渠道或展示等入口，20 个缺可辨认的名称，保留原键与解锁条件供核实。 |
 
 四张表可直接用表格软件按 UTF-8 CSV 导入。「动作编号」是本文的索引，游戏原始 ID 在专门的列中。查询当前助手能执行哪些操作，可对照[周期功能盘点](../reports/periodic-feature-inventory-2026-12-06.md)、[每日任务指南](../guides/daily-tasks.md)和[周期奖励指南](../guides/periodic-tasks.md)。历史盘点和后续协议结论冲突时，以已注明版本的较新证据为准。
+
+## 开放时间与本期配置核对
+
+2026-12-21 再次读取 [Android 0.36.0 manifest](https://xxz-xyzw.hortorgames.com/login/manifest?platform=hortor&version=0.36.0-android)，得到 `game=0e890`、`config=71fa9`、`battleVersion=240528`。根据[资源索引][schedule-bundle]读取[主配置][schedule-main]和[补充配置][schedule-ap]。将两版客户端解出的同名表逐项比较，`ModuleConf` 和奖励表引用的 18 张配置表均与 5a240 一致。本次明细新增 30 个签到档、1 个每日免费特惠档和 4 个卡权益日奖档。公开数据接口仍为 `da6870e190`，其中的每日目标、日周奖励、扭蛋常量、签到、特惠和卡权益与客户端一致。对比针对配置内容，未实测每个角色的解锁与到账。
+
+| 玩法 | 北京时间和免费条件 | 依据与限制 |
+| --- | --- | --- |
+| 竞技场 | 06:00 至 22:00 前，每日前 3 场免费。积分目标仅需 1 场 | `ConstantConf` 的 `arenaStarTime=21600`、`arenaOverTime=79200`、`arenaMaxFreeNum=3`。报名截止 `arenaRegOverTime=72000` 单独计算。 |
+| 挂机和盐罐 | 两次挂机领奖最少间隔 5 秒。盐罐按类型等待 3、3.5 或 5 小时 | `stayRewardTime`、盐罐时长配置。以账号实际开始时间和回执为准。 |
+| 点金、灯神 | 点金前三次免费，第 4 次需 30 金砖。灯神前三张扫荡券价格为 0 | `CoinGetConf.diamondSpend`、`genieSweepConf.price`。公开数据接口缺少这两张表，目前用已核对的 71fa9 版本限定免费操作。 |
+| 特惠、签到 | 每日特惠首档限领 1 次，金砖×66、木材火把×5、进阶石×50。签到按活动累计 | `DailyDealConf[1]` 的价格与道具成本为 0。签到逐档见 `SignConf`，卡礼包只列 `CardConf.cardRewardDaily`。 |
+| 咸王梦境、扭蛋 | 梦境周三、周日开启，每期 48 小时。扭蛋周二、四、六各有一次免费机会 | `dreamUnlock`、`GachaConstant`。扭蛋单抽还需核对角色的当天免费记录。 |
+| 俱乐部首领、营地 | 首领每日 23:30 截止，前两次免费。营地赛期周二至四 10:00～22:00 挑战 | `LegionBossCostConf` 的前四档为 0、0、40、80。营地按实际场次核对，托管仅收已达标奖励。 |
+
+「今日进度 → 任务图鉴」同时使用[赛程快照](../../src/tasks/windows.json)。按当前时间找第一段尚未结束的时间窗。没有后续排期时需等待公告，不能外推下一期。任务能否自动执行见[托管规则](../guides/automation.md)。
+
+- `EvoTowerScheduleConf` 分别取怪异塔和寻宝的起止时间。功法探索与梦魇星级赛季分别取 `LegacyScheduleConf`、`NightMareStarSeasonConf` 的起止时间。
+- `PayLoadScheduleConf` 取比赛日的 20:00～20:30。`ClubWarScheduleConf` 的含结束日赛季范围换算到次日零点，仅表示赛期，不代表每天可战斗。
+- `ApexScheduleConf` 只选有明确开战和结束时间的单日记录。跨日赛季、竞猜和助威资格需另查。旧 `CalendarConf` 只覆盖 2025 年，未用于本次排程。
 
 ## 按周期安排任务
 
@@ -60,7 +79,7 @@
 
 ## 来源与覆盖范围
 
-本次于 2026-12-08 至 12-09（北京时间）读取官方公开资源。数据接口返回版本 `da6870e190`，Android 0.36.0 的 manifest 返回 `game=325f3`、`config=5a240`。动作来源包含客户端玩法、项目已核对的流程和历史轮换活动。主表中的游戏入口 ID 是便于查找的关联，父入口可能涵盖多个动作。周期与实际到账未经真实账号逐项验证。[数据版本](https://xxz-xyzw-res.hortorgames.com/data/version.json) · [公开配置][data-config] · [官方 manifest](https://xxz-xyzw.hortorgames.com/login/manifest?platform=hortor&version=0.36.0-android)
+初版于 2026-12-08 至 12-09（北京时间）读取官方公开资源。数据接口返回版本 `da6870e190`，Android 0.36.0 的 manifest 返回 `game=325f3`、`config=5a240`。动作来源包含客户端玩法、项目已核对的流程和历史轮换活动。主表中的游戏入口 ID 是便于查找的关联，父入口可能涵盖多个动作。周期与实际到账未经真实账号逐项验证。[数据版本](https://xxz-xyzw-res.hortorgames.com/data/version.json) · [公开配置][data-config] · [官方 manifest](https://xxz-xyzw.hortorgames.com/login/manifest?platform=hortor&version=0.36.0-android)
 
 | 证据 | 用途 |
 | --- | --- |
@@ -71,6 +90,9 @@
 
 覆盖以这次可读取的配置为界。主表按玩家可执行的操作归并同类关卡和限时换皮活动；奖励明细展开上表所列任务族，其他海量关卡、概率掉落和商店物资保留配置引用。新活动、未翻译入口、服务器下发奖池和单个账号的最终可领清单仍需按期补录。
 
+[schedule-bundle]: https://xxz-xyzw-res.hortorgames.com/remote/config/config.71fa9.json
+[schedule-main]: https://xxz-xyzw-res.hortorgames.com/remote/config/import/26/26a3f138-2ad4-4bf6-a00a-fee2d2544281.2291a.json
+[schedule-ap]: https://xxz-xyzw-res.hortorgames.com/remote/config/import/18/185ae3cd-fd69-4c4b-b2c9-b24af68d82f4.abbbd.json
 [bundle]: https://xxz-xyzw-res.hortorgames.com/remote/config/config.5a240.json
 [client-config]: https://xxz-xyzw-res.hortorgames.com/remote/config/import/26/26a3f138-2ad4-4bf6-a00a-fee2d2544281.6ed76.json
 [client-ap]: https://xxz-xyzw-res.hortorgames.com/remote/config/import/18/185ae3cd-fd69-4c4b-b2c9-b24af68d82f4.96405.json

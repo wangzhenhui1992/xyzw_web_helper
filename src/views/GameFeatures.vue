@@ -5,16 +5,59 @@
       <div class="container">
         <div class="header-content">
           <div class="header-left">
-            <h1 class="page-title">游戏功能</h1>
+            <h1 class="page-title">
+              {{ showTokenManager ? "角色管理" : "游戏功能" }}
+            </h1>
             <p class="page-subtitle">
               {{
-                tokenStore.selectedToken?.name || "选择角色，开始使用游戏功能"
+                showTokenManager
+                  ? "Token 导入、角色切换与备份"
+                  : tokenStore.selectedToken?.name ||
+                    "选择角色，开始使用游戏功能"
               }}
             </p>
           </div>
 
           <div class="header-actions">
-            <div class="connection-status" :class="connectionStatus">
+            <div class="today-ui tools" v-if="showTokenManager">
+              <RouterLink to="/admin/dashboard" class="btn"
+                >查看托管进度</RouterLink
+              >
+              <RouterLink
+                v-if="tokenStore.hasTokens"
+                to="/admin/backup"
+                class="btn"
+                >备份恢复</RouterLink
+              >
+              <RouterLink
+                v-if="tokenStore.hasTokens"
+                to="/admin/profile"
+                class="btn"
+                >个人设置</RouterLink
+              >
+            </div>
+            <div class="today-ui tools" v-else-if="tokenStore.hasTokens">
+              <RouterLink to="/admin/batch-daily-tasks" class="btn"
+                >批量操作</RouterLink
+              >
+              <RouterLink to="/admin/PushingLevels" class="btn"
+                >主线推关</RouterLink
+              >
+              <RouterLink
+                v-if="isNowInLegionWarTime()"
+                to="/admin/legion-war"
+                class="btn"
+                >实时盐场</RouterLink
+              >
+              <RouterLink to="/admin/message-test" class="btn"
+                >消息测试</RouterLink
+              >
+            </div>
+            <div
+              v-if="!showTokenManager"
+              class="connection-status"
+              :class="connectionStatus"
+            >
               <n-icon>
                 <CloudDone />
               </n-icon>
@@ -68,6 +111,12 @@
                 当前
               </span>
             </button>
+            <RouterLink
+              v-if="showTokenManager"
+              class="plan-link"
+              :to="{ path: '/admin/dashboard', query: { plan: token.id } }"
+              >托管计划 →</RouterLink
+            >
           </li>
         </ul>
         <p v-else class="role-empty">暂无角色，添加后即可在这里切换。</p>
@@ -89,9 +138,14 @@
           aria-label="角色管理"
         >
           <div class="status-header">
-            <h2>角色管理</h2>
+            <h2>本机角色</h2>
             <n-button @click="showTokenManager = false">返回游戏功能</n-button>
           </div>
+          <p class="plan-copy">
+            在角色列表中选择「托管计划」可逐个授权。移除本机 Token
+            不会撤销后台授权。使用托管服务的 HTTPS
+            入口时，扫码或手机号导入前请先连接后台。
+          </p>
           <TokenImport
             ref="tokenManager"
             embedded
@@ -105,7 +159,7 @@
           />
         </section>
 
-        <div v-show="!showTokenManager">
+        <div v-if="!showTokenManager">
           <div class="features-grid-section">
             <GameStatus v-if="tokenStore.selectedToken" />
             <div v-else class="workspace-empty">
@@ -141,8 +195,9 @@
 import { CloudDone } from "@vicons/ionicons5";
 import { useMessage } from "naive-ui";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { useTokenStore } from "@/stores/tokenStore";
+import { isNowInLegionWarTime } from "@/utils/clubBattleUtils";
 import TokenImport from "@/views/TokenImport/TokenImport.vue";
 
 const route = useRoute();
@@ -151,15 +206,17 @@ const tokenStore = useTokenStore();
 
 // 响应式数据
 const tokenManager = ref(null);
-const showTokenManager = ref(route.query.manage === "true");
-
-watch(
-  () => route.query.manage,
-  (manage) => {
-    showTokenManager.value = manage === "true";
+const router = useRouter();
+const showTokenManager = computed({
+  get: () => route.query.manage === "true",
+  set: (manage) => {
+    if (manage !== showTokenManager.value)
+      router.push({
+        path: "/admin/game-features",
+        query: manage ? { manage: "true" } : {},
+      });
   },
-);
-
+});
 const openImport = () => tokenManager.value?.openImport();
 const selectRole = (token) => {
   if (tokenStore.selectToken(token.id)) showTokenManager.value = false;
@@ -213,7 +270,7 @@ const connectWebSocket = () => {
 // 生命周期
 onMounted(() => {
   // 检查是否需要连接 WebSocket
-  if (tokenStore.selectedToken) {
+  if (!showTokenManager.value && tokenStore.selectedToken) {
     const status = tokenStore.getWebSocketStatus(tokenStore.selectedToken.id);
     if (
       status !== "connected" &&
@@ -278,9 +335,14 @@ const initializeGameData = async (tokenId) => {
 };
 
 watch(
-  () => [tokenStore.selectedToken?.id, connectionStatus.value],
+  () => [
+    tokenStore.selectedToken?.id,
+    connectionStatus.value,
+    showTokenManager.value,
+  ],
   ([tokenId, status]) => {
-    if (tokenId && status === "connected") initializeGameData(tokenId);
+    if (!showTokenManager.value && tokenId && status === "connected")
+      initializeGameData(tokenId);
   },
   { immediate: true },
 );
@@ -776,6 +838,58 @@ onUnmounted(() => {
     flex-direction: column;
     text-align: center;
     gap: var(--spacing-sm);
+  }
+}
+.game-features-page,
+[data-theme="dark"] .game-features-page {
+  background: var(--canvas);
+}
+.game-features-page .page-header {
+  background: transparent;
+  border: none;
+  padding-bottom: 0;
+}
+.game-features-page .container {
+  max-width: 1496px;
+  padding-inline: 4%;
+}
+.game-features-page .page-title {
+  font-size: 26px;
+  color: var(--ink);
+  background: none;
+  -webkit-text-fill-color: currentColor;
+}
+.header-content,
+.header-actions {
+  flex-wrap: wrap;
+}
+.role-sidebar,
+.token-management {
+  border-radius: 15px;
+  border: 1px solid var(--stroke);
+}
+.role-button.active {
+  border-color: var(--teal);
+  background: var(--pond);
+}
+.plan-link {
+  display: block;
+  text-align: right;
+  font-size: 12px;
+  padding: 4px 8px;
+  color: var(--teal);
+}
+.plan-copy {
+  font-size: 13px;
+  color: var(--sub);
+  margin-bottom: 14px;
+}
+@media (max-width: 840px) {
+  .role-sidebar {
+    top: 100px;
+  }
+  .header-actions {
+    max-width: 100%;
   }
 }
 </style>

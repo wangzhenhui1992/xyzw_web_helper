@@ -18,13 +18,21 @@
 
 ---
 
+## 多角色工作台
+
+首页「今日进度」按角色列出十项日常的次数、待领奖励和执行结果。可勾选多个角色补做，也能从详情重做单项。「任务图鉴」可搜索开放时间、产出和领奖条件。「游戏功能」保留手动玩法，Token 导入和备份在「角色管理」。
+
+只使用本机时，请保持进度页打开。要在关页后继续运行，需另外启动单用户托管服务，并逐个角色授权、启用计划。默认只执行免费任务和领奖，招募令和木质宝箱各有独立开关和每日上限。
+
+[后台启动、授权与安全说明](docs/guides/automation.md) · [游戏任务与奖励来源](docs/reference/game-action-reward-catalog.md)
+
 ## ✨ 核心特性
 
 ### 🔐 Token管理系统
 - **双重导入方式**：支持手动输入和URL接口获取两种Token导入方式
 - **Base64解码支持**：自动识别和解析多种Base64格式的游戏Token
 - **多角色管理**：同时管理多个游戏账号，支持角色信息展示
-- **本地存储**：安全的本地数据存储，无需后端服务器
+- **本地存储**：手动操作支持浏览器本地存储，按时托管需单独启动后台
 - **Token验证**：自动验证Token有效性和格式完整性
 - **自动刷新**：支持URL获取的Token自动刷新功能
 
@@ -172,6 +180,7 @@ Linux 缺少系统库时可使用 `pnpm exec playwright install --with-deps chro
 | --- | --- | --- |
 | 格式和静态检查 | `pnpm run format:check`、`pnpm run lint` | Prettier 和 ESLint |
 | 单元测试 | `pnpm test` | Node 测试套件，也可用 `node --test test/fullBackup.test.js` 运行单个文件 |
+| 后台托管 | 构建后执行 `pnpm run automation` | 同源页面与单用户调度服务，默认仅监听本机 3100 端口 |
 | 生产构建 | `pnpm run build` | Vite 编译前端并生成 `dist/` |
 | 页面冒烟测试 | 构建后执行 `pnpm run test:e2e` | Playwright 临时在 4173 端口启动本地预览，验证从首页进入 Token 管理并切换导入方式 |
 
@@ -293,7 +302,7 @@ python app.py
 支持伏羲bin文件格式的Token批量导入。
 
 #### 导入步骤
-1. 进入 **Token管理** 页面
+1. 进入 **角色管理** 页面
 2. 选择导入方式：
    - **手动输入**：粘贴Base64编码的Token字符串
    - **URL获取**：输入Token获取接口地址
@@ -513,7 +522,7 @@ const gameData = computed(() => tokenStore.gameData);
 ## 🔐 安全特性
 
 ### 数据安全
-- **本地存储**：所有敏感数据仅存储在浏览器本地
+- **本地存储**：本机角色数据留在浏览器。主动授权托管后，独立服务会加密保存所选角色的 Token，详见[安全说明](docs/guides/automation.md)
 - **Token掩码**：界面显示时自动掩码处理（显示首尾4位）
 - **加密传输**：WebSocket消息使用多重加密协议
 - **会话隔离**：每个Tab页面独立的连接会话

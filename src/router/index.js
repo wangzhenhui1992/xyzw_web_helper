@@ -9,11 +9,7 @@ const my_routes = [
   {
     path: "/",
     name: "Home",
-    component: () => import("@/views/Home.vue"),
-    meta: {
-      title: "首页",
-      requiresToken: false,
-    },
+    redirect: "/admin/dashboard",
   },
   {
     path: "/tokens",
@@ -55,8 +51,8 @@ const my_routes = [
         name: "Dashboard",
         component: () => import("@/views/Dashboard.vue"),
         meta: {
-          title: "控制台",
-          requiresToken: true,
+          title: "今日进度",
+          requiresToken: false,
         },
       },
       {
@@ -108,11 +104,7 @@ const my_routes = [
       {
         path: "daily-tasks",
         name: "DailyTasks",
-        component: () => import("@/views/DailyTasks.vue"),
-        meta: {
-          title: "日常任务",
-          requiresToken: true,
-        },
+        redirect: "/admin/dashboard",
       },
       {
         path: "batch-daily-tasks",
@@ -190,9 +182,12 @@ router.beforeEach((to, from, next) => {
   const tokenStore = useTokenStore();
 
   // 设置页面标题
-  document.title = to.meta.title
-    ? `${to.meta.title} - XYZW 游戏管理系统`
-    : "XYZW 游戏管理系统";
+  document.title =
+    to.query.manage === "true"
+      ? "角色管理 - 咸鱼助手"
+      : to.meta.title
+        ? `${to.meta.title} - XYZW 游戏管理系统`
+        : "XYZW 游戏管理系统";
   if (to.name === "LegionWar" && !isNowInLegionWarTime()) {
     next("/admin/dashboard");
     return;
@@ -200,13 +195,6 @@ router.beforeEach((to, from, next) => {
   // 检查是否需要Token
   if (to.meta.requiresToken && !tokenStore.hasTokens) {
     next("/tokens");
-  } else if (to.path === "/" && tokenStore.hasTokens) {
-    // 首页重定向逻辑
-    if (tokenStore.selectedToken) {
-      next("/admin/dashboard");
-    } else {
-      next("/tokens");
-    }
   } else {
     next();
   }

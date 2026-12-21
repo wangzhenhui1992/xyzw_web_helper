@@ -145,3 +145,9 @@ dist
 .yarn/build-state.yml
 .yarn/install-state.gz
 .pnp.*
+
+# Private automation state when XYZW_KEYS or XYZW_STATE points into a checkout
+admin.key
+vault.key
+scheduler.sqlite
+scheduler.sqlite-*

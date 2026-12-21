@@ -32,6 +32,7 @@ async function fixture({ autoOpen = true, refreshToken } = {}) {
       "@/router": {
         default: { currentRoute: ref({ path: "/admin/game-features" }) },
       },
+      "@/tasks/api": { foreground: async () => {} },
       "@/utils/bonProtocol": { g_utils: {} },
       "@/utils/logger": {
         gameLogger: logger,

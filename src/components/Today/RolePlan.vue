@@ -1,0 +1,216 @@
+<template>
+  <div class="today-ui plan">
+    <template v-if="!row.managed || renew">
+      <div class="consent">
+        <NIcon :size="32" color="var(--teal)"><ShieldCheckmarkOutline /></NIcon>
+        <h2>{{ renew ? "更新登录凭据" : "授权后台托管" }}</h2>
+        <p>
+          只上传「{{ row.name }}」的游戏 Token、标识和显示信息。服务器核验游戏
+          ID 后加密保存 Token，不上传 BIN 或账号备份。
+        </p>
+        <p>
+          授权会断开当前角色的本机连接。授权后计划暂停，确认开启后才会定时执行。
+        </p>
+        <button v-if="!session" class="btn primary" @click="connect">
+          先连接后台
+        </button>
+        <template v-else>
+          <label class="tools"
+            ><input v-model="consent" type="checkbox" />同意托管此角色</label
+          >
+          <button
+            class="btn primary"
+            :disabled="saving || !consent || row.busy || row.held"
+            @click="submit('authorize')"
+          >
+            {{ saving ? "核验中…" : "确认授权" }}
+          </button>
+          <button v-if="renew" class="btn" @click="renew = false">取消</button>
+        </template>
+      </div>
+    </template>
+    <template v-else>
+      <div class="between">
+        <div>
+          <b>定时执行</b>
+          <div class="muted">角色 ID {{ row.gameId }} · 北京时间</div>
+        </div>
+        <NSwitch v-model:value="draft.enabled" aria-label="启用定时执行" />
+      </div>
+      <div class="tools times">
+        <label v-for="(_, i) in draft.times" :key="i" class="tools"
+          ><input
+            v-model="draft.times[i]"
+            class="field"
+            type="time"
+            :aria-label="`执行时间 ${i + 1}`"
+          /><button
+            v-if="draft.times.length > 1"
+            class="icon-btn"
+            :aria-label="`移除时间 ${i + 1}`"
+            @click="draft.times.splice(i, 1)"
+          >
+            ×
+          </button></label
+        >
+        <button
+          v-if="draft.times.length < 6"
+          class="text-btn"
+          @click="draft.times.push('')"
+        >
+          ＋ 添加时间
+        </button>
+      </div>
+      <p class="muted">
+        每天最多 6
+        个时间点。错过多轮只补一次，前台使用时顺延。暂停定时后仍可手动执行。
+      </p>
+      <section>
+        <h3>免费任务与领奖</h3>
+        <div class="choices">
+          <label v-for="t in options" :key="t.id"
+            ><input v-model="draft.tasks" type="checkbox" :value="t.id" />{{
+              t.name
+            }}{{
+              t.id === "4" ? "（免费）" : t.id === "13" ? "（最多 3 场）" : ""
+            }}</label
+          >
+        </div>
+        <p class="muted">
+          登录随连接完成。黑市购买保留手动操作。竞技场按当前阵容在 06:00–22:00
+          内补场。
+        </p>
+      </section>
+      <section>
+        <h3>道具消耗 · 每日上限</h3>
+        <div v-for="t of costs" :key="t.id" class="between cost">
+          <div>
+            <b>{{ t.name }}</b>
+            <div class="muted">{{ t.note }}</div>
+          </div>
+          <input
+            v-model="draft.spend"
+            type="checkbox"
+            :aria-label="`授权消耗${t.name}`"
+            :value="t.id"
+            :disabled="t.id === 'recruit' && !draft.tasks.includes('4')"
+          />
+        </div>
+        <p class="server-warning warn">
+          勾选后，定时和手动补做共用限额。结果不明也计入额度。不会自动消费金砖。
+        </p>
+      </section>
+      <div v-if="row.busy" class="muted">执行中，请停止后再修改计划。</div>
+      <div v-if="!validPlan(draft)" class="muted">
+        请选择任务并填写不重复的时间。
+      </div>
+      <div class="between">
+        <button
+          class="btn primary"
+          :disabled="saving || row.busy || !validPlan(draft)"
+          @click="submit('plan')"
+        >
+          保存计划
+        </button>
+        <button v-if="row.local" class="text-btn" @click="renew = true">
+          更新凭据
+        </button>
+        <NPopconfirm
+          positive-text="确认撤销"
+          negative-text="取消"
+          @positive-click="submit('revoke')"
+        >
+          <template #trigger
+            ><button class="text-btn" style="color: var(--rose)">
+              撤销托管
+            </button></template
+          >
+          停止此角色并删除后台凭据、计划和运行记录？已发请求无法撤回，当日消耗额度保留。
+        </NPopconfirm>
+      </div>
+    </template>
+  </div>
+</template>
+<script setup>
+import { ShieldCheckmarkOutline } from "@vicons/ionicons5";
+import { useMessage } from "naive-ui";
+import { ref, watch } from "vue";
+import { api, session } from "@/tasks/api";
+import { costs, options, validPlan } from "@/tasks/plan";
+const props = defineProps({
+  row: { type: Object, required: true },
+  connect: Function,
+  authorize: Function,
+  refresh: Function,
+});
+const emit = defineEmits(["saved"]);
+const message = useMessage();
+const draft = ref(JSON.parse(JSON.stringify(props.row.plan)));
+const saving = ref(false);
+const consent = ref(false);
+const renew = ref(false);
+watch(
+  () => draft.value.tasks.includes("4"),
+  (v) => {
+    if (!v)
+      draft.value.spend = draft.value.spend.filter((id) => id !== "recruit");
+  },
+);
+async function submit(action) {
+  saving.value = true;
+  try {
+    if (action === "authorize") {
+      await props.authorize(props.row);
+      draft.value = JSON.parse(JSON.stringify(props.row.plan));
+      draft.value.enabled = false;
+      renew.value = false;
+      consent.value = false;
+    } else {
+      await api(action, {
+        id: props.row.id,
+        ...(action === "plan" ? { plan: draft.value } : {}),
+      });
+      await props.refresh();
+      message.success(action === "plan" ? "计划已保存" : "已撤销后台托管");
+      emit("saved");
+    }
+  } catch (e) {
+    message.error(e.message);
+  } finally {
+    saving.value = false;
+  }
+}
+</script>
+<style scoped>
+.plan section {
+  border-top: 1px solid var(--stroke);
+  padding-top: 18px;
+  margin: 20px 0;
+}
+.times,
+.choices,
+.cost {
+  margin: 14px 0;
+}
+.choices {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px 8px;
+}
+.choices label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.times label {
+  gap: 2px;
+}
+.consent {
+  display: grid;
+  justify-items: start;
+  gap: 18px;
+  line-height: 1.8;
+  padding-top: 18px;
+}
+</style>

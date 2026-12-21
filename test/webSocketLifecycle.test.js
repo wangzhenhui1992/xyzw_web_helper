@@ -25,6 +25,7 @@ async function createClient(file, exportName) {
     },
   };
   const dependencies = {
+    "./commandRegistry.js": await import("../src/utils/commandRegistry.js"),
     "@/stores/cache": {
       $CacheManager: {
         getCache() {

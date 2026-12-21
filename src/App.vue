@@ -82,7 +82,7 @@ html[data-theme="dark"] {
 
 /* 盐场、蟠桃园包含浅底导出报表，文字颜色由各区块随背景设置。 */
 html:is(.dark, [data-theme="dark"])
-  :not(:where(.salt-field-group *, .peach-group *)) {
+  :not(:where(.salt-field-group *, .peach-group *, .today-ui, .today-ui *)) {
   color: #ffffff;
 }
 
@@ -164,7 +164,7 @@ html[data-theme="dark"] .n-tag {
 /* 标题和文本 */
 html:is(.dark, [data-theme="dark"])
   :is(h1, h2, h3, h4, h5, h6, p, span, div, label):not(
-    :where(.salt-field-group *, .peach-group *)
+    :where(.salt-field-group *, .peach-group *, .today-ui, .today-ui *)
   ) {
   color: #ffffff !important;
 }

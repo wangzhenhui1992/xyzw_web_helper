@@ -1,0 +1,517 @@
+import { runCampChallenge } from "../utils/campChallenge.js";
+import {
+  clubSignInStatus,
+  freeGachaSkipReason,
+  getClaimablePointRewards,
+  getDailyArenaState,
+  getDailyGenieState,
+  getDailyTaskStates,
+  validateDailyTaskConfig,
+} from "../utils/dailyTaskState.js";
+import { createPeriodicActivityTasks } from "../utils/periodicActivityTasks.js";
+import { createPeriodicResourceTasks } from "../utils/periodicResourceTasks.js";
+import {
+  allowed,
+  clock,
+  costs,
+  extras,
+  gameDay,
+  goals,
+  validPlan,
+} from "./plan.js";
+
+const periodic = [
+  ...createPeriodicActivityTasks(),
+  ...createPeriodicResourceTasks(),
+];
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const quantity = (role, id) =>
+  role.items?.[id]?.quantity ?? role.items?.[id]?.count;
+const positiveId = (id) =>
+  /^[1-9]\d{0,19}$/.test(String(id)) &&
+  (typeof id === "string" || Number.isSafeInteger(id));
+
+export class TaskError extends Error {}
+class BudgetExhausted extends TaskError {}
+export function getIdentity(role) {
+  const id = role?.roleId ?? role?.id;
+  if (!positiveId(id)) throw new TaskError("无法确认游戏角色 ID，已停止");
+  return String(id);
+}
+
+function snapshot(role, config, now) {
+  const daily = role.dailyTask;
+  const states = getDailyTaskStates(role, config);
+  const rewards = (weekly) => {
+    const tiers = weekly ? config.weeklyRewards : config.dailyRewards;
+    const map = weekly ? daily.weekReward : daily.dailyReward;
+    if (
+      weekly &&
+      (!Number.isFinite(daily.weekTime) ||
+        daily.weekTime <= 0 ||
+        daily.weekTime * 1000 > now ||
+        now - daily.weekTime * 1000 >= 604800000)
+    )
+      return null;
+    try {
+      const unclaimed = getClaimablePointRewards(daily, tiers, weekly);
+      return {
+        points: weekly ? daily.weekPoint : daily.dailyPoint,
+        unclaimed,
+        tiers: tiers.map(({ id, limit }) => ({
+          id,
+          limit,
+          claimed: map[id] === true,
+        })),
+      };
+    } catch {
+      return null;
+    }
+  };
+  return {
+    day: gameDay(now),
+    updated: now,
+    roleId: getIdentity(role),
+    states,
+    arena: getDailyArenaState(role)?.progress ?? null,
+    daily: rewards(false),
+    weekly: rewards(true),
+  };
+}
+
+/** Execute an explicit role's plan. Every write is bounded and checked against the same session/day. */
+export async function runPlan({
+  session,
+  plan,
+  mode = "all",
+  roleId,
+  config: raw,
+  check = () => {},
+  report = () => {},
+  reserve = () => false,
+  sleep = wait,
+  now = Date.now,
+}) {
+  if (!validPlan(plan) || !allowed(plan, mode))
+    throw new TaskError("请先在该角色计划中启用此项");
+  const config = validateDailyTaskConfig(raw);
+  const started = gameDay(now());
+  let identity = roleId ? String(roleId) : null;
+  let role;
+  let view;
+  let serverDay;
+  let lastRead = -Infinity;
+  let lastSent = -Infinity;
+  const results = {};
+  const active = (id) => allowed(plan, id) && (mode === "all" || mode === id);
+  const assertLive = () => {
+    check();
+    if (
+      gameDay(now()) !== started ||
+      (serverDay &&
+        (now() < serverDay * 1000 || now() >= (serverDay + 86400) * 1000))
+    )
+      throw new TaskError("游戏日已切换，请重新同步");
+  };
+  async function send(cmd, params = {}, guard) {
+    const delay = Math.max(
+      lastSent + 550 - now(),
+      cmd === "role_getroleinfo" ? lastRead + 1100 - now() : 0,
+    );
+    if (delay > 0) await sleep(delay);
+    assertLive();
+    guard?.();
+    lastSent = now();
+    if (cmd === "role_getroleinfo") lastRead = lastSent;
+    const body = await session.send(cmd, params);
+    assertLive();
+    return body?.body ?? body;
+  }
+  async function read() {
+    const response = await send("role_getroleinfo");
+    role = response?.role;
+    const actual = getIdentity(role);
+    if (identity && identity !== actual)
+      throw new TaskError("角色身份不匹配，已停止");
+    identity = actual;
+    const day = role?.dailyTask?.dailyTime;
+    if (
+      !Number.isSafeInteger(day) ||
+      day <= 0 ||
+      (serverDay && serverDay !== day) ||
+      gameDay(day * 1000) !== started
+    )
+      throw new TaskError("游戏日未同步，已停止");
+    serverDay = day;
+    assertLive();
+    view = snapshot(role, config, now());
+    report(view, results);
+    return role;
+  }
+  const state = (id) => view.states.find((t) => t.condition === id);
+  function result(id, status, note) {
+    results[id] = { status, note };
+    report(view, results);
+  }
+  async function step(id, execute) {
+    result(id, "running", "执行中");
+    try {
+      await execute();
+    } catch (error) {
+      if (error instanceof BudgetExhausted)
+        return result(id, "deferred", error.message);
+      if (
+        !Number.isSafeInteger(error.gameCode) ||
+        [200400, 200760, 12400000].includes(error.gameCode)
+      )
+        throw error;
+      result(id, "deferred", `游戏返回 ${error.gameCode}，请核对`);
+      await read();
+    }
+  }
+  await read();
+  if (mode === "sync") return { view, results };
+  // A configuration change must never raise the limits of an existing authorization.
+  for (const goal of goals)
+    if (state(goal.condition)?.required !== goal.count)
+      throw new TaskError("官方任务目标已变更，请先复核计划");
+  async function spend(key, amount, cmd, params) {
+    const rule = costs.find((c) => c.id === key);
+    const inventory = quantity(role, rule.item);
+    if (
+      !plan.spend.includes(key) ||
+      !Number.isSafeInteger(inventory) ||
+      inventory < amount ||
+      amount < 1 ||
+      amount > rule.max
+    )
+      return false;
+    await send(cmd, params, () => {
+      if (!reserve(started, key, amount, rule.max))
+        throw new BudgetExhausted("今日授权额度已用完或上次结果待核对");
+    });
+    return true;
+  }
+  async function runGoal(goal) {
+    const { id, condition } = goal;
+    const before = state(condition);
+    if (before.status !== "pending" && condition !== 13)
+      return result(id, "skipped", "已达标");
+    if (condition === 2)
+      await send("system_mysharecallback", { isSkipShareCard: true, type: 3 });
+    if (condition === 3) await send("friend_batch");
+    if (condition === 4) {
+      const stamp = role.statistics?.["recruit:one:free"] ?? 0;
+      if (
+        !role.statistics ||
+        !Number.isSafeInteger(stamp) ||
+        stamp < 0 ||
+        stamp > now() / 1000
+      )
+        return result(id, "deferred", "免费次数未知");
+      if (stamp < serverDay) {
+        await send("hero_recruit", { recruitType: 3, recruitNumber: 1 });
+        await read();
+        if (state(4).progress <= before.progress)
+          return result(id, "deferred", "免费招募未确认");
+      }
+      if (
+        state(4).remaining &&
+        !(await spend("recruit", 1, "hero_recruit", {
+          recruitType: 1,
+          recruitNumber: 1,
+        }))
+      )
+        return result(id, "skipped", "等待手动招募或授权招募令");
+    }
+    if (condition === 5 || condition === 6) {
+      for (let i = 0; i < before.remaining; i++) {
+        const current = state(condition);
+        if (!current.remaining) break;
+        if (condition === 5) {
+          if (!config.hangUpClaimInterval || config.hangUpClaimInterval > 60000)
+            return result(id, "deferred", "挂机冷却时间待核对");
+          await sleep(config.hangUpClaimInterval + 100);
+          await send("system_claimhangupreward");
+        } else {
+          if (raw.CoinGetConf?.[current.progress + 1]?.diamondSpend !== 0)
+            return result(id, "skipped", "无法确认下一次点金免费");
+          await send("system_buygold", { buyNum: 1 });
+        }
+        await read();
+        if (state(condition).progress <= current.progress) break;
+      }
+    }
+    if (
+      condition === 7 &&
+      !(await spend("box", before.remaining, "item_openbox", {
+        itemId: 2001,
+        number: before.remaining,
+      }))
+    )
+      return result(id, "skipped", "库存不足或未授权开箱");
+    if (condition === 14) await send("bottlehelper_claim");
+    if (condition === 13) {
+      const inWindow = () => clock(now()) >= "06:00" && clock(now()) < "22:00";
+      if (!inWindow()) return result(id, "skipped", "开放时间 06:00–22:00");
+      const arena = raw.ConstantConf;
+      if (
+        view.arena === null ||
+        arena?.arenaMaxFreeNum !== 3 ||
+        arena.arenaStarTime !== 21600 ||
+        arena.arenaOverTime !== 79200
+      )
+        return result(id, "deferred", "无法确认免费场次或赛程");
+      if (view.arena === 3) return result(id, "skipped", "已用完免费场次");
+      if (
+        !Number.isSafeInteger(session.battleVersion) ||
+        session.battleVersion <= 0
+      )
+        return result(id, "deferred", "战斗版本待同步");
+      await send("arena_startarea");
+      for (let i = 0; i < 3 && view.arena !== null && view.arena < 3; i++) {
+        const previous = view.arena;
+        const targets = await send("arena_getareatarget", { refresh: false });
+        const target =
+          (targets?.rankList ??
+            targets?.roleList ??
+            targets?.targets ??
+            targets?.targetList ??
+            targets?.list ??
+            targets)?.[0] ?? targets;
+        const targetId = target?.roleId ?? target?.targetId ?? target?.id;
+        if (!positiveId(targetId)) break;
+        await send(
+          "fight_startareaarena",
+          { targetId, battleVersion: session.battleVersion },
+          () => {
+            if (!inWindow()) throw new TaskError("竞技场已关闭");
+          },
+        );
+        await read();
+        if (view.arena === null || view.arena <= previous) break;
+      }
+      return result(
+        id,
+        view.arena === 3 ? "completed" : "deferred",
+        `免费战斗 ${view.arena ?? "未知"}/3`,
+      );
+    }
+    if (condition !== 5 && condition !== 6) await read();
+    const done = !state(condition).remaining;
+    result(
+      id,
+      done ? "completed" : "deferred",
+      done ? "游戏已确认达标" : "尚有缺口，等待下次核对",
+    );
+  }
+  for (const goal of goals)
+    if (active(goal.id)) await step(goal.id, () => runGoal(goal));
+
+  // Always collect eligible points for the selected goal. A points-only run never performs its actions.
+  if (mode === "all" || mode === "points" || goals.some((g) => g.id === mode)) {
+    for (const task of view.states) {
+      if (state(task.condition).status !== "claimable") continue;
+      if (
+        task.status !== "claimable" ||
+        (mode !== "all" && mode !== "points" && String(task.condition) !== mode)
+      )
+        continue;
+      if (
+        mode === "all" &&
+        !active("points") &&
+        !active(String(task.condition))
+      )
+        continue;
+      await step(`claim-${task.id}`, async () => {
+        await send("task_claimdailypoint", { taskId: task.id });
+        await read();
+        const claimed = state(task.condition).status === "claimed";
+        result(
+          `claim-${task.id}`,
+          claimed ? "completed" : "deferred",
+          claimed ? "积分已领取" : "积分待核验",
+        );
+      });
+    }
+  }
+  if (active("points"))
+    await step("points", async () => {
+      if (view.daily?.unclaimed.length) {
+        await send("task_claimdailyreward", { rewardId: 0 });
+        await read();
+      }
+      for (const rewardId of view.weekly?.unclaimed ?? []) {
+        if (!view.weekly?.unclaimed.includes(rewardId)) continue;
+        await send("task_claimweekreward", { rewardId });
+        await read();
+      }
+      const ok = [view.daily, view.weekly].every(
+        (t) => t?.unclaimed.length === 0,
+      );
+      result(
+        "points",
+        ok ? "completed" : "deferred",
+        ok ? "已核对达标档位" : "部分档位待核对",
+      );
+    });
+  for (const { id } of extras) {
+    if (!active(id) || id === "points") continue;
+    await step(id, async () => {
+      const task = periodic.find((t) => t.id === id);
+      if (task) {
+        const outcome = await task.run({
+          read: send,
+          write: send,
+          now,
+          readRole: read,
+          loadConfig: () => raw,
+        });
+        const notes = outcome.details?.progress
+          ?.map(
+            (t) => `${t.name} ${t.target ? `${t.num}/${t.target}` : "待核对"}`,
+          )
+          .join(" · ");
+        return result(id, outcome.status, notes || outcome.reason);
+      }
+      if (id === "club" || id === "signin") {
+        const signed = () =>
+          id === "club"
+            ? clubSignInStatus(role)
+            : role.signInReward &&
+              (Object.values(role.signInReward).some((t) => t >= serverDay)
+                ? "已签到"
+                : "待签到");
+        if (signed() !== "待签到")
+          return result(
+            id,
+            signed() ? "skipped" : "deferred",
+            signed() || "签到状态未知",
+          );
+        await send(id === "club" ? "legion_signin" : "system_signinreward");
+        await read();
+        return result(
+          id,
+          signed() === "已签到" ? "completed" : "deferred",
+          signed() === "已签到" ? "已签到" : "签到待核对",
+        );
+      }
+      if (id === "camp") {
+        if (!role.legionId || role.legionId === "0")
+          return result(id, "skipped", "未确认俱乐部资格");
+        const { claimed } = await runCampChallenge({
+          now,
+          rewardsOnly: true,
+          send: (cmd, args) => send(cmd, args),
+        });
+        return result(
+          id,
+          claimed ? "completed" : "skipped",
+          claimed ? `已确认领取 ${claimed} 项` : "暂无可领任务或声望奖励",
+        );
+      }
+      if (id === "cards") {
+        const claimed = [];
+        for (const cardId of [1, 4003]) {
+          const card = raw.CardConf?.[cardId];
+          if (!card || (cardId === 1 && card.cardSpend !== 0)) continue;
+          const lastClaim = () => role.cardTime?.[cardId]?.lastClaimTime;
+          // Paid cards must already exist on this role. This command only collects, never buys.
+          if (cardId === 4003 && !role.cardTime?.[cardId]) continue;
+          const stamp = lastClaim() ?? 0;
+          if (!Number.isSafeInteger(stamp) || stamp < 0 || stamp >= serverDay)
+            continue;
+          await send("card_claimreward", { cardId });
+          await read();
+          if (!(lastClaim() >= serverDay))
+            return result(id, "deferred", "每日卡礼包到账待核对");
+          claimed.push(cardId === 1 ? "免费卡" : "永久卡");
+        }
+        return result(
+          id,
+          claimed.length ? "completed" : "skipped",
+          claimed.length ? `已领取${claimed.join("、")}` : "暂无可确认的卡礼包",
+        );
+      }
+      if (id === "gacha") {
+        await read();
+        const reason = freeGachaSkipReason(role, config);
+        if (reason === null || config.gacha?.gachaFreeNum !== 1)
+          return result(id, "deferred", "无法核实当日免费单抽");
+        if (reason) return result(id, "skipped", reason);
+        await send("gacha_drawreward", { num: 1, isGroup: false });
+        await read();
+        const confirmed = role.statistics?.["gacha:free"] >= serverDay;
+        return result(
+          id,
+          confirmed ? "completed" : "deferred",
+          confirmed ? "已确认免费单抽" : "免费次数待核对",
+        );
+      }
+      if (id === "sweeps") {
+        const available = () => getDailyGenieState(role, config);
+        await read();
+        if (available()?.unlocked === false)
+          return result(id, "skipped", "灯神尚未解锁");
+        if (!available()?.freeSweeps)
+          return result(id, "deferred", "免费扫荡次数未知");
+        let done = 0;
+        for (const genieId of [1, 2, 3, 4]) {
+          const sweep = () =>
+            available()?.freeSweeps?.find((t) => t.genieId === genieId);
+          if (sweep()?.completed !== false) continue;
+          await send("genie_sweep", { genieId, sweepCnt: 1 });
+          await read();
+          if (!sweep()?.completed)
+            return result(id, "deferred", "免费扫荡次数待确认");
+          done++;
+        }
+        return result(
+          id,
+          done ? "completed" : "skipped",
+          done ? `已核实 ${done} 个阵营的免费扫荡` : "暂无可免费扫荡的阵营",
+        );
+      }
+      if (id === "tickets") {
+        const count = () => getDailyGenieState(role, config)?.claimedTickets;
+        if (count() === undefined)
+          return result(id, "skipped", "尚未解锁或缺少次数");
+        for (let i = 0; i < 3 && count() < 3; i++) {
+          const n = count();
+          if (raw.genieSweepConf?.[n + 1]?.price !== 0) break;
+          await send("genie_buysweep");
+          await read();
+          if (!(count() > n)) break;
+        }
+        return result(
+          id,
+          count() === 3 ? "completed" : "deferred",
+          `已领 ${count() ?? "未知"}/3`,
+        );
+      }
+      const deal = raw.DailyDealConf?.[1];
+      if (
+        id === "gift" &&
+        (deal?.price !== 0 || deal.costItemID !== 0 || deal.paymentType !== 0)
+      )
+        return result(id, "skipped", "免费档待核对");
+      const claim = {
+        gift: "discount_claimreward",
+        mail: "mail_claimallattachment",
+        collection: "collection_claimfreereward",
+      }[id];
+      if (!claim) throw new TaskError("未知任务，已停止");
+      if (id === "collection") await send("collection_goodslist");
+      const receipt = await send(claim);
+      const confirmed =
+        Array.isArray(receipt?.reward) && receipt.reward.length > 0;
+      result(
+        id,
+        confirmed ? "completed" : "sent",
+        confirmed ? "收到奖励回执" : "请求已返回，到账待核对",
+      );
+    });
+  }
+  await read();
+  return { view, results };
+}

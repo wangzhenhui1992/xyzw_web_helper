@@ -5,6 +5,7 @@ import { defineStore } from "pinia";
 import { computed, onScopeDispose, ref, shallowReactive, watch } from "vue";
 import useIndexedDB from "@/hooks/useIndexedDB";
 import router from "@/router";
+import { foreground } from "@/tasks/api";
 import { g_utils } from "@/utils/bonProtocol";
 
 import { gameLogger, tokenLogger, wsLogger } from "@/utils/logger";
@@ -819,6 +820,8 @@ export const useTokenStore = defineStore("tokens", () => {
         return null;
       }
 
+      // 已托管角色先请求前台使用权，避免重复登录挤掉后台。
+      await foreground(tokenId);
       // 3. 更新跨标签页状态为连接中
       updateCrossTabConnectionState(tokenId, "connecting");
 
@@ -992,6 +995,16 @@ export const useTokenStore = defineStore("tokens", () => {
       return wsClient;
     } catch (error) {
       wsLogger.error(`创建连接失败 [${tokenId}]:`, error);
+      if (error instanceof Error && !wsConnections.value[tokenId]?.client) {
+        wsConnections.value[tokenId] = {
+          tokenId,
+          status: "error",
+          lastError: {
+            error: "请检查托管服务或稍后再试",
+            timestamp: new Date().toISOString(),
+          },
+        };
+      }
       updateCrossTabConnectionState(tokenId, "disconnected");
       releaseConnectionLock(tokenId, "connect");
       return null;
@@ -1771,6 +1784,7 @@ export const useTokenStore = defineStore("tokens", () => {
     // WebSocket方法
     createWebSocketConnection,
     closeWebSocketConnection,
+    closeWebSocketConnectionAsync,
     getWebSocketStatus,
     getWebSocketClient,
     sendMessage,

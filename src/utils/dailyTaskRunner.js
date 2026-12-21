@@ -538,12 +538,12 @@ export class DailyTaskRunner {
             return false;
           }
           this.log("开始竞技场战斗流程");
-          const hour = new Date().getHours();
+          const hour = new Date(Date.now() + 8 * 3600000).getUTCHours();
           if (hour < 6) {
             this.log("当前时间未到6点，跳过竞技场战斗", "warning");
             return false;
           }
-          if (hour > 22) {
+          if (hour >= 22) {
             this.log("当前时间已过22点，跳过竞技场战斗", "warning");
             return false;
           }
