@@ -1221,3 +1221,326 @@ test("盐山记录属于其他角色时不提交，自动出战只执行所选�
   assert.equal(f.count("club_attack"), 3);
   assert.equal(f.count("club_taskclaim"), 0);
 });
+function managedGame(t) {
+  const f = fixture();
+  const dir = mkdtempSync(join(tmpdir(), "xyzw-managed-"));
+  const dials = [];
+  const sockets = [];
+  let time = morning;
+  let bad = false;
+  let disconnectOn;
+  function transport(token, _, signal) {
+    const main = token === credentials.token;
+    dials.push(main ? 813 : 999);
+    class Socket {
+      constructor() {
+        sockets.push(this);
+        queueMicrotask(() => {
+          if (bad === "hang" && main) return;
+          if (bad === "network" && main) this.onerror();
+          else this.onopen();
+        });
+      }
+      async send(data) {
+        const { cmd, seq, rawData } = g_utils.parse(data);
+        if (!seq) return;
+        const body = await f.session.send(cmd, rawData);
+        if (body.role && (!main || bad === "mismatch")) body.role.roleId = 999;
+        if (cmd === disconnectOn) {
+          this.onclose();
+          return;
+        }
+        this.onmessage({ data: JSON.stringify({ resp: seq, body }) });
+      }
+      close() {
+        this.closed = true;
+      }
+    }
+    return connect(token, Socket, signal);
+  }
+  const options = {
+    key: Buffer.alloc(32, 20),
+    path: join(dir, "managed.sqlite"),
+    now: () => time,
+    configuration: async () => ({ raw: f.raw }),
+    sleep,
+    transport,
+  };
+  let service = createScheduler(options);
+  t.after(() => {
+    service.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return {
+    ...f,
+    service,
+    dials,
+    sockets,
+    status: () => service.status().roles[0].connection,
+    advance: (ms) => {
+      time += ms;
+    },
+    drop: (cmd) => {
+      disconnectOn = cmd;
+    },
+    failure: (value) => {
+      bad = value;
+    },
+    restart() {
+      service.close();
+      service = createScheduler(options);
+      return service;
+    },
+    async tick() {
+      service.tick();
+      await idle(service);
+    },
+  };
+}
+
+const managedPlan = {
+  ...defaults(),
+  enabled: true,
+  tasks: ["2"],
+  times: ["09:00"],
+};
+
+test("空闲保持长连接并复用，前台接管、暂停、撤销和重新授权释放连接", async (t) => {
+  const { service: s, dials, sockets, tick, advance, status } = managedGame(t);
+  const { id } = credentials;
+  await s.authorize(credentials);
+  await tick();
+  assert.equal(status().state, "paused");
+  assert.equal(sockets[0].closed, true);
+  s.configure(id, managedPlan);
+  await tick();
+  await tick();
+  assert.equal(status().state, "online");
+  assert.equal(s.status().runs.length, 0);
+  s.enqueue(id, "sync");
+  await idle(s);
+  assert.equal(s.status().runs[0].status, "done");
+  assert.equal(dials.length, 2);
+  assert.ok(!sockets[1].closed);
+  s.hold(id);
+  assert.equal(sockets[1].closed, true);
+  advance(89999);
+  await tick();
+  assert.equal(status().state, "held");
+  advance(1);
+  await tick();
+  assert.equal(status().state, "online");
+  assert.equal(dials.length, 3);
+  s.configure(id, { ...managedPlan, enabled: false });
+  assert.equal(sockets[2].closed, true);
+  await tick();
+  assert.equal(dials.length, 3);
+  s.configure(id, managedPlan);
+  await tick();
+  await s.authorize(credentials);
+  assert.equal(status().state, "paused");
+  assert.equal(sockets[3].closed, true);
+  s.configure(id, managedPlan);
+  await tick();
+  s.revoke(id);
+  assert.equal(sockets.at(-1).closed, true);
+  advance(3600000);
+  await tick();
+  assert.equal(dials.length, 6);
+});
+
+test("长连接断开后重连 5 次，身份不符也计失败，重启后仍等满一小时并补缺", async (t) => {
+  const {
+    service: s,
+    dials,
+    sockets,
+    tick,
+    advance,
+    status,
+    failure,
+    restart,
+    count,
+  } = managedGame(t);
+  const { id } = credentials;
+  await s.authorize(credentials);
+  s.configure(id, managedPlan);
+  await tick();
+  sockets.at(-1).onerror();
+  sockets.at(-1).onclose();
+  await setImmediate();
+  assert.deepEqual(status(), {
+    state: "waiting",
+    failures: 0,
+    retryAt: morning + 15000,
+  });
+  for (let i = 1; i <= 5; i++) {
+    failure(i % 2 === 0 ? "mismatch" : "network");
+    advance(14999);
+    await tick();
+    assert.equal(dials.length, 1 + i);
+    advance(1);
+    await tick();
+    assert.equal(status().failures, i);
+    assert.equal(dials.length, 2 + i);
+  }
+  assert.deepEqual(status(), {
+    state: "cooldown",
+    failures: 5,
+    retryAt: morning + 75000 + 3600000,
+  });
+  const after = restart();
+  failure(false);
+  advance(3599999);
+  await tick();
+  assert.equal(after.status().runs.length, 0);
+  assert.throws(() => after.enqueue(id, "sync"), /等待重连/);
+  assert.equal(dials.length, 7);
+  advance(1);
+  await tick();
+  assert.equal(status().state, "online");
+  assert.equal(dials.length, 8);
+  assert.equal(count("system_mysharecallback"), 1);
+  assert.equal(after.status().runs.length, 1);
+  sockets.at(-1).onclose();
+  await setImmediate();
+  assert.equal(status().failures, 0);
+});
+
+test("单角色连接失败不阻塞其他角色，握手期间暂停会取消连接", async (t) => {
+  const {
+    service: s,
+    dials,
+    sockets,
+    advance,
+    tick,
+    status,
+    failure,
+  } = managedGame(t);
+  await s.authorize(credentials);
+  await s.authorize({
+    ...credentials,
+    id: "second",
+    token: "second-test-token",
+  });
+  for (const id of [credentials.id, "second"])
+    s.configure(id, { ...managedPlan, times: ["08:00"] });
+  failure("network");
+  await tick();
+  assert.equal(status().state, "waiting");
+  assert.equal(s.status().roles[1].connection.state, "online");
+  assert.deepEqual(
+    s.status().runs.map((r) => r.id),
+    ["second"],
+  );
+  advance(15000);
+  failure("hang");
+  s.tick();
+  s.tick();
+  assert.equal(status().state, "connecting");
+  assert.equal(dials.length, 5);
+  s.configure(credentials.id, { ...managedPlan, enabled: false });
+  await setImmediate();
+  assert.equal(sockets.at(-1).closed, true);
+  advance(3600000);
+  await tick();
+  assert.equal(dials.length, 5);
+});
+
+test("已发送的分享回执丢失，重连仅重新核验身份，不重放本轮写请求", async (t) => {
+  const { service: s, advance, tick, drop, status, count } = managedGame(t);
+  await s.authorize(credentials);
+  s.configure(credentials.id, { ...managedPlan, times: ["08:00"] });
+  drop("system_mysharecallback");
+  await tick();
+  assert.equal(s.status().runs[0].status, "failed");
+  assert.equal(status().state, "waiting");
+  advance(15000);
+  await tick();
+  assert.equal(status().state, "online");
+  assert.equal(s.status().runs.length, 1);
+  assert.equal(count("system_mysharecallback"), 1);
+});
+
+test("心跳与空闲探测能发现无响应连接，主动关闭不留定时器", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date", "setTimeout", "setInterval"],
+    now: morning,
+  });
+  let beats = 0;
+  class Socket {
+    constructor() {
+      queueMicrotask(() => this.onopen());
+    }
+    send(data) {
+      if (g_utils.parse(data).cmd === "_sys/ack") beats++;
+    }
+    close() {}
+  }
+  const ws = await connect("test", Socket);
+  t.mock.timers.tick(120000);
+  assert.equal(ws.idle, true);
+  assert.equal(beats, 24);
+  const pending = assert.rejects(ws.send("role_getroleinfo"), /超时/);
+  t.mock.timers.tick(15000);
+  await pending;
+  await ws.closed;
+  assert.ok(ws.isClosed);
+  const before = beats;
+  t.mock.timers.tick(50000);
+  assert.equal(beats, before);
+});
+
+test("托管服务重启后仍让出使用中的角色，前台保护结束只恢复一次", async (t) => {
+  const { service: s, dials, tick, advance, status, restart } = managedGame(t);
+  await s.authorize(credentials);
+  s.configure(credentials.id, managedPlan);
+  await tick();
+  s.hold(credentials.id);
+  restart();
+  advance(89999);
+  await tick();
+  assert.equal(status().state, "held");
+  assert.equal(dials.length, 2);
+  advance(1);
+  await tick();
+  assert.equal(status().state, "online");
+  assert.equal(dials.length, 3);
+});
+
+test("多个托管角色分批连接，排队时暂停的角色不会补连", async (t) => {
+  let started = 0;
+  const service = createScheduler({
+    key: Buffer.alloc(32, 16),
+    path: ":memory:",
+    now: () => morning,
+    transport: async (token) => {
+      started++;
+      return {
+        close() {},
+        async send() {
+          return { role: { roleId: token.slice(-1) } };
+        },
+      };
+    },
+  });
+  t.after(() => service.close());
+  for (let i = 1; i <= 6; i++) {
+    const id = String(i);
+    await service.authorize({
+      ...credentials,
+      id,
+      token: credentials.token + i,
+    });
+    service.configure(id, managedPlan);
+  }
+  service.tick();
+  assert.equal(started, 9);
+  service.configure("4", { ...managedPlan, enabled: false });
+  await setImmediate();
+  assert.equal(started, 11);
+  assert.equal(
+    service.status().roles.filter((r) => r.connection.state === "online")
+      .length,
+    5,
+  );
+});

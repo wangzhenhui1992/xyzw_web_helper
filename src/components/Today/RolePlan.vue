@@ -37,6 +37,10 @@
         </div>
         <NSwitch v-model:value="draft.enabled" aria-label="启用定时执行" />
       </div>
+      <p class="muted">
+        启用后，后台在执行日保持游戏连接。断线最多重连 5 次，连续失败后等 1
+        小时再试。暂停或前台接管会释放连接。
+      </p>
       <div class="tools times">
         <label v-for="(_, i) in draft.times" :key="i" class="tools"
           ><input

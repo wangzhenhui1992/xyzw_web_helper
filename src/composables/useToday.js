@@ -6,6 +6,7 @@ import { gameConfig } from "@/tasks/config.js";
 import {
   defaults,
   gameDay,
+  gameTime,
   goals,
   isSync,
   participation,
@@ -31,6 +32,42 @@ const localCache = () => {
     return [];
   }
 };
+function roleStatus(
+  row,
+  { waiting, busy, blocked, issue, last, unclaimed, done, view },
+) {
+  if (waiting)
+    return row.connection.state === "cooldown" ? "重连冷却" : "等待重连";
+  if (row.connection?.state === "connecting") return "连接中";
+  if (busy) return last?.status === "running" ? "执行中" : "排队中";
+  if (blocked) return "请连接后台";
+  if (row.held) return "前台使用中";
+  if (issue) return labels[last.status];
+  if (unclaimed) return "待领取";
+  if (done === 10) return "已达标";
+  return view ? "未完成" : "未同步";
+}
+function connectionLabel(connection, now) {
+  if (!connection) return "";
+  if (connection.retryAt) {
+    const retry = connection.retryAt;
+    const time =
+      (gameDay(retry) === gameDay(now) ? "" : "明天 ") +
+      gameTime(retry).slice(11, 19);
+    return connection.state === "cooldown"
+      ? `5 次失败 · ${time} 再试`
+      : `${time} 重连 · ${connection.failures + 1}/5`;
+  }
+  if (connection.state === "connecting")
+    return connection.attempt
+      ? `正在重连 · ${connection.attempt}/5`
+      : "正在连接";
+  return (
+    { online: "托管在线", offline: "等待连接", paused: "今日未安排" }[
+      connection.state
+    ] ?? ""
+  );
+}
 export const goalState = (row, goal) =>
   row.view?.states.find((t) => t.condition === goal.condition);
 export function useToday() {
@@ -93,30 +130,28 @@ export function useToday() {
         (view?.states.filter((t) => t.status === "claimable").length ?? 0) +
         (view?.daily?.unclaimed.length ?? 0) +
         (view?.weekly?.unclaimed.length ?? 0);
-      const held = row.held;
       const busy = row.busy || pending.value.has(id);
       const issue = ["failed", "partial"].includes(last?.status);
-      const blocked = !row.managed && knownRole(id);
-      const label = busy
-        ? last?.status === "running"
-          ? "执行中"
-          : "排队中"
-        : blocked
-          ? "请连接后台"
-          : held
-            ? "前台使用中"
-            : issue
-              ? labels[last.status]
-              : unclaimed
-                ? "待领取"
-                : done === 10
-                  ? "已达标"
-                  : view
-                    ? "未完成"
-                    : "未同步";
+      const waiting = Boolean(row.connection?.retryAt);
+      const blocked = waiting || (!row.managed && knownRole(id));
+      const label = roleStatus(row, {
+        waiting,
+        busy,
+        blocked,
+        issue,
+        last,
+        unclaimed,
+        done,
+        view,
+      });
       return {
         ...row,
         view,
+        connectionLabel:
+          row.plan?.enabled || waiting
+            ? connectionLabel(row.connection, now.value)
+            : "",
+        waiting,
         weekView: weekView?.updated >= weekStart(now.value) ? weekView : null,
         done,
         unclaimed,

@@ -14,6 +14,7 @@ import {
   weekStart,
 } from "../src/tasks/plan.js";
 import { getIdentity, runPlan, TaskError } from "../src/tasks/run.js";
+import { createConnections } from "./connections.js";
 import { connect } from "./session.js";
 
 function seal(key, id, token) {
@@ -62,8 +63,20 @@ export function createScheduler({
  start INTEGER, end INTEGER,status TEXT, note TEXT, results TEXT);
  CREATE INDEX IF NOT EXISTS history ON runs(id,n DESC);
  UPDATE runs SET status='failed',note='服务重启，请重新同步' WHERE status IN ('running','queued');`);
+  const dial = (account, signal) =>
+    transport(
+      open(key, `${account.id}:${account.gameId}`, account.secret),
+      undefined,
+      signal,
+    );
+  const links = createConnections({ db, now, dial });
   const jobs = new Map();
-  const holds = new Map();
+  let closed = false;
+  const toConnect = new Set();
+  // A service restart must not take a role away from an active browser.
+  db.exec(`CREATE TABLE IF NOT EXISTS foreground(
+    id TEXT PRIMARY KEY REFERENCES roles(id) ON DELETE CASCADE, until INTEGER NOT NULL)`);
+  const heldUntil = db.prepare("SELECT until FROM foreground WHERE id=?");
   const authorizing = new Set();
   let active = false;
   const row = (id) => db.prepare("SELECT * FROM roles WHERE id=?").get(id);
@@ -74,12 +87,16 @@ export function createScheduler({
     );
   }
   function inUse(id) {
-    return (holds.get(id) ?? 0) > now();
+    return heldUntil.get(id)?.until > now();
   }
   function hold(id) {
     if (!row(id) && !authorizing.has(id)) return;
     ensureIdle(id);
-    holds.set(id, now() + 90000);
+    db.prepare("INSERT OR REPLACE INTO foreground VALUES(?,?)").run(
+      id,
+      now() + 90000,
+    );
+    links.release(id);
   }
   async function authorize({ id, name, server, token, roleId }) {
     requireValue(
@@ -94,10 +111,12 @@ export function createScheduler({
     ensureIdle(id);
     requireValue(!inUse(id), "请断开前台游戏连接，等待接管保护结束");
     authorizing.add(id);
+    links.release(id);
     let session;
     try {
       session = await transport(token);
       const gameId = getIdentity((await session.send("role_getroleinfo")).role);
+      requireValue(!closed, "服务已停止");
       const previous = row(id);
       requireValue(
         (!roleId || String(roleId) === gameId) &&
@@ -123,6 +142,7 @@ export function createScheduler({
         seal(key, `${id}:${gameId}`, token),
         encode(plan),
       );
+      links.reset(id);
       return gameId;
     } finally {
       session?.close();
@@ -156,23 +176,27 @@ export function createScheduler({
       ).changes,
       "角色未授权",
     );
+    if (!enabled || !scheduledToday(plan, now())) links.release(id);
   }
   function stop(id) {
     const job = jobs.get(id);
     if (job) {
       job.cancelled = true;
-      job.session?.close();
+      job.controller.abort();
+      if (job.persistent) links.release(id);
+      else job.session?.close();
       if (!job.started) {
         finish(job, "stopped", "已取消排队");
         jobs.delete(id);
       }
-    }
+    } else if (links.status(id).state === "connecting") links.release(id);
   }
   function revoke(id) {
     requireValue(!authorizing.has(id), "正在核验授权，请稍后再试");
     stop(id);
+    links.release(id);
     db.prepare("DELETE FROM roles WHERE id=?").run(id);
-    holds.delete(id);
+    toConnect.delete(id);
   }
   function reserve(gameId, day, kind, count, max) {
     return (
@@ -193,7 +217,16 @@ export function createScheduler({
     ensureIdle(id);
     requireValue(!inUse(id), "前台正在使用此角色，请断开连接并等待保护结束");
     const day = gameDay(now());
-    const job = { id, day, mode, slot };
+    const connection = links.status(id);
+    requireValue(
+      connection.state !== "connecting",
+      "角色连接正在排队，请稍后再试",
+    );
+    requireValue(
+      !connection.retryAt || connection.retryAt <= now(),
+      "正在等待重连，请查看下次重连时间",
+    );
+    const job = { id, day, mode, slot, controller: new AbortController() };
     db.exec("BEGIN IMMEDIATE");
     try {
       if (slot && mode === "all")
@@ -224,7 +257,10 @@ export function createScheduler({
     const account = row(id);
     job.started = true;
     const check = () =>
-      requireValue(!job.cancelled && day === gameDay(now()), "跨日或已取消");
+      requireValue(
+        !closed && !job.cancelled && day === gameDay(now()),
+        "跨日或已取消",
+      );
     try {
       check();
       db.prepare(
@@ -232,9 +268,12 @@ export function createScheduler({
       ).run(n);
       const { raw, battleVersion } = await configuration();
       check();
-      job.session = await transport(
-        open(key, `${id}:${account.gameId}`, account.secret),
-      );
+      const plan = JSON.parse(account.plan);
+      job.persistent = plan.enabled && scheduledToday(plan, now());
+      job.session = job.persistent
+        ? await links.acquire(account)
+        : await dial(account, job.controller.signal);
+      requireValue(job.session, "游戏连接中断，等待后台重连");
       check();
       job.session.battleVersion = battleVersion;
       const outcome = await runPlan({
@@ -242,7 +281,7 @@ export function createScheduler({
         mode,
         scheduled: Boolean(job.slot),
         previous: JSON.parse(account.view),
-        plan: JSON.parse(account.plan),
+        plan,
         config: raw,
         roleId: account.gameId,
         sleep,
@@ -273,6 +312,7 @@ export function createScheduler({
             : "本轮核对结束",
       );
     } catch (e) {
+      if (closed) return;
       const reason =
         e instanceof TaskError ? e.message : "执行中断，请检查配置与登录状态";
       finish(
@@ -281,7 +321,7 @@ export function createScheduler({
         job.cancelled ? "已停止" : reason,
       );
     } finally {
-      job.session?.close();
+      if (!job.persistent) job.session?.close();
       jobs.delete(id);
     }
   }
@@ -294,39 +334,81 @@ export function createScheduler({
       active = false;
     }
   }
+  function eligible(id, schedule) {
+    return (
+      schedule.enabled &&
+      scheduledToday(schedule, now()) &&
+      !inUse(id) &&
+      !authorizing.has(id)
+    );
+  }
+  function scheduleDue({ id, lastSlot, plan }) {
+    const schedule = JSON.parse(plan);
+    if (jobs.has(id) || !eligible(id, schedule)) return;
+    const day = gameDay(now());
+    const { times } = schedule;
+    // Coalesce missed slots into one reconciliation after a restart or foreground session.
+    const due = times.filter((t) => t <= clock(now())).at(-1);
+    const slot = `${day} ${due}`;
+    if (due && (!lastSlot || slot > lastSlot)) {
+      enqueue(id, "all", slot);
+      return;
+    }
+    if (!schedule.legacyExtra || !schedule.tasks.includes("legacy-hangup"))
+      return;
+    const collect = extraLegacyTimes.filter((t) => t <= clock(now())).at(-1);
+    if (!collect) return;
+    // A general run already checks exploration. Do not displace the regular
+    // schedule or replay interrupted collections after restart.
+    const cutoff = Date.parse(`${day}T${collect}:00+08:00`);
+    const ran = db
+      .prepare(
+        "SELECT 1 FROM runs WHERE id=? AND start>=? AND mode IN ('all','legacy-hangup') LIMIT 1",
+      )
+      .get(id, cutoff);
+    if (!ran) enqueue(id, "legacy-hangup", `${day} ${collect}`);
+  }
+  // Limit concurrent handshakes, not the number of accounts served in one tick.
+  function fillConnections() {
+    if (closed) return;
+    while (toConnect.size && links.hasCapacity()) {
+      const id = toConnect.values().next().value;
+      toConnect.delete(id);
+      const account = row(id);
+      if (!account || jobs.has(id) || !eligible(id, JSON.parse(account.plan)))
+        continue;
+      // A role may have been paused, taken over or revoked while waiting.
+      void links.acquire(account).then((session) => {
+        if (!closed && session && links.current(id) === session)
+          scheduleDue(row(id));
+        fillConnections();
+      });
+    }
+  }
   function tick() {
+    if (closed) return;
     const day = gameDay(now());
     db.prepare("DELETE FROM spend WHERE day<?").run(day);
     db.prepare("DELETE FROM runs WHERE start<?").run(now() - 14 * 86400000);
-    for (const { id, lastSlot, plan } of db
+    for (const account of db
       .prepare("SELECT id,lastSlot,plan FROM roles ORDER BY rowid")
       .all()) {
-      const schedule = JSON.parse(plan);
-      const { enabled, times } = schedule;
-      if (!scheduledToday(schedule, now())) continue;
-      if (!enabled || jobs.has(id) || inUse(id) || authorizing.has(id))
-        continue;
-      // Coalesce missed slots into one reconciliation after a restart or foreground session.
-      const due = times.filter((t) => t <= clock(now())).at(-1);
-      const slot = `${day} ${due}`;
-      if (due && (!lastSlot || slot > lastSlot)) {
-        enqueue(id, "all", slot);
+      const { id } = account;
+      if (jobs.has(id)) continue;
+      if (!eligible(id, JSON.parse(account.plan))) {
+        links.release(id);
         continue;
       }
-      if (!schedule.legacyExtra || !schedule.tasks.includes("legacy-hangup"))
+      const state = links.status(id);
+      if (state.state === "connecting" || state.retryAt > now()) continue;
+      if (state.state === "online" && !links.current(id).idle) {
+        scheduleDue(account);
         continue;
-      const collect = extraLegacyTimes.filter((t) => t <= clock(now())).at(-1);
-      if (!collect) continue;
-      // A general run already checks exploration. Do not displace the regular
-      // schedule or replay interrupted collections after restart.
-      const cutoff = Date.parse(`${day}T${collect}:00+08:00`);
-      const ran = db
-        .prepare(
-          "SELECT 1 FROM runs WHERE id=? AND start>=? AND mode IN ('all','legacy-hangup') LIMIT 1",
-        )
-        .get(id, cutoff);
-      if (!ran) enqueue(id, "legacy-hangup", `${day} ${collect}`);
+      }
+      // Do not consume a schedule slot until the connection has proved its identity.
+      toConnect.add(id);
     }
+    fillConnections();
   }
   function status() {
     const day = gameDay(now());
@@ -337,9 +419,19 @@ export function createScheduler({
       .all()
       .map((r) => {
         const view = JSON.parse(r.view);
+        const plan = JSON.parse(r.plan);
+        const held = inUse(r.id);
+        const state = links.status(r.id);
+        const connection = held
+          ? { state: "held" }
+          : (plan.enabled && scheduledToday(plan, now())) ||
+              state.retryAt > now()
+            ? state
+            : { state: "paused" };
         return {
           ...r,
-          plan: JSON.parse(r.plan),
+          plan,
+          connection,
           view: view?.day === day ? view : null,
           weekView:
             view?.day !== day && view?.updated >= weekStart(now())
@@ -351,8 +443,8 @@ export function createScheduler({
                   passes: { "pass-weekly": view.passes?.["pass-weekly"] },
                 }
               : null,
-          held: inUse(r.id),
-          busy: jobs.has(r.id),
+          held,
+          busy: jobs.has(r.id) || connection.state === "connecting",
         };
       });
     const runs = db
@@ -370,6 +462,13 @@ export function createScheduler({
     enqueue,
     tick,
     hold,
-    close: () => db.close(),
+    close() {
+      if (closed) return;
+      closed = true;
+      for (const id of jobs.keys()) stop(id);
+      toConnect.clear();
+      links.close();
+      db.close();
+    },
   };
 }

@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createPinia, defineStore, setActivePinia } from "pinia";
-import { computed, onScopeDispose, ref, shallowReactive, watch } from "vue";
+import {
+  computed,
+  markRaw,
+  onScopeDispose,
+  ref,
+  shallowReactive,
+  watch,
+} from "vue";
 import { loadModule } from "./helpers/loadModule.js";
 
 async function fixture({ autoOpen = true, refreshToken } = {}) {
@@ -25,7 +32,7 @@ async function fixture({ autoOpen = true, refreshToken } = {}) {
     {
       "@vueuse/core": { useLocalStorage: (key, value) => ref(value) },
       pinia: { defineStore },
-      vue: { computed, onScopeDispose, ref, shallowReactive, watch },
+      vue: { computed, markRaw, onScopeDispose, ref, shallowReactive, watch },
       "@/hooks/useIndexedDB": {
         default: () => ({ deleteArrayBuffer: async () => {} }),
       },
@@ -296,6 +303,7 @@ test("background socket events update their own role without replacing the activ
     "wss://game-test.invalid/ws",
   );
   assert.ok(client);
+  assert.equal(store.getWebSocketClient("role-a"), client);
   store.selectToken("role-b");
   await store.sendGetRoleInfo("role-b");
   await client.receive({

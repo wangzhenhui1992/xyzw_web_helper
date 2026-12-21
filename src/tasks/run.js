@@ -115,7 +115,7 @@ export async function runPlan({
   let role;
   let view;
   let serverDay;
-  let lastRead = -Infinity;
+  let lastRead = session.lastRoleAt ?? -Infinity;
   let lastSent = -Infinity;
   const results = {};
   const inspectOnly = isSync(mode);

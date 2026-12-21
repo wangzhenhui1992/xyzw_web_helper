@@ -2,7 +2,14 @@ import type { ProtoMsg } from "@/utils/bonProtocol";
 import { useLocalStorage } from "@vueuse/core";
 import { defineStore } from "pinia";
 
-import { computed, onScopeDispose, ref, shallowReactive, watch } from "vue";
+import {
+  computed,
+  markRaw,
+  onScopeDispose,
+  ref,
+  shallowReactive,
+  watch,
+} from "vue";
 import useIndexedDB from "@/hooks/useIndexedDB";
 import router from "@/router";
 import { foreground } from "@/tasks/api";
@@ -862,7 +869,8 @@ export const useTokenStore = defineStore("tokens", () => {
 
       // 8. 设置连接状态（带会话ID）
       wsConnections.value[tokenId] = {
-        client: wsClient,
+        // 保留连接实例和发送队列的对象身份，状态由外层记录跟踪。
+        client: markRaw(wsClient),
         status: "connecting",
         tokenId,
         wsUrl,

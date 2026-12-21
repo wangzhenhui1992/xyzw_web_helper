@@ -192,7 +192,7 @@
                     <span
                       class="tag"
                       :class="
-                        r.issue
+                        r.issue || r.waiting
                           ? 'bad'
                           : r.busy
                             ? 'info'
@@ -203,6 +203,12 @@
                                 : ''
                       "
                       >{{ r.label }}</span
+                    >
+                    <small
+                      v-if="r.connectionLabel"
+                      class="connection"
+                      :class="{ online: r.connection.state === 'online' }"
+                      >{{ r.connectionLabel }}</small
                     >
                   </td>
                   <td>
@@ -395,7 +401,12 @@
                 断开本机连接
               </button>
             </p>
-            <p v-if="current.blocked" class="server-warning warn">
+            <p v-if="current.waiting" class="server-warning warn">
+              {{
+                current.connectionLabel
+              }}（北京时间）。后台会自动重连。已发送但未确认的操作请在恢复后先同步进度。
+            </p>
+            <p v-else-if="current.blocked" class="server-warning warn">
               本机有托管记录，请先连接后台。
             </p>
             <div
@@ -1095,6 +1106,16 @@ function play(r) {
 .matrix .text-btn,
 footer .text-btn {
   font-size: 13px;
+}
+.matrix .connection {
+  display: block;
+  font-size: 11px;
+  margin-top: 4px;
+  color: var(--sub);
+  font-variant-numeric: tabular-nums;
+}
+.matrix .connection.online {
+  color: var(--teal);
 }
 .matrix .schedule {
   font-size: 12px;

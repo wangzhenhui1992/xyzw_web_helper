@@ -394,3 +394,113 @@ test("功法和赛事可分角色授权，补领与挑战、选队分开确认�
   ).toBeLessThanOrEqual(390);
   expect(await page.evaluate(() => window.__testWebSockets.created)).toBe(0);
 });
+
+test("本机多号同步识别新建的连接，读取成功后逐个释放", async ({ page }) => {
+  await seedGameRoles(page);
+  await page.route("**/data/version.json", (route) =>
+    route.fulfill({ json: { version: "mock" } }),
+  );
+  await page.route("**/data/mock/config.json", (route) =>
+    route.fulfill({
+      json: {
+        DailyTaskConf: goals.map((g, i) => ({
+          id: i + 1,
+          completeCondition: g.condition,
+          completeValue: g.count,
+        })),
+        DayLimitConf: [{ id: 1, limit: 20 }],
+        WeekLimitConf: [{ id: 1, limit: 100 }],
+      },
+    }),
+  );
+  await page.route("**/login/manifest?*", (route) =>
+    route.fulfill({ status: 503 }),
+  );
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "测试主号 招募 —" })
+    .waitFor({ state: "attached" });
+  await page.evaluate((date) => {
+    const dailyTime = Date.parse(`${date}T00:00:00+08:00`) / 1000;
+    // 走真实的 Pinia 连接和收发队列。每条连接先初始化，再同步进度。
+    window.WebSocket.prototype.send = function () {
+      this.sequence = (this.sequence || 0) + 1;
+      const resp = this.sequence;
+      const roleId = window.__testWebSockets.created + 100;
+      const role = {
+        roleId,
+        dailyTask: {
+          dailyTime,
+          weekTime: dailyTime,
+          complete: { 1: 1 },
+          dailyPoint: 0,
+          weekPoint: 0,
+          dailyReward: {},
+          weekReward: {},
+        },
+        statistics: {},
+        legionId: 0,
+      };
+      this.onmessage({
+        data: JSON.stringify({
+          cmd: "role_getroleinforesp",
+          resp,
+          seq: resp,
+          body: { role },
+        }),
+      });
+    };
+  }, gameDay(Date.now()));
+  await page.getByRole("button", { name: "同步进度" }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.__testWebSockets), { timeout: 5000 })
+    .toEqual({
+      created: 2,
+      closed: 2,
+    });
+  await expect(page.getByText(/游戏连接已断开/)).toHaveCount(0);
+  await expect(page.locator(".matrix .points")).toHaveCount(2);
+});
+
+test("今日进度按角色显示托管在线、重连序号和跨日冷却，不绕过等待补做", async ({
+  page,
+}) => {
+  await seedGameRoles(page);
+  const now = Date.parse("2026-12-21T23:40:00+08:00");
+  await page.clock.setFixedTime(new Date(now));
+  await page.addInitScript(() =>
+    sessionStorage.setItem("xyzw-admin-session", "connected"),
+  );
+  const plan = { enabled: true, times: ["08:00"], tasks: ["2"], spend: [] };
+  const roles = [
+    {
+      id: "role-a",
+      name: "测试主号",
+      plan,
+      connection: { state: "waiting", failures: 2, retryAt: now + 15000 },
+    },
+    {
+      id: "role-b",
+      name: "测试小号",
+      plan,
+      connection: { state: "cooldown", failures: 5, retryAt: now + 3600000 },
+    },
+    { id: "role-c", name: "在线角色", plan, connection: { state: "online" } },
+  ];
+  const selected = [];
+  await page.route("**/api/automation/*", (route) => {
+    const op = route.request().url().split("/").at(-1);
+    if (op === "run") selected.push(route.request().postDataJSON());
+    return route.fulfill({
+      json: op === "status" ? { roles, runs: [] } : { ok: true },
+    });
+  });
+  await page.goto("/");
+  await expect(page.getByText("23:40:15 重连 · 3/5")).toBeVisible();
+  await expect(page.getByText("5 次失败 · 明天 00:40:00 再试")).toBeVisible();
+  await expect(page.getByText("托管在线", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "同步进度" }).click();
+  await expect.poll(() => selected).toEqual([{ id: "role-c", mode: "sync" }]);
+  await page.getByRole("button", { name: "详情" }).nth(1).click();
+  await expect(page.getByText(/后台会自动重连/)).toBeVisible();
+});
