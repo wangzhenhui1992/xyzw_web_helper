@@ -1,6 +1,6 @@
 import actions from "../../docs/reference/game-catalog/actions.csv?raw";
 import tiers from "../../docs/reference/game-catalog/rewards.csv?raw";
-import { gameTime, options } from "./plan.js";
+import { gameTime, options, weekStart } from "./plan.js";
 import windows from "./windows.json";
 
 // These two versioned UTF-8 tables have one record per physical line.
@@ -27,6 +27,12 @@ const schedule = {
   B14: "每日 3 次免费 · 需在游戏确认剩余次数",
   B19: "每日 3 张 · 第 3001 关解锁",
   B21: "已通关阵营 · 每日各 1 次免费",
+  B22: "每周挑战上限 10 次 · 已解锁角色",
+  B38: "周一刷新 · 按殿核对本周通关",
+  B39: "本周通关后 · 与罗盘累计分开",
+  B40: "周限额与图鉴累计分别核对",
+  A13: "按活动开放 · 周任务单独重置",
+  C16: "赛季内每周胜场累计",
   B23: "周一重置 · 每周免费 1 次",
   B24: "周三、周日开启 · 每期 48 小时",
   B25: "周三至周四、周日至周一",
@@ -37,6 +43,52 @@ const schedule = {
   C15: "当期奖励达标后",
 };
 const rewards = rows(tiers);
+const weeklyCodes = new Set([
+  "P03",
+  "B13",
+  "B22",
+  "B23",
+  "B24",
+  "B25",
+  "B38",
+  "B39",
+  "B40",
+  "B41",
+  "B42",
+  "C05",
+  "C06",
+  "C13",
+  "C14",
+  "C15",
+  "C16",
+  "C17",
+  "C18",
+  "A13",
+  "A26",
+  "B31",
+]);
+const eventCodes = new Set([
+  "B24",
+  "B25",
+  "B31",
+  "B41",
+  "C05",
+  "C06",
+  "C07",
+  "C08",
+  "C09",
+  "C13",
+  "C14",
+  "C15",
+  "C16",
+  "C17",
+  "C18",
+  "C19",
+  "C21",
+  "C22",
+  "G06",
+  "G12",
+]);
 const limits = {
   P01: "按计划补做免费项目及已授权项目。登录随连接完成，黑市购物请手动处理。",
   B05: "只收获已成熟盐罐，不占罐或重置计时。",
@@ -46,6 +98,8 @@ const limits = {
   B21: "仅补已通关阵营当天的首次免费扫荡，不消耗库存券。",
   B29: "仅领取免费卡和已有永久卡的每日奖励。",
   B31: "只抽已核实的当日免费次数。",
+  C13: "只领取已达标的运输任务及个人和俱乐部积分档。赛程表示比赛时间，能否补领以角色状态为准。",
+  A13: "仅核对有本周标记的通行证任务，领取已达标的周任务经验。",
   C15: "只领取已达标的任务和声望奖励。",
   A09: "仅收取累计免费能量。",
 };
@@ -71,13 +125,17 @@ export const catalog = rows(actions).map(
     proof,
     source,
     limit: limits[code],
+    weekly: weeklyCodes.has(code),
+    event: code.startsWith("A") || eventCodes.has(code),
     timing:
       schedule[code] ??
       (period === "日"
         ? "每日 · 以本服重置为准"
-        : period === "周"
-          ? "每周 · 以本服重置为准"
-          : period),
+        : period === "轮换周"
+          ? "轮换开放 · 以本服公告为准"
+          : period === "周"
+            ? "每周 · 以本服重置为准"
+            : period),
     tiers: rewards.filter(([key]) => key === code),
     kind:
       code === "B08"
@@ -92,7 +150,7 @@ export const catalog = rows(actions).map(
     group:
       period === "日"
         ? "每日"
-        : period === "周"
+        : weeklyCodes.has(code) || period.includes("周")
           ? "每周"
           : period.includes("月")
             ? "月度"
@@ -100,10 +158,36 @@ export const catalog = rows(actions).map(
   }),
 );
 export const tierCount = rewards.length;
-export function windowFor(code, now) {
+export function cycleWindow(code, now) {
   const entry = Object.entries(windows).find(([, r]) => r.ids.includes(code));
-  if (!entry) return "";
-  const slot = entry[1].windows.find(([, end]) => end * 1000 > now);
-  if (!slot) return "暂无后续赛程，请以游戏公告为准";
-  return `${now < slot[0] * 1000 ? "下期" : "当期"} ${format(slot[0])} 至 ${format(slot[1])} · ${entry[0].split(":")[0]}`;
+  let slot = entry?.[1].windows.find(([, end]) => end * 1000 > now);
+  let source = entry?.[0].split(":")[0];
+  // A Sunday dream stays open through Monday, across the weekly reset.
+  if (["B24", "B25", "B31"].includes(code)) {
+    const dream = code !== "B31";
+    const start = weekStart(now) / 1000;
+    const offsets = dream ? [-1, 2, 6] : [1, 3, 5, 8];
+    slot = offsets
+      .map((d) => [start + d * 86400, start + (d + (dream ? 2 : 1)) * 86400])
+      .find(([, end]) => end * 1000 > now);
+    source = dream ? "ConstantConf.dreamUnlock" : "GachaConstant.gachaFreeDay";
+  }
+  if (!slot) return { label: entry ? "无后续赛程" : "待本服确认", order: 2 };
+  const open = now >= slot[0] * 1000;
+  return {
+    label: open ? "当期" : "下期",
+    order: open ? 0 : 1,
+    start: slot[0],
+    end: slot[1],
+    source,
+    text: `${format(slot[0])} 至 ${format(slot[1])}`,
+  };
+}
+export function windowFor(code, now) {
+  const window = cycleWindow(code, now);
+  return window.text
+    ? `${window.label} ${window.text} · ${window.source}`
+    : window.label === "无后续赛程"
+      ? "暂无后续赛程，请以游戏公告为准"
+      : "";
 }

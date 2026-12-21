@@ -151,3 +151,133 @@ test("真实后台配合模拟游戏，逐个角色授权，关闭页面后定�
     scheduler.close();
   }
 });
+
+test("周任务按角色勾选补领和保存本周手动核对，活动页按轮换周和奖励筛选", async ({
+  page,
+}) => {
+  await seedGameRoles(page);
+  const today = gameDay(Date.now());
+  const selections = [];
+  const plan = {
+    enabled: true,
+    times: ["20:30"],
+    tasks: ["weekly-points", "peach"],
+    spend: [],
+    weekdays: [1, 5],
+  };
+  const view = {
+    day: today,
+    updated: Date.now(),
+    states: [],
+    passes: {
+      "pass-weekly": {
+        status: "checked",
+        note: "本周暂无可领经验",
+        at: Date.now(),
+        missions: [
+          {
+            actId: 9,
+            id: 93,
+            condition: 7,
+            target: 20,
+            progress: 2,
+            claimed: false,
+            exp: 600,
+          },
+        ],
+      },
+      peach: {
+        status: "claimable",
+        note: "个人 30 · 俱乐部 35 分 · 待领 1",
+        at: Date.now(),
+      },
+    },
+    weekly: {
+      points: 225,
+      unclaimed: [2],
+      tiers: [
+        { id: 1, limit: 100, claimed: true },
+        { id: 2, limit: 200, claimed: false },
+      ],
+    },
+    deepSea: { unlocked: true, claimed: true },
+  };
+  await page.route("**/api/automation/*", (route) => {
+    const op = route.request().url().split("/").at(-1);
+    if (op === "run") selections.push(route.request().postDataJSON());
+    return route.fulfill({
+      json:
+        op === "status"
+          ? {
+              day: today,
+              runs: [],
+              roles: [
+                {
+                  id: "role-a",
+                  name: "测试主号",
+                  server: "测试一区",
+                  gameId: "999",
+                  plan,
+                  view,
+                },
+              ],
+            }
+          : { ok: true },
+    });
+  });
+  await page.addInitScript(() =>
+    sessionStorage.setItem("xyzw-admin-session", "connected"),
+  );
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await button("本周任务").click();
+  await expect(page.getByRole("table", { name: "本周任务进度" })).toBeVisible();
+  await expect(button("测试主号 周活跃")).toContainText("225 分");
+  await expect(button("测试主号 周活跃")).toContainText("领 200");
+  const details = page
+    .locator("details")
+    .filter({ hasText: "测试主号 · 周任务明细" });
+  await details.locator("summary").click();
+  await expect(details.getByText("还差 18")).toBeVisible();
+  await expect(details).toContainText("开启宝箱");
+  await expect(details).toContainText("经验 600");
+  await page.getByLabel("选择 测试主号").check();
+  await button("同步周任务").click();
+  await expect.poll(() => selections.length).toBe(1);
+  await button("补领所选 (1)").click();
+  await button("确认执行").click();
+  await expect.poll(() => selections.length).toBe(2);
+  const manual = page.getByRole("checkbox", { name: "十殿试炼", exact: true });
+  await manual.check();
+  await page.getByLabel("手动核对角色").selectOption("role-b");
+  await expect(manual).not.toBeChecked();
+  await page.getByLabel("手动核对角色").selectOption("role-a");
+  await expect(manual).toBeChecked();
+  await button("切换主题").click();
+  await button("限时活动").click();
+  await button("测试主号 蟠桃大会领奖").click();
+  await button("确认执行").click();
+  await expect.poll(() => selections.length).toBe(3);
+  expect(selections).toEqual(
+    ["weekly-sync", "weekly", "peach"].map((mode) => ({ id: "role-a", mode })),
+  );
+  await button("轮换周").click();
+  await page.getByLabel("搜索图鉴").fill("宝箱达标周");
+  const chest = page.locator("summary").filter({ hasText: "宝箱达标周" });
+  await expect(chest).toContainText("待本服确认");
+  await expect(chest).toContainText("轮换开放");
+  await chest.click();
+  await expect(page.getByText(/非保底合计/)).toBeVisible();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+  await button("本周任务").click();
+  await expect(manual).toBeChecked();
+  await page.getByRole("button", { name: "计划", exact: true }).first().click();
+  await expect(page.getByLabel("周活跃宝箱", { exact: true })).toBeChecked();
+  await expect(page.getByLabel("周二", { exact: true })).not.toBeChecked();
+  await expect(page.getByLabel("周五", { exact: true })).toBeChecked();
+  await expect(page.getByLabel("蟠桃大会领奖", { exact: true })).toBeChecked();
+  expect(await page.evaluate(() => window.__testWebSockets.created)).toBe(0);
+});

@@ -7,7 +7,7 @@
 | 想查什么 | 打开哪张表 | 怎么用 |
 | --- | --- | --- |
 | 某玩法能做什么，适合什么时候排 | [133 项动作及动作组](game-catalog/actions.csv) | 筛选「周期或触发」，再看投入、产出、完成条件。编号供四表关联，同一玩法可有多个动作。 |
-| 具体要做几次、哪一档给几个道具 | [419 条任务与奖励档位](game-catalog/rewards.csv) | 按主表动作编号筛选。覆盖 18 张配置表，包括全部 10 个每日目标、日周积分档、月表、怪异塔、营地、蟠桃大会等。每行可追到原表和记录 ID。 |
+| 具体要做几次、哪一档给几个道具 | [464 条任务与奖励档位](game-catalog/rewards.csv) | 按主表动作编号筛选。覆盖 23 张配置表，包括全部 10 个每日目标、日周积分档、月表、怪异塔、营地、蟠桃大会、十殿和通行证等。每行可追到原表和记录 ID。 |
 | 一件道具从哪来、能用在哪 | [道具与资源反查](game-catalog/items.csv) | 搜中文名，再按「定义表＋定义 ID」区分同名物。收录 1,140 条背包道具定义和 171 条其他资源定义，后者含金砖、体力、勋章、外观等。 |
 | 游戏里还有哪些入口 | [172 个官方模块入口](game-catalog/modules.csv) | 对照客户端 `ModuleConf`。123 个入口已关联主表；29 个是界面、渠道或展示等入口，20 个缺可辨认的名称，保留原键与解锁条件供核实。 |
 
@@ -15,7 +15,7 @@
 
 ## 开放时间与本期配置核对
 
-2026-12-21 再次读取 [Android 0.36.0 manifest](https://xxz-xyzw.hortorgames.com/login/manifest?platform=hortor&version=0.36.0-android)，得到 `game=0e890`、`config=71fa9`、`battleVersion=240528`。根据[资源索引][schedule-bundle]读取[主配置][schedule-main]和[补充配置][schedule-ap]。将两版客户端解出的同名表逐项比较，`ModuleConf` 和奖励表引用的 18 张配置表均与 5a240 一致。本次明细新增 30 个签到档、1 个每日免费特惠档和 4 个卡权益日奖档。公开数据接口仍为 `da6870e190`，其中的每日目标、日周奖励、扭蛋常量、签到、特惠和卡权益与客户端一致。对比针对配置内容，未实测每个角色的解锁与到账。
+2026-12-21 再次读取 [Android 0.36.0 manifest](https://xxz-xyzw.hortorgames.com/login/manifest?platform=hortor&version=0.36.0-android)，得到 `game=0e890`、`config=71fa9`、`battleVersion=240528`。根据[资源索引][schedule-bundle]读取[主配置][schedule-main]和[补充配置][schedule-ap]。将两版客户端解出的同名表逐项比较，`ModuleConf` 和首轮奖励表引用的 18 张配置表均与 5a240 一致。本次明细新增 30 个签到档、1 个每日免费特惠档和 4 个卡权益日奖档。公开数据接口仍为 `da6870e190`，其中的每日目标、日周奖励、扭蛋常量、签到、特惠和卡权益与客户端一致。对比针对配置内容，未实测每个角色的解锁与到账。
 
 | 玩法 | 北京时间和免费条件 | 依据与限制 |
 | --- | --- | --- |
@@ -31,6 +31,20 @@
 - `EvoTowerScheduleConf` 分别取怪异塔和寻宝的起止时间。功法探索与梦魇星级赛季分别取 `LegacyScheduleConf`、`NightMareStarSeasonConf` 的起止时间。
 - `PayLoadScheduleConf` 取比赛日的 20:00～20:30。`ClubWarScheduleConf` 的含结束日赛季范围换算到次日零点，仅表示赛期，不代表每天可战斗。
 - `ApexScheduleConf` 只选有明确开战和结束时间的单日记录。跨日赛季、竞猜和助威资格需另查。旧 `CalendarConf` 只覆盖 2025 年，未用于本次排程。
+
+### 周常和限时活动的补充核对
+
+2026-12-21 按上述 `71fa9` 配置、[客户端中文表](https://xxz-xyzw-res.hortorgames.com/remote/config/import/3f/3fb341dd-e495-4c76-bb4e-7d24cd3308eb.1b1b2.json)和[公开数据配置](https://xxz-xyzw-res.hortorgames.com/data/da6870e190/config.json)核对。工作台在 133 个动作组中筛出 22 组周常和 52 组活动。两页有重叠，赛期内的周目标可以出现在两页。可查阅的玩法多于可托管的玩法，具体以表格中的项目和角色开关为准。
+
+这次增加 45 条[奖励明细](game-catalog/rewards.csv)，可用动作编号查找。
+
+| 动作 | 新增条目 | 核对方式 |
+| --- | --- | --- |
+| 十殿 B38～B41 | 31 | `NightMareMonster` 中 9 个显示的首领（1～8、12）各列击杀与通关周奖，隐藏项 11 不列。击杀奖仅列有明确数量的资源，未辨认的类型 46 保留原编号。`NightMareBook` 的 5 档图鉴按累计点数，`NightMareGroupStarRewardConf` 的 8 档星级依当期试炼计算，两者不套用周一重置。 |
+| 通行证 A13 | 11 | `BattlePassMissionConf` 中 `periodType=2` 的 77 条配置在客户端和公开数据中一致。7 个活动组的任务条件和经验相同，图鉴用 `actId=2408161` 展示一组。此编号不表示当前开放。任务文本取自 `LanguageConf.languageConfOnline`。 |
+| 轮换周 A01、A02、A05 | 3 | `ConstantConf` 的 `boxWeekRoundReward`、`recruitWeekRoundReward`、`goldWeekRoundReward` 给出候选物资。是否可选、所需轮次和实际数量取决于本服规则，不能按整行合计预期收益。 |
+
+另核对了蟠桃大会的 `PayLoadTasks` 86 条和 `PayLoadTaskProgress` 14 条，两版一致。俱乐部、个人各有 5 至 35 分七档。比赛时段取自 `PayLoadConstant` 的 20:00 起、持续 1,800 秒，日期看 `PayLoadScheduleConf`。这个时段不能直接用来推断领奖截止时间。补领时的判断见[周期奖励协议](periodic-rewards.md#多角色周任务与活动)。
 
 ## 按周期安排任务
 

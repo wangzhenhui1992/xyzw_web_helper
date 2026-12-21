@@ -853,6 +853,7 @@ export class XyzwWebSocketClient {
       item_openpackresp: "item_openpack",
       equipment_quenchresp: "equipment_quench",
       rank_getserverrankresp: "rank_getserverrank",
+      legion_getpayloadtaskresp: "legion_getpayloadtask",
       legion_claimpayloadtaskresp: "legion_claimpayloadtask",
       legion_claimpayloadtaskprogressresp: "legion_claimpayloadtaskprogress",
       saltroad_getwartyperesp: "saltroad_getwartype",

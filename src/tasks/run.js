@@ -1,6 +1,7 @@
 import { runCampChallenge } from "../utils/campChallenge.js";
 import {
   clubSignInStatus,
+  dreamSelectionSkipReason,
   freeGachaSkipReason,
   getClaimablePointRewards,
   getDailyArenaState,
@@ -9,15 +10,25 @@ import {
   validateDailyTaskConfig,
 } from "../utils/dailyTaskState.js";
 import { createPeriodicActivityTasks } from "../utils/periodicActivityTasks.js";
-import { createPeriodicResourceTasks } from "../utils/periodicResourceTasks.js";
+import {
+  createPeriodicResourceTasks,
+  getDeepSeaState,
+} from "../utils/periodicResourceTasks.js";
+import { peachRewards, summarizeCamp, weeklyPass } from "./cycles.js";
 import {
   allowed,
   clock,
   costs,
+  eventIds,
   extras,
   gameDay,
+  gameWeekday,
   goals,
+  groups,
+  inWeek,
+  isSync,
   validPlan,
+  weeklyIds,
 } from "./plan.js";
 
 const periodic = [
@@ -45,14 +56,7 @@ function snapshot(role, config, now) {
   const rewards = (weekly) => {
     const tiers = weekly ? config.weeklyRewards : config.dailyRewards;
     const map = weekly ? daily.weekReward : daily.dailyReward;
-    if (
-      weekly &&
-      (!Number.isFinite(daily.weekTime) ||
-        daily.weekTime <= 0 ||
-        daily.weekTime * 1000 > now ||
-        now - daily.weekTime * 1000 >= 604800000)
-    )
-      return null;
+    if (weekly && !inWeek(daily.weekTime, now)) return null;
     try {
       const unclaimed = getClaimablePointRewards(daily, tiers, weekly);
       return {
@@ -76,6 +80,9 @@ function snapshot(role, config, now) {
     arena: getDailyArenaState(role)?.progress ?? null,
     daily: rewards(false),
     weekly: rewards(true),
+    deepSea: getDeepSeaState(role, now),
+    dream: dreamSelectionSkipReason(role, config, now),
+    passes: {},
   };
 }
 
@@ -84,6 +91,8 @@ export async function runPlan({
   session,
   plan,
   mode = "all",
+  scheduled = false,
+  previous,
   roleId,
   config: raw,
   check = () => {},
@@ -103,7 +112,20 @@ export async function runPlan({
   let lastRead = -Infinity;
   let lastSent = -Infinity;
   const results = {};
-  const active = (id) => allowed(plan, id) && (mode === "all" || mode === id);
+  const inspectOnly = isSync(mode);
+  const weekAllowed =
+    !scheduled || !plan.weekdays || plan.weekdays.includes(gameWeekday(now()));
+  function active(id) {
+    if (mode === "events-sync") return eventIds.includes(id);
+    if (mode === "weekly-sync") return id === "pass-weekly";
+    if (weeklyIds.includes(id) && !weekAllowed) return false;
+    return (
+      allowed(plan, id) &&
+      (mode === "all" ||
+        mode === id ||
+        (Object.hasOwn(groups, mode) && groups[mode].includes(id)))
+    );
+  }
   const assertLive = () => {
     check();
     if (
@@ -144,13 +166,35 @@ export async function runPlan({
       throw new TaskError("游戏日未同步，已停止");
     serverDay = day;
     assertLive();
+    const prior = view ?? previous;
     view = snapshot(role, config, now());
+    if (prior?.roleId === actual) {
+      for (const [id, entry] of Object.entries(prior.passes ?? {})) {
+        if (
+          entry?.at &&
+          (id === "pass-weekly"
+            ? inWeek(Math.floor(entry.at / 1000), now())
+            : gameDay(entry.at) === started)
+        )
+          view.passes[id] = entry;
+      }
+    }
     report(view, results);
     return role;
   }
   const state = (id) => view.states.find((t) => t.condition === id);
-  function result(id, status, note) {
+  function result(id, status, note, missions) {
     results[id] = { status, note };
+    if (eventIds.includes(id) || id === "pass-weekly") {
+      if (status === "running") delete view.passes[id];
+      else
+        view.passes[id] = {
+          status,
+          note,
+          at: now(),
+          ...(missions?.length ? { missions } : {}),
+        };
+    }
     report(view, results);
   }
   async function step(id, execute) {
@@ -173,7 +217,7 @@ export async function runPlan({
   if (mode === "sync") return { view, results };
   // A configuration change must never raise the limits of an existing authorization.
   for (const goal of goals)
-    if (state(goal.condition)?.required !== goal.count)
+    if (active(goal.id) && state(goal.condition)?.required !== goal.count)
       throw new TaskError("官方任务目标已变更，请先复核计划");
   async function spend(key, amount, cmd, params) {
     const rule = costs.find((c) => c.id === key);
@@ -341,28 +385,71 @@ export async function runPlan({
         await send("task_claimdailyreward", { rewardId: 0 });
         await read();
       }
+      const ok = view.daily?.unclaimed.length === 0;
+      result(
+        "points",
+        ok ? "completed" : "deferred",
+        ok ? "已核对日活跃档位" : "日活跃档位待核对",
+      );
+    });
+  if (active("weekly-points"))
+    await step("weekly-points", async () => {
+      const stamp = role.dailyTask.weekTime;
+      let claimed = 0;
       for (const rewardId of view.weekly?.unclaimed ?? []) {
         if (!view.weekly?.unclaimed.includes(rewardId)) continue;
         await send("task_claimweekreward", { rewardId });
         await read();
+        if (
+          stamp !== role.dailyTask.weekTime ||
+          !view.weekly?.tiers.some((t) => t.id === rewardId && t.claimed)
+        )
+          return result(
+            "weekly-points",
+            "deferred",
+            "周积分领奖未确认，请重新同步",
+          );
+        claimed++;
       }
-      const ok = [view.daily, view.weekly].every(
-        (t) => t?.unclaimed.length === 0,
-      );
+      const ok = view.weekly?.unclaimed.length === 0;
       result(
-        "points",
+        "weekly-points",
         ok ? "completed" : "deferred",
-        ok ? "已核对达标档位" : "部分档位待核对",
+        ok
+          ? claimed
+            ? `已核实领取 ${claimed} 档周奖励`
+            : "本周暂无可领档位"
+          : "周积分状态待核对",
       );
     });
+  const write = inspectOnly
+    ? () => {
+        throw new TaskError("只读核对期间不能领奖");
+      }
+    : send;
   for (const { id } of extras) {
-    if (!active(id) || id === "points") continue;
+    if (!active(id) || id === "points" || id === "weekly-points") continue;
     await step(id, async () => {
+      if (id === "peach" || id === "pass-weekly") {
+        if (id === "peach" && !positiveId(role.legionId))
+          return result(id, "skipped", "未确认俱乐部资格");
+        const action = id === "peach" ? peachRewards : weeklyPass;
+        const outcome = await action({
+          read: send,
+          write,
+          now,
+          config: raw,
+          role,
+          inspectOnly,
+        });
+        return result(id, outcome.status, outcome.reason, outcome.missions);
+      }
       const task = periodic.find((t) => t.id === id);
       if (task) {
         const outcome = await task.run({
           read: send,
-          write: send,
+          write,
+          inspectOnly,
           now,
           readRole: read,
           loadConfig: () => raw,
@@ -399,6 +486,13 @@ export async function runPlan({
       if (id === "camp") {
         if (!role.legionId || role.legionId === "0")
           return result(id, "skipped", "未确认俱乐部资格");
+        if (inspectOnly) {
+          const outcome = summarizeCamp(
+            (await send("club_getinfo")).siege,
+            now(),
+          );
+          return result(id, outcome.status, outcome.reason);
+        }
         const { claimed } = await runCampChallenge({
           now,
           rewardsOnly: true,

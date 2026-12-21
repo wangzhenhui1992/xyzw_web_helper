@@ -1,5 +1,6 @@
+import { peachRewards } from "@/tasks/cycles";
 import { HERO_DICT } from "@/utils/HeroList";
-import { PEACH_TASKS } from "@/utils/PeachTaskIds";
+import { loadPeriodicTaskConfig } from "@/utils/periodicTaskConfig";
 
 /**
  * 开箱、钓鱼、招募类任务
@@ -567,163 +568,32 @@ export function createTasksItem(deps) {
 
         await ensureConnection(tokenId);
 
-        const res = await tokenStore.sendMessageWithPromise(
-          tokenId,
-          "legion_getpayloadtask",
-          {},
-          5000,
-        );
-
-        const payloadTask = res?.payloadTask || res?.data?.payloadTask;
-
-        if (payloadTask && payloadTask.taskMap) {
-          const taskMap = payloadTask.taskMap;
-          const tasks = [];
-          Object.values(taskMap).forEach((item) => {
-            const availableTasks = PEACH_TASKS.filter(
-              (t) =>
-                t.type === item.typ &&
-                item.progress >= t.target &&
-                item.claimedProgress < t.target,
-            );
-            tasks.push(...availableTasks);
-          });
-
-          let claimedCount = 0;
-
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `${token.name} 获取到 ${tasks.length} 个任务奖励`,
-            type: "info",
-          });
-
-          for (const task of tasks) {
-            if (shouldStop.value) break;
-            // status not reliable or not present, try claim all
-            try {
-              const claimRes = await tokenStore.sendMessageWithPromise(
-                tokenId,
-                "legion_claimpayloadtask",
-                { taskId: task.id },
-                5000,
-              );
-              const ok = claimRes && claimRes.payloadTask;
-              if (ok) {
-                claimedCount++;
-                addLog({
-                  time: new Date().toLocaleTimeString(),
-                  message: `${token.name} 领取${task.desc}任务奖励成功`,
-                  type: "success",
-                });
-              }
-            } catch (err) {
-              // ignore
-            }
-            await new Promise((r) => setTimeout(r, delayConfig.action));
-          }
-
-          // Check and claim point rewards (Moved out of loop to ensure execution)
-          try {
-            const progressMapres = await tokenStore.sendMessageWithPromise(
-              tokenId,
-              "legion_getpayloadtask",
-              {},
-              5000,
-            );
-
-            if (progressMapres && progressMapres.payloadTask) {
-              const legionPoint = progressMapres.payloadTask.legionPoint || 0;
-              const selfPoint = progressMapres.payloadTask.selfPoint || 0;
-              // progressMap key might be string or number, handle both safely
-              const progressMap = progressMapres.payloadTask.progressMap || {};
-              const taskGroupprogressMap =
-                progressMap[1] || progressMap["1"] || 0;
-              const selfPointprogressMap =
-                progressMap[2] || progressMap["2"] || 0;
-
-              // Club Rewards - Claim all if progress is greater than claimed progress
-              if (
-                legionPoint > taskGroupprogressMap &&
-                taskGroupprogressMap < 25
-              ) {
-                try {
-                  await tokenStore.sendMessageWithPromise(
-                    tokenId,
-                    "legion_claimpayloadtaskprogress",
-                    { taskGroup: 1 },
-                    5000,
-                  );
-                  addLog({
-                    time: new Date().toLocaleTimeString(),
-                    message: `${token.name} 领取俱乐部任务奖励 (当前积分: ${legionPoint})`,
-                    type: "success",
-                  });
-                  await new Promise((r) => setTimeout(r, 1000));
-                } catch (e) {
-                  addLog({
-                    time: new Date().toLocaleTimeString(),
-                    message: `${token.name} 领取俱乐部任务奖励失败: ${e.message}`,
-                    type: "error",
-                  });
-                }
-              }
-
-              // Personal Rewards - Claim all if progress is greater than claimed progress
-              if (
-                selfPoint > selfPointprogressMap &&
-                selfPointprogressMap < 25
-              ) {
-                try {
-                  await tokenStore.sendMessageWithPromise(
-                    tokenId,
-                    "legion_claimpayloadtaskprogress",
-                    { taskGroup: 2 },
-                    5000,
-                  );
-                  addLog({
-                    time: new Date().toLocaleTimeString(),
-                    message: `${token.name} 领取个人任务奖励 (当前积分: ${selfPoint})`,
-                    type: "success",
-                  });
-                  await new Promise((r) => setTimeout(r, 1000));
-                } catch (e) {
-                  addLog({
-                    time: new Date().toLocaleTimeString(),
-                    message: `${token.name} 领取个人任务奖励失败: ${e.message}`,
-                    type: "error",
-                  });
-                }
-              }
-            }
-          } catch (err) {
-            console.error("领取蟠桃园积分奖励异常:", err);
-            addLog({
-              time: new Date().toLocaleTimeString(),
-              message: `${token.name} 领取积分奖励异常: ${err.message}`,
-              type: "error",
-            });
-          }
-
-          if (claimedCount === 0) {
-            addLog({
-              time: new Date().toLocaleTimeString(),
-              message: `${token.name} 没有可领取的任务奖励`,
-              type: "info",
-            });
-          }
-        } else {
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `${token.name} 未获取到任务奖励列表`,
-            type: "warning",
-          });
-        }
-
-        tokenStatus.value[tokenId] = "completed";
+        const config = await loadPeriodicTaskConfig();
+        const send = async (command, args = {}) => {
+          if (shouldStop.value) throw new Error("已停止");
+          const response = await tokenStore.sendMessageWithPromise(
+            tokenId,
+            command,
+            args,
+            5000,
+          );
+          await new Promise((resolve) =>
+            setTimeout(resolve, delayConfig.action),
+          );
+          return response;
+        };
+        const outcome = await peachRewards({
+          read: send,
+          write: send,
+          config,
+          now: Date.now,
+        });
+        const uncertain = outcome.status === "deferred";
+        tokenStatus.value[tokenId] = uncertain ? "failed" : "completed";
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: `${token.name} === 领取蟠桃园任务奖励完成 ===`,
-          type: "success",
+          message: `${token.name} 蟠桃大会 · ${outcome.reason}`,
+          type: uncertain ? "warning" : "success",
         });
       } catch (error) {
         console.error(error);

@@ -7,7 +7,7 @@
           ><NIcon :size="16"><CalendarOutline /></NIcon>{{ dateLabel }}</span
         >
       </div>
-      <div class="tools">
+      <div v-if="!scope" class="tools">
         <template v-if="rows.length">
           <button class="btn" @click="run(targets, 'sync')">
             <NIcon :size="16"><RefreshOutline /></NIcon>同步进度
@@ -25,7 +25,7 @@
     <div v-if="unreachable" class="server-warning warn">
       托管服务连接异常，当前为上次同步结果。请检查服务后再试。
     </div>
-    <div v-if="rows.length" class="stats">
+    <div v-if="rows.length && !scope" class="stats">
       <section class="sheet metric">
         <div
           class="progress-ring"
@@ -57,7 +57,7 @@
         </div>
       </section>
     </div>
-    <section v-else class="welcome">
+    <section v-else-if="!scope" class="welcome">
       <div>
         <span class="eyeline">多角色日常</span>
         <h2>把每天的任务放在一张表里</h2>
@@ -212,7 +212,7 @@
                     >
                       {{
                         r.plan.enabled
-                          ? nextSlot(r.plan.times, now)
+                          ? nextSlot(r.plan, now)
                           : r.managed
                             ? "已暂停"
                             : "设置托管"
@@ -277,6 +277,18 @@
           </footer>
         </template>
       </template>
+      <CycleBoard
+        v-else-if="scope"
+        :key="scope"
+        :scope="scope"
+        :rows="rows"
+        :now="now"
+        @sync="run"
+        @run="confirmRun"
+        @plan="inspect($event, 'plan')"
+        @play="play"
+        @stop="cancel"
+      />
       <TaskCatalog v-else-if="tab === '任务图鉴'" :now="now" />
       <template v-else>
         <div v-if="!runs.length" class="blank">
@@ -515,6 +527,7 @@ import {
 import { useDialog, useMessage } from "naive-ui";
 import { computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import CycleBoard from "@/components/Today/CycleBoard.vue";
 import PondScene from "@/components/Today/PondScene.vue";
 import RolePlan from "@/components/Today/RolePlan.vue";
 import TaskCatalog from "@/components/Today/TaskCatalog.vue";
@@ -574,7 +587,14 @@ const bonus = [
     "钻石宝箱 ×1",
   ],
 ];
-const tabs = ["角色进度", "任务图鉴", "执行记录"];
+const tabs = ["角色进度", "本周任务", "限时活动", "任务图鉴", "执行记录"];
+const scope = computed(() =>
+  tab.value === "本周任务"
+    ? "weekly"
+    : tab.value === "限时活动"
+      ? "events"
+      : "",
+);
 const tab = ref(tabs[0]);
 const query = ref("");
 const filters = ["全部状态", "未同步", "未达标", "待领取", "已托管", "需处理"];
@@ -664,6 +684,14 @@ function caption(r, g) {
         : `${s.progress}/${s.required}`;
 }
 function taskName(key) {
+  const groups = {
+    weekly: "补领本周奖励",
+    events: "补领活动奖励",
+    "weekly-sync": "同步周任务",
+    "events-sync": "同步活动",
+    "weekly-points": "领取周活跃奖励",
+  };
+  if (Object.hasOwn(groups, key)) return groups[key];
   if (key === "all") return "按计划补做";
   if (key === "sync") return "同步进度";
   if (key.startsWith("claim-")) return `领取任务积分 #${key.slice(6)}`;
@@ -1177,7 +1205,12 @@ footer {
     display: none;
   }
   .tabs {
-    gap: 18px;
+    width: 100%;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    gap: 5px;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
   .tabs button {
     height: 54px;
@@ -1294,7 +1327,13 @@ footer {
     padding: 10px 8px;
   }
   .tabs {
-    gap: 14px;
+    gap: 4px;
+  }
+  .tabs button {
+    font-size: 13px;
+  }
+  .tabs span {
+    display: none;
   }
   .title {
     flex-wrap: wrap;

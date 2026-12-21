@@ -110,6 +110,8 @@ async function claimWeirdTowerFree(ctx) {
     return result("skipped", "怪异寻宝未开放");
   if (before.freeEnergy === 0)
     return result("skipped", "怪异寻宝暂无累计免费能量");
+  if (ctx.inspectOnly)
+    return result("claimable", `可领 ${before.freeEnergy} 点免费能量`);
   await ctx.write("mergebox_claimfreeenergy", { actType: 1 });
   const after = mergeBoxState(
     await ctx.read("mergebox_getinfo", { actType: 1 }),
@@ -164,6 +166,7 @@ async function claimLegacyHangUp(ctx) {
   // LegacyMainPanel uses milliseconds for begin/speed, seconds for minDreamDustCollect.
   if (elapsed < minCollect * 1000 || elapsed < level.produceSpeed)
     return result("skipped", "功法探索尚在领取冷却或未产出残卷");
+  if (ctx.inspectOnly) return result("claimable", "已产出残卷，可领取");
   const response = await ctx.write("legacy_claimhangup");
   const after = legacyState(await ctx.read("legacy_getinfo"));
   const hasReward =

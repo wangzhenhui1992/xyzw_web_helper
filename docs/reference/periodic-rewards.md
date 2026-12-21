@@ -40,6 +40,16 @@
 
 当前 `DailyTaskModule` 使用 `weekPoint` 和 `weekReward` 构建 `WeekLimitConf` 奖励链，并调用 `TaskService.claimWeekReward({ rewardId })`。仅领取积分已达标且尚未领取的档位。
 
+## 多角色周任务与活动
+
+2026-12-21 对照[配置与奖励来源](game-action-reward-catalog.md#周常和限时活动的补充核对)、仓库已有消息映射和游戏功能调用，整理以下核对路径。配置表和界面展示可离线复核。响应字段是当前实现的预期结构，测试采用合成数据，尚需在本服核实对应活动、字段类型、开服条件和到账结果。
+
+- `weekly-sync` 和 `events-sync` 只读。按组补领 `weekly` 或 `events` 时，`src/tasks/run.js` 只调度该组已启用的免费任务，重新读取角色身份、游戏日和进度。周活跃校验 `dailyTask.weekTime` 在北京时间本周一零点至当前时间内。过期或未知周状态不用于发奖。
+- `src/tasks/cycles.js` 的通行证周任务先取 `activity_get` 的 `activity.warOrderActivityInfo`，与 `BattlePassMissionConf` 的周任务活动 ID 取交集，再用 `activity_warorderget { actId }` 查询 `activity.warOrderActivityInfo[actId]`。仅在 `weekTime` 属于本周、`complete[missionId]` 已达 `completeValue` 且尚未领取时发送 `activity_warordertaskclaim { actId, missionId }`。再读同一活动，同一周标记下 `taskClaimed[missionId] === true` 才计入已领。周任务明细展示最后一次查询的计数和领取标记。任务名按本次核对的条件编号显示，未知条件保留任务 ID。经验数取配置值，不代做消耗任务或购买通行证。
+- 蟠桃大会查询 `legion_getpayloadtask` 的 `payloadTask`。按 `taskMap` 各项的 `typ` 匹配 `PayLoadTasks.payLoadTaskType`，满足 `claimedProgress < taskPara <= progress` 才发送 `legion_claimpayloadtask { taskId }`。积分按 `legionPoint`（组 1）和 `selfPoint`（组 2）对照 `PayLoadTaskProgress.taskPointRequire`，超过 `progressMap[组号]` 的达标档可发送 `legion_claimpayloadtaskprogress { taskGroup }`。每次发出后重读状态，检查同类任务的已领进度或对应积分组的标记。跨周、俱乐部标记改变或回读不明确时停止该项。批量工具和工作台共用这段逻辑。
+- 篝火营地只读同步核对 `club_getinfo` 的 `siege`，声望看 `level` 与 `levelReward`，当日任务看 `taskResetTime`、`taskProgress` 和 `taskClaimedMap`。执行时沿用营地仅领奖模式。怪异寻宝、怪异塔和功法探索用下文对应玩法的时间窗和领取条件，只读时在发送领取命令前返回可领状态。
+- 轮换周与十殿的手动核对标记独立保存在本机。调度器不读取这些标记，也不根据赛程快照判断角色已达标。
+
 ## 深海灯神每周免费扫荡
 
 任务 ID：`deep-sea`。实现见 `src/utils/periodicResourceTasks.js`。

@@ -20,7 +20,7 @@
       />
     </div>
     <p class="muted source">
-      收录 {{ catalog.length }} 组动作、{{ tierCount }} 档奖励 · 赛程 71fa9 ·
+      收录 {{ source.length }} 组动作、{{ tierCount }} 档奖励 · 赛程 71fa9 ·
       北京时间 · 展开查看条件和档位，活动以本服为准。
     </p>
     <div class="catalog-row heading">
@@ -33,7 +33,22 @@
           <b>{{ row.title }}</b>
           <div class="muted">{{ row.action }}</div>
         </div>
-        <span>{{ row.timing }}</span>
+        <span>
+          <template v-if="scope === 'events'">
+            <span
+              class="tag"
+              :class="{
+                good: row.window.order === 0,
+                info: row.window.order === 1,
+              }"
+              >{{ row.window.label }}</span
+            >
+            <span v-if="row.window.text" class="slot-time">{{
+              row.window.text
+            }}</span>
+          </template>
+          <span>{{ row.timing }}</span>
+        </span>
         <span class="muted">{{ row.reward }}</span>
         <span
           ><span
@@ -87,16 +102,44 @@
 <script setup>
 import { ChevronDownOutline } from "@vicons/ionicons5";
 import { computed, ref } from "vue";
-import { catalog, tierCount, windowFor } from "@/tasks/catalog";
-defineProps({ now: Number });
+import { catalog, cycleWindow, windowFor } from "@/tasks/catalog";
+const props = defineProps({ now: Number, scope: String });
 const filter = ref("全部");
-const groups = ["全部", "每日", "每周", "月度", "其他", "可托管"];
+const groups = computed(() =>
+  props.scope === "weekly"
+    ? ["全部", "可托管", "仅查阅"]
+    : props.scope === "events"
+      ? ["全部", "当期", "下期", "轮换周", "待本服确认", "可托管"]
+      : ["全部", "每日", "每周", "月度", "其他", "可托管"],
+);
 const query = ref("");
+const source = computed(() =>
+  props.scope === "weekly"
+    ? catalog.filter((r) => r.weekly)
+    : props.scope === "events"
+      ? catalog
+          .filter((r) => r.event)
+          .map((r) => ({ ...r, window: cycleWindow(r.code, props.now) }))
+          .sort(
+            (a, b) =>
+              a.window.order - b.window.order ||
+              (a.window.order === 0
+                ? a.window.end - b.window.end
+                : a.window.start - b.window.start),
+          )
+      : catalog,
+);
+const tierCount = computed(() =>
+  source.value.reduce((n, r) => n + r.tiers.length, 0),
+);
 const filtered = computed(() =>
-  catalog.filter(
+  source.value.filter(
     (r) =>
       (filter.value === "全部" ||
         r.group === filter.value ||
+        r.window?.label === filter.value ||
+        (filter.value === "轮换周" && r.period === "轮换周") ||
+        (filter.value === "仅查阅" && r.kind === "仅查阅") ||
         (filter.value === "可托管" && r.kind !== "仅查阅")) &&
       Object.values(r)
         .join(" ")
@@ -106,6 +149,15 @@ const filtered = computed(() =>
 );
 </script>
 <style scoped>
+.slot-time {
+  display: block;
+  margin: 4px 0;
+  color: var(--teal);
+  font-variant-numeric: tabular-nums;
+}
+.catalog-row .tag + span:not(.slot-time) {
+  margin-left: 6px;
+}
 .filters {
   padding: 18px 22px 10px;
 }

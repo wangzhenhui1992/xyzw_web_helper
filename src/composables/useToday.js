@@ -3,7 +3,7 @@ import { computed, inject, onUnmounted, ref } from "vue";
 import { useTokenStore } from "@/stores/tokenStore";
 import { api, knownRole, session } from "@/tasks/api";
 import { gameConfig } from "@/tasks/config.js";
-import { defaults, gameDay, goals } from "@/tasks/plan.js";
+import { defaults, gameDay, goals, isSync, weekStart } from "@/tasks/plan.js";
 import { runPlan, TaskError } from "@/tasks/run.js";
 import { runWithDailyTaskLock } from "@/utils/dailyTaskState.js";
 
@@ -37,7 +37,7 @@ export function useToday() {
   }, 5000);
   const local = ref(
     localCache()
-      .filter((r) => r.day === day.value)
+      .filter((r) => r.start >= weekStart(now.value))
       .map((r) =>
         r.status === "running"
           ? { ...r, status: "failed", note: "网页已关闭，请重新同步" }
@@ -74,6 +74,11 @@ export function useToday() {
           ? row.view
           : null
         : history.find((r) => r.view)?.view;
+      const weekView =
+        view ||
+        (row.managed
+          ? row.weekView
+          : local.value.find((r) => r.id === id && r.view)?.view);
       const done = goals.filter((goal) =>
         ["claimable", "claimed"].includes(goalState({ view }, goal)?.status),
       ).length;
@@ -105,6 +110,7 @@ export function useToday() {
       return {
         ...row,
         view,
+        weekView: weekView?.updated >= weekStart(now.value) ? weekView : null,
         done,
         unclaimed,
         history,
@@ -172,6 +178,7 @@ export function useToday() {
           plan: defaults(),
           mode,
           config: raw,
+          previous: row.weekView,
           check,
           session: {
             battleVersion: battleVersion || store.getBattleVersion(),
@@ -197,7 +204,7 @@ export function useToday() {
       )
         ? "partial"
         : "done";
-      log.note = mode === "sync" ? "进度已同步" : "本轮核对结束";
+      log.note = isSync(mode) ? "进度已同步" : "本轮核对结束";
     } catch (e) {
       log.status = pending.value.has(id) ? "failed" : "stopped";
       log.note =

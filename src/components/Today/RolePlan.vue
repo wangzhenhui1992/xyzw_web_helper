@@ -66,9 +66,9 @@
         个时间点。错过多轮只补一次，前台使用时顺延。暂停定时后仍可手动执行。
       </p>
       <section>
-        <h3>免费任务与领奖</h3>
+        <h3>每日免费任务与领奖</h3>
         <div class="choices">
-          <label v-for="t in options" :key="t.id"
+          <label v-for="t in daily" :key="t.id"
             ><input v-model="draft.tasks" type="checkbox" :value="t.id" />{{
               t.name
             }}{{
@@ -79,6 +79,42 @@
         <p class="muted">
           登录随连接完成。黑市购买保留手动操作。竞技场按当前阵容在 06:00–22:00
           内补场。
+        </p>
+      </section>
+      <section>
+        <h3>本周任务</h3>
+        <div class="choices">
+          <label v-for="t in weekly" :key="t.id"
+            ><input v-model="draft.tasks" type="checkbox" :value="t.id" />{{
+              t.name
+            }}</label
+          >
+        </div>
+        <p class="muted">
+          以下日期只限制定时领取周奖励、深海免费扫荡和通行证周任务，手动补领不受影响。
+        </p>
+        <div class="tools weekdays">
+          <label
+            v-for="(name, i) of ['一', '二', '三', '四', '五', '六', '日']"
+            :key="name"
+            ><input
+              v-model="draft.weekdays"
+              type="checkbox"
+              :value="i + 1"
+            />周{{ name }}</label
+          >
+        </div>
+        <div v-if="!draft.weekdays.length" class="muted">请至少选一天。</div>
+        <h3>活动奖励</h3>
+        <div class="choices">
+          <label v-for="t in events" :key="t.id"
+            ><input v-model="draft.tasks" type="checkbox" :value="t.id" />{{
+              t.name
+            }}</label
+          >
+        </div>
+        <p class="muted">
+          按开放状态核对免费奖励。不会自动购买、参赛或消耗活动道具。
         </p>
       </section>
       <section>
@@ -136,7 +172,14 @@ import { ShieldCheckmarkOutline } from "@vicons/ionicons5";
 import { useMessage } from "naive-ui";
 import { ref, watch } from "vue";
 import { api, session } from "@/tasks/api";
-import { costs, options, validPlan } from "@/tasks/plan";
+import {
+  costs,
+  defaults,
+  eventIds,
+  options,
+  validPlan,
+  weeklyIds,
+} from "@/tasks/plan";
 const props = defineProps({
   row: { type: Object, required: true },
   connect: Function,
@@ -145,7 +188,22 @@ const props = defineProps({
 });
 const emit = defineEmits(["saved"]);
 const message = useMessage();
-const draft = ref(JSON.parse(JSON.stringify(props.row.plan)));
+const daily = options.filter(
+  (t) => !weeklyIds.includes(t.id) && !eventIds.includes(t.id),
+);
+const weekly = options.filter((t) => weeklyIds.includes(t.id));
+const events = options.filter((t) => eventIds.includes(t.id));
+const copyPlan = () => {
+  const old = JSON.parse(JSON.stringify(props.row.plan));
+  if (
+    !old.weekdays &&
+    old.tasks.includes("points") &&
+    !old.tasks.includes("weekly-points")
+  )
+    old.tasks.push("weekly-points");
+  return { ...defaults(), ...old };
+};
+const draft = ref(copyPlan());
 const saving = ref(false);
 const consent = ref(false);
 const renew = ref(false);
@@ -161,7 +219,7 @@ async function submit(action) {
   try {
     if (action === "authorize") {
       await props.authorize(props.row);
-      draft.value = JSON.parse(JSON.stringify(props.row.plan));
+      draft.value = copyPlan();
       draft.value.enabled = false;
       renew.value = false;
       consent.value = false;
@@ -187,6 +245,7 @@ async function submit(action) {
   padding-top: 18px;
   margin: 20px 0;
 }
+.weekdays,
 .times,
 .choices,
 .cost {

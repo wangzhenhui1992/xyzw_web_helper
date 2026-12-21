@@ -20,7 +20,8 @@ export const goals = [
 }));
 
 export const extras = [
-  ["points", "日周积分宝箱", "P02", "领取已达标的每日、每周档位"],
+  ["points", "日活跃宝箱", "P02", "领取已达标的每日积分和宝箱"],
+  ["weekly-points", "周活跃宝箱", "P03", "仅领取本周已达标的宝箱"],
   ["signin", "福利签到", "B27", "按当期累计签到档发放"],
   ["club", "俱乐部签到", "C01", "仅限已加入俱乐部的角色"],
   ["camp", "篝火营地领奖", "C15", "仅收已达成任务和声望奖励，不发起挑战"],
@@ -31,6 +32,13 @@ export const extras = [
   ["mail", "邮件附件", "B33", "领取已送达的普通附件"],
   ["tickets", "灯神扫荡券", "B19", "已解锁时每日最多领 3 张"],
   ["sweeps", "四阵营灯神", "B21", "只扫荡已通关且免费次数可用的阵营"],
+  [
+    "pass-weekly",
+    "通行证周任务",
+    "A13",
+    "只领当期已达标的周任务经验，不购买或抽奖",
+  ],
+  ["peach", "蟠桃大会领奖", "C13", "核对个人和俱乐部任务及双方积分奖励"],
   ["deep-sea", "深海灯神", "B23", "周一刷新，核对本周首次免费扫荡"],
   ["weird-tower-free", "怪异寻宝", "A09", "当期累计的免费能量"],
   ["weird-tower-tasks", "怪异塔任务", "A08", "当期个人与军团达标奖"],
@@ -63,6 +71,7 @@ export const defaults = () => ({
   times: ["08:00", "20:30"],
   tasks: options.map((t) => t.id),
   spend: [],
+  weekdays: [1, 2, 3, 4, 5, 6, 7],
 });
 export function validPlan(plan) {
   const valid = (list, all) =>
@@ -79,6 +88,11 @@ export function validPlan(plan) {
     ) &&
     new Set(plan.times).size === plan.times.length &&
     valid(plan.tasks, options) &&
+    (plan.weekdays === undefined ||
+      (Array.isArray(plan.weekdays) &&
+        plan.weekdays.length > 0 &&
+        new Set(plan.weekdays).size === plan.weekdays.length &&
+        plan.weekdays.every((d) => Number.isInteger(d) && d >= 1 && d <= 7))) &&
     valid(plan.spend, costs) &&
     (!plan.spend.includes("recruit") || plan.tasks.includes("4")) &&
     (plan.tasks.length > 0 || plan.spend.includes("box"))
@@ -88,12 +102,58 @@ export function validPlan(plan) {
 export const gameTime = (now) => new Date(now + 28800000).toISOString();
 export const gameDay = (now) => gameTime(now).slice(0, 10);
 export const clock = (now) => gameTime(now).slice(11, 16);
-export function nextSlot(times, now) {
-  const next = times.toSorted().find((t) => t > clock(now));
-  return next || `明天 ${times.toSorted()[0]}`;
+export function scheduledToday(plan, now) {
+  return (
+    !plan.weekdays ||
+    plan.weekdays.includes(gameWeekday(now)) ||
+    plan.spend.length > 0 ||
+    plan.tasks.some((id) => !weeklyIds.includes(id))
+  );
+}
+export function nextSlot(plan, now) {
+  const times = plan.times.toSorted();
+  for (let days = 0; days <= 7; days++) {
+    const day = now + days * 86400000;
+    if (!scheduledToday(plan, day)) continue;
+    const next = times.find((t) => days > 0 || t > clock(now));
+    if (next)
+      return days === 0
+        ? next
+        : `${days === 1 ? "明天" : gameDay(day).slice(5)} ${next}`;
+  }
+  return "—";
+}
+export const weeklyIds = ["weekly-points", "deep-sea", "pass-weekly"];
+export const eventIds = [
+  "peach",
+  "camp",
+  "weird-tower-free",
+  "weird-tower-tasks",
+  "legacy-hangup",
+];
+export const groups = { weekly: weeklyIds, events: eventIds };
+export const isSync = (mode) =>
+  ["sync", "weekly-sync", "events-sync"].includes(mode);
+export const gameWeekday = (now) => new Date(now + 28800000).getUTCDay() || 7;
+export const weekStart = (now) =>
+  Math.floor((now + 28800000) / 86400000) * 86400000 -
+  28800000 -
+  (gameWeekday(now) - 1) * 86400000;
+export function inWeek(stamp, now) {
+  return (
+    Number.isSafeInteger(stamp) &&
+    stamp > 0 &&
+    stamp * 1000 >= weekStart(now) &&
+    stamp * 1000 <= now
+  );
 }
 export function allowed(plan, id) {
-  if (id === "sync" || id === "all") return true;
+  if (typeof id !== "string") return false;
+  if (isSync(id) || id === "all") return true;
+  if (Object.hasOwn(groups, id))
+    return groups[id].some((t) => allowed(plan, t));
+  if (id === "weekly-points" && !plan.weekdays && plan.tasks.includes("points"))
+    return true;
   if (id === "7") return plan.spend.includes("box");
   return plan.tasks.includes(id);
 }

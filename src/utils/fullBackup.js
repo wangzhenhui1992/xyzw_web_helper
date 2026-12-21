@@ -20,6 +20,7 @@ const BACKUP_VERSION = 1;
 const SKIP_PREFIXES = ["ws_connection_", "bin_data_"];
 const SKIP_KEYS = new Set([
   "xyzw-managed-ids",
+  "xyzw:week-checks:v1",
   "xyzw:local-task-report:v1",
   "activeConnections",
   "multi-game_active_launch_v1",

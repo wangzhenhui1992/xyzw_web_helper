@@ -105,13 +105,23 @@ async function claimWeirdTowerTasks(ctx) {
   let tower = (await ctx.read("evotower_getinfo", {}))?.evoTower;
   let claimed = 0;
   let unknown = false;
+  let ready = 0;
+  let collected = 0;
   for (const task of tasks) {
     const state = taskMaps(tower, task, day);
     if (!state) {
       unknown = true;
       continue;
     }
-    if (state.claimed || state.count < task.taskPara) continue;
+    if (state.claimed) {
+      collected++;
+      continue;
+    }
+    if (state.count < task.taskPara) continue;
+    if (ctx.inspectOnly) {
+      ready++;
+      continue;
+    }
     if (
       gameDate(ctx.now()) !== date ||
       ctx.now() >= schedule.evoTowerEnd * 1000
@@ -137,6 +147,11 @@ async function claimWeirdTowerTasks(ctx) {
     }
     claimed++;
   }
+  if (ctx.inspectOnly)
+    return result(
+      ready ? "claimable" : unknown ? "deferred" : "skipped",
+      `已领 ${collected}/9 · 待领 ${ready}${unknown ? " · 部分待核实" : ""}`,
+    );
   if (unknown) {
     return result("deferred", "部分怪异塔任务状态缺失，已保留待核验", claimed);
   }

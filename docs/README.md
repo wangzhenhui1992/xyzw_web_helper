@@ -22,7 +22,7 @@
 
 - [使用指南索引](guides/README.md)：安装、操作说明及功能文档的入口。
 - [README 使用指南](../README.md#-使用指南)：Token 导入、连接与游戏功能基础说明。
-- [多角色今日进度与后台托管](guides/automation.md)涵盖任务图鉴、同步与补做、单角色授权和私有服务的启动。
+- [多角色今日进度与后台托管](guides/automation.md)涵盖本周任务、限时活动、分组补领、每周执行日、单角色授权和私有服务的启动。
 - [每日任务](guides/daily-tasks.md)：竞技场当天累计三次、只补差及状态说明。
 - [周期奖励与月度核验](guides/periodic-tasks.md)：游戏功能中的当前角色卡片、周常与活动领奖、月度明细，以及批量和独立调用入口。
 
@@ -36,7 +36,7 @@
 - [全游戏模块、动作、奖励与道具总表](reference/game-action-reward-catalog.md)，可按周期筛选动作、查各档奖励，也可按道具反查来源与用途。
 - [批量申请俱乐部协议记录](reference/legion-applyjoin-protocol-note.md)：当前接入方式、命令来源及待实测项。
 - [每日竞技场次数来源](reference/daily-arena-state.md)：当日计数、免费次数、日期判定与验证范围。
-- [周期奖励协议](reference/periodic-rewards.md)：深海周状态、怪异任务、功法挂机与月度自动发奖依据。
+- [周期奖励协议](reference/periodic-rewards.md)：深海周状态、通行证周任务、蟠桃大会、怪异任务、功法挂机与月度自动发奖依据。
 - [Android APK 样本](../AGENTS.md#安卓互通版-apk-参考样本)：版本、下载来源和校验值。
 
 ### 验证报告

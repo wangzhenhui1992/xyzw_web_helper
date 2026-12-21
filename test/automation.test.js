@@ -9,7 +9,13 @@ import { setImmediate } from "node:timers/promises";
 import { createApp } from "../automation/http.js";
 import { createScheduler } from "../automation/scheduler.js";
 import { connect } from "../automation/session.js";
-import { defaults, gameDay, goals, validPlan } from "../src/tasks/plan.js";
+import {
+  defaults,
+  gameDay,
+  goals,
+  nextSlot,
+  validPlan,
+} from "../src/tasks/plan.js";
 import { runPlan } from "../src/tasks/run.js";
 import { g_utils } from "../src/utils/bonProtocol.js";
 
@@ -582,4 +588,295 @@ test("任务图鉴按时间顺序选择下一期，每个赛程有明确的起�
       previous = start;
     }
   }
+});
+
+test("周积分只补本周达标档，跨周旧数据与回读未确认都不会触发下一档", async () => {
+  const { daily, run, raw, count, session } = fixture();
+  raw.WeekLimitConf.push({ id: 2, limit: 200 });
+  daily.weekPoint = 240;
+  daily.weekTime = dayStart - 1;
+  const old = await run({ mode: "weekly-points" });
+  assert.equal(old.view.weekly, null);
+  assert.equal(count("task_claimweekreward"), 0);
+  daily.weekTime = dayStart;
+  const send = session.send;
+  session.send = async (cmd, data) => {
+    const res = await send(cmd, data);
+    if (cmd === "task_claimweekreward") daily.weekReward = {};
+    return res;
+  };
+  const unconfirmed = await run({ mode: "weekly-points" });
+  assert.equal(unconfirmed.results["weekly-points"].status, "deferred");
+  assert.equal(count("task_claimweekreward"), 1);
+  session.send = send;
+  daily.weekReward[1] = true;
+  await run({ mode: "weekly-points" });
+  await run({ mode: "weekly-points" });
+  assert.equal(count("task_claimweekreward"), 2);
+  assert.equal(count("task_claimdailyreward"), 0);
+});
+
+test("周计划按星期执行，不动日常和库存。手动补领奖励不受星期限制", async () => {
+  const { role, session, count, run, calls } = fixture();
+  const plan = {
+    ...defaults(),
+    weekdays: [7],
+    tasks: ["weekly-points", "deep-sea"],
+  };
+  role.genie = { 5: 1 };
+  const send = session.send;
+  session.send = async (cmd, data) => {
+    if (cmd === "genie_sweep") {
+      role.statistics["genie:daily:free:5"] = 1;
+      role.statisticsTime["genie:daily:free:5"] = dayStart + 10;
+    }
+    return send(cmd, data);
+  };
+  await run({ plan, scheduled: true });
+  await run({ plan, mode: "weekly-sync" });
+  assert.ok(calls.every((c) => c.cmd === "role_getroleinfo"));
+  const first = await run({ plan, mode: "weekly" });
+  assert.equal(first.view.deepSea.claimed, true);
+  await run({ plan, mode: "weekly" });
+  assert.equal(count("genie_sweep"), 1);
+  assert.equal(count("task_claimweekreward"), 1);
+  assert.equal(count("task_claimdailypoint"), 0);
+  assert.equal(count("task_claimdailyreward"), 0);
+  assert.equal(count("hero_recruit"), 0);
+  await assert.rejects(run({ plan, mode: "events" }), /启用/);
+  assert.equal(validPlan({ ...plan, weekdays: [7, 7] }), false);
+  assert.equal(validPlan({ ...plan, weekdays: [] }), false);
+  assert.equal(validPlan({ ...plan, weekdays: [8] }), false);
+});
+
+test("跨日保留本周快照与角色计划，周一零点过期。旧版日周宝箱授权可继续用", async (t) => {
+  const { service, advance, count, restart } = backend(t);
+  await service.authorize(credentials);
+  const { id } = credentials;
+  service.configure(id, {
+    enabled: false,
+    times: ["08:00"],
+    tasks: ["points"],
+    spend: [],
+  });
+  service.enqueue(id, "weekly-points");
+  await idle(service);
+  assert.equal(count("task_claimweekreward"), 1);
+  service.configure(id, {
+    ...defaults(),
+    tasks: ["deep-sea"],
+    weekdays: [2, 5],
+  });
+  const db = restart();
+  advance(86400000);
+  const next = db.status().roles[0];
+  assert.equal(next.view, null);
+  assert.deepEqual(next.plan.weekdays, [2, 5]);
+  assert.equal(next.weekView.weekly.points, 100);
+  advance((dayStart + 7 * 86400) * 1000 - (morning + 86400000) - 1);
+  assert.equal(db.status().roles[0].weekView.weekly.points, 100);
+  advance(1);
+  assert.equal(db.status().roles[0].weekView, null);
+});
+
+test("通行证只领本期已达标周任务经验，忽略每日任务、过期通行证及已领取项", async () => {
+  const { raw, session, run, calls } = fixture();
+  raw.BattlePassMissionConf = [
+    { id: 91, actId: 9, periodType: 1, completeValue: 1 },
+    { id: 92, actId: 9, periodType: 2, completeValue: 3, expPoints: 300 },
+    {
+      id: 93,
+      actId: 9,
+      periodType: 2,
+      completeValue: 20,
+      completeCondition: 7,
+      expPoints: 600,
+    },
+    { id: 94, actId: 9, periodType: 2, completeValue: 1 },
+    { id: 81, actId: 8, periodType: 2, completeValue: 1 },
+  ];
+  const info = {
+    weekTime: dayStart,
+    complete: { 91: 1, 92: 3, 93: 2, 94: 1 },
+    taskClaimed: { 94: true },
+  };
+  const send = session.send;
+  const extra = [];
+  session.send = async (cmd, data) => {
+    if (!cmd.startsWith("activity_")) return send(cmd, data);
+    extra.push({ cmd, data });
+    if (cmd === "activity_warordertaskclaim")
+      info.taskClaimed[data.missionId] = true;
+    return { activity: { warOrderActivityInfo: { 9: structuredClone(info) } } };
+  };
+  const sync = await run({ mode: "weekly-sync" });
+  assert.equal(sync.view.passes["pass-weekly"].status, "claimable");
+  const { missions } = sync.view.passes["pass-weekly"];
+  assert.deepEqual(
+    missions.map((m) => m.id),
+    [92, 93, 94],
+  );
+  assert.deepEqual(missions[1], {
+    actId: 9,
+    id: 93,
+    condition: 7,
+    target: 20,
+    progress: 2,
+    claimed: false,
+    exp: 600,
+  });
+  assert.equal(missions[2].claimed, true);
+  assert.ok(
+    extra.every((c) =>
+      ["activity_get", "activity_warorderget"].includes(c.cmd),
+    ),
+  );
+  const take = await run({ mode: "pass-weekly" });
+  assert.match(take.results["pass-weekly"].note, /300/);
+  assert.equal(take.view.passes["pass-weekly"].missions[0].claimed, true);
+  await run({ mode: "pass-weekly" });
+  info.weekTime = dayStart - 5;
+  info.taskClaimed = {};
+  assert.equal(
+    (await run({ mode: "pass-weekly" })).results["pass-weekly"].status,
+    "deferred",
+  );
+  assert.deepEqual(
+    extra
+      .filter((c) => c.cmd === "activity_warordertaskclaim")
+      .map((c) => c.data),
+    [{ actId: 9, missionId: 92 }],
+  );
+  assert.ok(calls.every((c) => c.cmd === "role_getroleinfo"));
+});
+
+function peachFixture() {
+  const f = fixture();
+  f.role.legionId = 712;
+  f.raw.PayLoadTasks = [
+    { Id: 1, payLoadTaskType: 3, taskPara: 1 },
+    { Id: 2, payLoadTaskType: 3, taskPara: 2 },
+  ];
+  f.raw.PayLoadTaskProgress = [1, 2].flatMap((group) =>
+    [5, 10, 15, 20, 25, 30, 35].map((n) => ({
+      payLoadTaskGroup: group,
+      taskPointRequire: n,
+    })),
+  );
+  const data = {
+    taskMap: { 3: { typ: 3, progress: 3, claimedProgress: 1 } },
+    progressMap: { 1: 25, 2: 30 },
+    legionPoint: 35,
+    selfPoint: 35,
+    firstLegionId: 712,
+  };
+  const calls = [];
+  const send = f.session.send;
+  f.session.send = async (cmd, args) => {
+    if (cmd === "role_getroleinfo") return send(cmd, args);
+    calls.push({ cmd, args });
+    if (cmd === "legion_getpayloadtask")
+      return { payloadTask: structuredClone(data) };
+    if (cmd === "legion_claimpayloadtask")
+      data.taskMap[3].claimedProgress = args.taskId;
+    if (cmd === "legion_claimpayloadtaskprogress")
+      data.progressMap[args.taskGroup] += 5;
+    if (cmd === "club_getinfo")
+      return {
+        siege: {
+          level: 2,
+          levelReward: { 1: true },
+          taskResetTime: dayStart,
+          taskClaimedMap: {},
+        },
+      };
+    return {};
+  };
+  return { ...f, data, actions: calls };
+}
+
+test("活动同步严格只读，蟠桃任务与个人及俱乐部奖励补到 35 分且逐次回读", async () => {
+  const { run, actions, data, raw } = peachFixture();
+  raw.EvoTowerScheduleConf = {
+    1: {
+      id: 1,
+      evoGachaStart: dayStart,
+      evoGachaEnd: dayStart + 86400,
+      evoTowerStart: dayStart,
+      evoTowerEnd: dayStart + 86400,
+    },
+  };
+  const snap = await run({ mode: "events-sync" });
+  assert.equal(snap.view.passes.camp.status, "claimable");
+  assert.match(snap.view.passes.peach.note, /待领 4/);
+  assert.ok(
+    actions.every((c) =>
+      ["club_getinfo", "legion_getpayloadtask", "mergebox_getinfo"].includes(
+        c.cmd,
+      ),
+    ),
+  );
+  const plan = { ...defaults(), tasks: ["peach"], spend: ["box"] };
+  const taken = await run({ mode: "events", plan, previous: snap.view });
+  assert.equal(taken.view.passes.camp.status, "claimable");
+  assert.equal(taken.view.passes.peach.status, "completed");
+  assert.deepEqual(data.progressMap, { 1: 35, 2: 35 });
+  await run({ mode: "peach" });
+  assert.deepEqual(
+    actions.filter((c) => c.cmd.startsWith("legion_claim")).map((c) => c.args),
+    [{ taskId: 2 }, { taskGroup: 1 }, { taskGroup: 1 }, { taskGroup: 2 }],
+  );
+  assert.equal(
+    (await run({ mode: "sync", previous: taken.view })).view.passes.peach
+      .status,
+    "completed",
+  );
+});
+
+test("蟠桃奖励状态缺失或回读未确认时停止，未达档位不得提前领取", async () => {
+  const { session, data, run, actions } = peachFixture();
+  data.taskMap = {};
+  data.legionPoint = 29;
+  data.selfPoint = 31;
+  await run({ mode: "peach" });
+  delete data.progressMap;
+  assert.equal((await run({ mode: "peach" })).results.peach.status, "deferred");
+  assert.equal(
+    actions.filter((c) => c.cmd.startsWith("legion_claim")).length,
+    0,
+  );
+  data.progressMap = { 1: 25, 2: 25 };
+  const send = session.send;
+  session.send = async (cmd, args) => {
+    const reply = await send(cmd, args);
+    if (cmd === "legion_claimpayloadtaskprogress") data.progressMap[2] = 25;
+    return reply;
+  };
+  assert.equal((await run({ mode: "peach" })).results.peach.status, "deferred");
+  assert.equal(
+    actions.filter((c) => c.cmd.startsWith("legion_claim")).length,
+    1,
+  );
+});
+
+test("只有周任务的角色在未选中日不登录，下一次执行按所选星期显示", async (t) => {
+  const { service, advance, daily, count } = backend(t);
+  await service.authorize(credentials);
+  const plan = {
+    ...defaults(),
+    enabled: true,
+    tasks: ["weekly-points"],
+    weekdays: [3],
+  };
+  assert.equal(nextSlot(plan, morning), "12-23 08:00");
+  service.configure(credentials.id, plan);
+  service.tick();
+  await idle(service);
+  assert.equal(service.status().runs.length, 0);
+  advance(2 * 86400000);
+  daily.dailyTime += 2 * 86400;
+  service.tick();
+  await idle(service);
+  assert.equal(count("task_claimweekreward"), 1);
+  assert.equal(service.status().runs.length, 1);
 });

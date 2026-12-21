@@ -7,7 +7,10 @@ import {
   clock,
   defaults,
   gameDay,
+  isSync,
+  scheduledToday,
   validPlan,
+  weekStart,
 } from "../src/tasks/plan.js";
 import { getIdentity, runPlan, TaskError } from "../src/tasks/run.js";
 import { connect } from "./session.js";
@@ -128,12 +131,14 @@ export function createScheduler({
   function configure(id, plan) {
     ensureIdle(id);
     requireValue(validPlan(plan), "任务或时间设置无效");
-    const { enabled, times, tasks, spend } = plan;
+    const { enabled, times, tasks, spend, weekdays } = plan;
     requireValue(
       db
         .prepare("UPDATE roles SET plan=? WHERE id=?")
-        .run(encode({ enabled, times: times.toSorted(), tasks, spend }), id)
-        .changes,
+        .run(
+          encode({ enabled, times: times.toSorted(), tasks, spend, weekdays }),
+          id,
+        ).changes,
       "角色未授权",
     );
   }
@@ -220,6 +225,8 @@ export function createScheduler({
       const outcome = await runPlan({
         session: job.session,
         mode,
+        scheduled: Boolean(job.slot),
+        previous: JSON.parse(account.view),
         plan: JSON.parse(account.plan),
         config: raw,
         roleId: account.gameId,
@@ -246,7 +253,7 @@ export function createScheduler({
         pending ? "partial" : "done",
         pending
           ? "部分项目待确认"
-          : mode === "sync"
+          : isSync(mode)
             ? "进度已同步"
             : "本轮核对结束",
       );
@@ -279,7 +286,9 @@ export function createScheduler({
     for (const { id, lastSlot, plan } of db
       .prepare("SELECT id,lastSlot,plan FROM roles ORDER BY rowid")
       .all()) {
-      const { enabled, times } = JSON.parse(plan);
+      const schedule = JSON.parse(plan);
+      const { enabled, times } = schedule;
+      if (!scheduledToday(schedule, now())) continue;
       if (!enabled || jobs.has(id) || inUse(id) || authorizing.has(id))
         continue;
       // Coalesce missed slots into one reconciliation after a restart or foreground session.
@@ -301,6 +310,16 @@ export function createScheduler({
           ...r,
           plan: JSON.parse(r.plan),
           view: view?.day === day ? view : null,
+          weekView:
+            view?.day !== day && view?.updated >= weekStart(now())
+              ? {
+                  roleId: view.roleId,
+                  updated: view.updated,
+                  weekly: view.weekly,
+                  deepSea: view.deepSea,
+                  passes: { "pass-weekly": view.passes?.["pass-weekly"] },
+                }
+              : null,
           held: inUse(r.id),
           busy: jobs.has(r.id),
         };

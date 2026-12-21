@@ -101,6 +101,22 @@ export async function readCampFormation(request, formation, role) {
   };
 }
 
+export function readyCampTasks(siege) {
+  if (!siege?.taskProgress || !siege?.taskClaimedMap) return null;
+  let ready = 0;
+  for (const chain of rewardChains) {
+    for (const id of chain) {
+      if (Object.hasOwn(siege.taskClaimedMap, id)) continue;
+      if (!campGoalReached(siege.taskProgress, id)) break;
+      ready++;
+    }
+  }
+  return ready;
+}
+function campGoalReached(progress, id) {
+  return progress[id === 1 ? 4 : id] >= (id === 1 ? 3 : 1);
+}
+
 async function claimRewards(siege, today, request, log, result) {
   if (
     !siege?.taskResetTime ||
@@ -116,8 +132,7 @@ async function claimRewards(siege, today, request, log, result) {
   for (const chain of rewardChains) {
     for (const confId of chain) {
       if (Object.hasOwn(claimed, confId)) continue;
-      const type = confId === 1 ? 4 : confId;
-      if (!(progress[type] >= (confId === 1 ? 3 : 1))) break;
+      if (!campGoalReached(progress, confId)) break;
       let updated;
       try {
         updated = await request("club_taskclaim", { confId });
