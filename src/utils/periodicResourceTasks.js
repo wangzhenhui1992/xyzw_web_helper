@@ -164,31 +164,71 @@ async function claimLegacyHangUp(ctx) {
   const elapsed = ctx.now() - before.hangUpBeginTime;
   if (elapsed < 0) return result("deferred", "功法探索开始时间晚于当前时间");
   // LegacyMainPanel uses milliseconds for begin/speed, seconds for minDreamDustCollect.
+  const production = {
+    level: before.produceLevelId,
+    capacity: Math.floor((level.produceTimeMax * 1000) / level.produceSpeed),
+    estimated: Math.floor(
+      Math.min(elapsed, level.produceTimeMax * 1000) / level.produceSpeed,
+    ),
+    fullAt: before.hangUpBeginTime + level.produceTimeMax * 1000,
+    season: schedule.id,
+  };
+  const until = schedule.legacyEnd * 1000;
+  const note = `Lv.${production.level} · 预计 ${production.estimated}/${production.capacity} 残卷`;
   if (elapsed < minCollect * 1000 || elapsed < level.produceSpeed)
-    return result("skipped", "功法探索尚在领取冷却或未产出残卷");
-  if (ctx.inspectOnly) return result("claimable", "已产出残卷，可领取");
-  const response = await ctx.write("legacy_claimhangup");
+    return {
+      ...result("skipped", `${note} · 待产出或冷却中`),
+      production,
+      until,
+    };
+  if (ctx.inspectOnly)
+    return { ...result("claimable", note), production, until };
+  if (ctx.now() >= until) return result("deferred", "功法赛季已切换");
+  const response = await ctx.write("legacy_claimhangup", {}, () => {
+    if (ctx.now() >= until) throw new Error("功法赛季已切换");
+  });
   const after = legacyState(await ctx.read("legacy_getinfo"));
-  const hasReward =
-    Array.isArray(response?.reward) &&
-    response.reward.some(
-      (reward) =>
-        reward?.itemId === config.LegacyConstant.dreamDustItemId &&
-        Number.isFinite(reward.value) &&
-        reward.value > 0,
-    );
-  // The client does not implement the server transition. Accept only observable progress.
-  const changed =
+  const itemId = config.LegacyConstant.dreamDustItemId;
+  const amount =
+    count(itemId) && itemId > 0 && Array.isArray(response?.reward)
+      ? response.reward.reduce(
+          (n, r) => (r?.itemId === itemId && count(r.value) ? n + r.value : n),
+          0,
+        )
+      : 0;
+  // A new start alone does not establish what was awarded.
+  const advanced =
     after &&
-    (after.produceItemCnt > before.produceItemCnt ||
-      (hasReward &&
-        (after.hangUpBeginTime === 0 ||
-          after.hangUpBeginTime > before.hangUpBeginTime)));
-  return changed &&
-    after.scheduleId === before.scheduleId &&
-    ctx.now() < schedule.legacyEnd * 1000
-    ? result("completed", "已回读确认功法探索挂机奖励领取", 1)
-    : result("deferred", "功法领取后未确认生产状态变化，等待重新读取");
+    after.hangUpBeginTime > before.hangUpBeginTime &&
+    after.hangUpBeginTime <= ctx.now();
+  if (
+    !after ||
+    after.scheduleId !== before.scheduleId ||
+    ctx.now() >= until ||
+    !(
+      after.produceItemCnt > before.produceItemCnt ||
+      (amount > 0 && (advanced || after.hangUpBeginTime === 0))
+    )
+  ) {
+    return result("deferred", "功法领取后未确认生产状态变化，等待重新读取");
+  }
+  const confirmed = result(
+    "completed",
+    amount > 0 ? `已领残卷 ×${amount}` : "已回读确认功法探索挂机奖励领取",
+    1,
+  );
+  if (advanced && after.produceLevelId === before.produceLevelId) {
+    return {
+      ...confirmed,
+      until,
+      production: {
+        ...production,
+        estimated: 0,
+        fullAt: after.hangUpBeginTime + level.produceTimeMax * 1000,
+      },
+    };
+  }
+  return { ...confirmed, until };
 }
 
 /** Independently callable free reward tasks; the caller owns locking and cancellation. */

@@ -6,6 +6,7 @@ import {
   allowed,
   clock,
   defaults,
+  extraLegacyTimes,
   gameDay,
   isSync,
   scheduledToday,
@@ -131,14 +132,28 @@ export function createScheduler({
   function configure(id, plan) {
     ensureIdle(id);
     requireValue(validPlan(plan), "任务或时间设置无效");
-    const { enabled, times, tasks, spend, weekdays } = plan;
+    const {
+      enabled,
+      times,
+      tasks,
+      spend,
+      weekdays,
+      campSettings,
+      legacyExtra,
+    } = plan;
     requireValue(
-      db
-        .prepare("UPDATE roles SET plan=? WHERE id=?")
-        .run(
-          encode({ enabled, times: times.toSorted(), tasks, spend, weekdays }),
-          id,
-        ).changes,
+      db.prepare("UPDATE roles SET plan=? WHERE id=?").run(
+        encode({
+          enabled,
+          times: times.toSorted(),
+          tasks,
+          spend,
+          weekdays,
+          campSettings,
+          legacyExtra,
+        }),
+        id,
+      ).changes,
       "角色未授权",
     );
   }
@@ -181,7 +196,7 @@ export function createScheduler({
     const job = { id, day, mode, slot };
     db.exec("BEGIN IMMEDIATE");
     try {
-      if (slot)
+      if (slot && mode === "all")
         db.prepare("UPDATE roles SET lastSlot=? WHERE id=?").run(slot, id);
       job.n = db
         .prepare(
@@ -294,7 +309,23 @@ export function createScheduler({
       // Coalesce missed slots into one reconciliation after a restart or foreground session.
       const due = times.filter((t) => t <= clock(now())).at(-1);
       const slot = `${day} ${due}`;
-      if (due && (!lastSlot || slot > lastSlot)) enqueue(id, "all", slot);
+      if (due && (!lastSlot || slot > lastSlot)) {
+        enqueue(id, "all", slot);
+        continue;
+      }
+      if (!schedule.legacyExtra || !schedule.tasks.includes("legacy-hangup"))
+        continue;
+      const collect = extraLegacyTimes.filter((t) => t <= clock(now())).at(-1);
+      if (!collect) continue;
+      // A general run already checks exploration. Do not displace the regular
+      // schedule or replay interrupted collections after restart.
+      const cutoff = Date.parse(`${day}T${collect}:00+08:00`);
+      const ran = db
+        .prepare(
+          "SELECT 1 FROM runs WHERE id=? AND start>=? AND mode IN ('all','legacy-hangup') LIMIT 1",
+        )
+        .get(id, cutoff);
+      if (!ran) enqueue(id, "legacy-hangup", `${day} ${collect}`);
     }
   }
   function status() {

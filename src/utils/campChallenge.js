@@ -159,7 +159,7 @@ async function claimRewards(siege, today, request, log, result) {
   if (!result.claimed) log("今日没有可领取的篝火任务奖励", "info");
 }
 
-function getBattleDay(ms) {
+export function getBattleDay(ms) {
   const day = serverDay(ms);
   const weekday = day.getUTCDay();
   const monday = new Date(day);
@@ -184,6 +184,7 @@ export async function runCampChallenge({
   shouldStop = () => false,
   now = Date.now,
   rewardsOnly = false,
+  challengeOnly = false,
   maxAttacks = Infinity,
   shuffleTargets = false,
 }) {
@@ -322,6 +323,10 @@ export async function runCampChallenge({
       log(`篝火挑战中断：${error.message}`, "error");
       info = await readCamp();
     }
+  }
+  if (challengeOnly) {
+    if (attackError) throw attackError;
+    return result;
   }
   let rewardError;
   try {

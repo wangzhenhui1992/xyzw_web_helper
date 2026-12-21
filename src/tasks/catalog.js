@@ -1,5 +1,7 @@
 import actions from "../../docs/reference/game-catalog/actions.csv?raw";
 import tiers from "../../docs/reference/game-catalog/rewards.csv?raw";
+import { apexScheduleMap, apexStageNames } from "../utils/apexStageMap.js";
+import { campWindow, guessWindows } from "./contestTimes.js";
 import { gameTime, options, weekStart } from "./plan.js";
 import windows from "./windows.json";
 
@@ -41,6 +43,9 @@ const schedule = {
   C13: "比赛日 20:00–20:30",
   C14: "赛期周二至四 10:00–22:00",
   C15: "当期奖励达标后",
+  C17: "淘汰赛开放后至开赛前",
+  C18: "按盐杯各场竞猜起止时间",
+  A14: "基础容量 6 小时 · 已开始探索后累计",
 };
 const rewards = rows(tiers);
 const weeklyCodes = new Set([
@@ -100,7 +105,11 @@ const limits = {
   B31: "只抽已核实的当日免费次数。",
   C13: "只领取已达标的运输任务及个人和俱乐部积分档。赛程表示比赛时间，能否补领以角色状态为准。",
   A13: "仅核对有本周标记的通行证任务，领取已达标的周任务经验。",
+  C14: "逐角色开启。周二至四 10:00–22:00，挑战 10 次或胜 3 场停止。不会购买次数或用道具。",
   C15: "只领取已达标的任务和声望奖励。",
+  C17: "仅在单独开启盐山竞猜后选择助威数较高的一方。已选、平票或数据不完整时跳过，不发起助威或兑换。",
+  C18: "只核对公开赛程内的选队记录，不自动下注。",
+  A14: "只收当季已开启探索的挂机残卷。可独立开启每 6 小时加收，不开箱、不赠送。",
   A09: "仅收取累计免费能量。",
 };
 const automation = new Set([
@@ -137,16 +146,15 @@ export const catalog = rows(actions).map(
             ? "每周 · 以本服重置为准"
             : period),
     tiers: rewards.filter(([key]) => key === code),
-    kind:
-      code === "B08"
-        ? "单独授权"
-        : ["P04", "P05", "P06"].includes(code)
-          ? "只读核对"
-          : limits[code]
-            ? "部分托管"
-            : automation.has(code)
-              ? "可托管"
-              : "仅查阅",
+    kind: ["B08", "C14", "C17"].includes(code)
+      ? "单独授权"
+      : ["P04", "P05", "P06", "C18"].includes(code)
+        ? "只读核对"
+        : limits[code]
+          ? "部分托管"
+          : automation.has(code)
+            ? "可托管"
+            : "仅查阅",
     group:
       period === "日"
         ? "每日"
@@ -158,10 +166,28 @@ export const catalog = rows(actions).map(
   }),
 );
 export const tierCount = rewards.length;
+const guessSlots = guessWindows(apexScheduleMap);
+const campPeriods = windows.ClubWarScheduleConf.windows.map(([a, b]) => [
+  a * 1000,
+  b * 1000,
+]);
 export function cycleWindow(code, now) {
   const entry = Object.entries(windows).find(([, r]) => r.ids.includes(code));
   let slot = entry?.[1].windows.find(([, end]) => end * 1000 > now);
   let source = entry?.[0].split(":")[0];
+  let title;
+  if (code === "C14" || code === "C17") {
+    const current =
+      code === "C14"
+        ? campWindow(campPeriods, now)
+        : guessSlots.find((t) => t.end > now);
+    if (!current) return { label: "无后续赛程", order: 2 };
+    if (code === "C17") {
+      source = "ApexScheduleConf";
+      title = `第${current.round}期 ${apexStageNames[current.stage]?.simpleName ?? "淘汰赛"}`;
+    }
+    slot = [current.start / 1000, current.end / 1000];
+  }
   // A Sunday dream stays open through Monday, across the weekly reset.
   if (["B24", "B25", "B31"].includes(code)) {
     const dream = code !== "B31";
@@ -180,7 +206,8 @@ export function cycleWindow(code, now) {
     start: slot[0],
     end: slot[1],
     source,
-    text: `${format(slot[0])} 至 ${format(slot[1])}`,
+    title,
+    text: `${title ? `${title} · ` : ""}${format(slot[0])} 至 ${format(slot[1])}`,
   };
 }
 export function windowFor(code, now) {

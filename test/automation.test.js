@@ -880,3 +880,344 @@ test("只有周任务的角色在未选中日不登录，下一次执行按所�
   assert.equal(count("task_claimweekreward"), 1);
   assert.equal(service.status().runs.length, 1);
 });
+
+function contestFixture() {
+  const f = fixture();
+  const day = dayStart + 86400;
+  const start = day * 1000;
+  let ms = start + 12 * 3600000;
+  f.daily.dailyTime = day;
+  f.role.legionId = 13;
+  f.raw.ClubWarScheduleConf = {
+    4: { startDate: "2026/12/18", endDate: "2027/01/14" },
+  };
+  f.raw.ClubWarConstantConf = {
+    challengeNum: 10,
+    SuccessfulChallengeNum: 3,
+    matchDayBattleTime: [36000, 79200],
+  };
+  const record = { attackCnt: 0, aSuccessCnt: 0 };
+  const info = {
+    siege: {
+      roleId: 813,
+      attackMap: { 261222: record },
+      level: 0,
+      levelReward: {},
+      taskClaimedMap: {},
+      taskProgress: {},
+      taskResetTime: day,
+    },
+    club: {
+      phase: "261221",
+      oppoMap: {
+        2: { defenders: { 1: { roleId: 800 }, 11: { roleId: 801 } } },
+      },
+      members: { 813: { roleId: 813 } },
+    },
+  };
+  const match = {
+    id: 206,
+    season: 1,
+    round: 8,
+    ApexStage: 8,
+    serverDate: "2026/12/22",
+    fightTime: 68400,
+    endTime: 71100,
+    advanceNum: 2,
+  };
+  f.raw.ApexScheduleConf = {
+    206: match,
+    207: {
+      ...match,
+      id: 207,
+      ApexStage: 9,
+      fightTime: 77400,
+      endTime: 80100,
+      advanceNum: 0,
+    },
+  };
+  f.raw.ApexStageConf = {
+    8: { simpleName: "4强赛" },
+    9: { simpleName: "季军赛" },
+  };
+  const roleInfo = { resetTime: { day: "261222" }, guessMap: {} };
+  const pairs = [
+    [
+      { teamId: 4, cheerCnt: 2 },
+      { teamId: 5, cheerCnt: 2 },
+    ],
+    [{ teamId: 6, cheerCnt: 2 }, { teamId: 7 }],
+    [
+      { teamId: 1, cheerCnt: 2 },
+      { teamId: 2, cheerCnt: 5 },
+    ],
+    [
+      { teamId: 3, cheerCnt: 6 },
+      { teamId: 8, cheerCnt: 4 },
+    ],
+  ];
+  const opts = { confirm: true };
+  const normal = f.session.send;
+  f.session.send = async (cmd, args) => {
+    if (cmd === "role_getroleinfo") return normal(cmd, args);
+    f.calls.push({ cmd, data: args });
+    if (cmd === "club_getinfo") return structuredClone(info);
+    if (cmd === "presetteam_getinfo")
+      return { presetTeamInfo: { 4: { teamInfo: { 0: { heroId: 107 } } } } };
+    if (cmd === "club_attack" && opts.confirm) {
+      record.attackCnt++;
+      record.aSuccessCnt++;
+    }
+    if (cmd === "apex_getroleinfo")
+      return { apexRoleInfo: structuredClone(roleInfo) };
+    if (cmd === "apex_getguesslist")
+      return { apexGuessList: pairs, last: true };
+    if (cmd === "apex_guess" && opts.confirm)
+      (roleInfo.guessMap[ms < start + 68400000 ? 206 : 207] ??= []).push(
+        args.teamId,
+      );
+    if (cmd === "saltcup26_getbetinfo")
+      return {
+        roleData: {
+          betRecord: {
+            901: { a: { pick: 0 }, b: { pick: 2 } },
+            902: { c: { pick: 0 } },
+          },
+        },
+      };
+    return {};
+  };
+  const plan = {
+    ...defaults(),
+    tasks: ["apex-guess", "camp-attack", "camp"],
+    campSettings: {
+      ...defaults().campSettings,
+      campGroup: 2,
+      campFormation: 4,
+    },
+  };
+  return {
+    ...f,
+    day,
+    info,
+    record,
+    roleInfo,
+    opts,
+    plan,
+    at: (h) => {
+      ms = start + h * 3600000;
+    },
+    execute: (mode, patch = {}) =>
+      f.run({ mode, plan, now: () => ms, ...patch }),
+  };
+}
+
+test("挑战和竞猜默认关闭，活动同步查资格和名额，补领奖励不触发出战和选队", async () => {
+  const f = contestFixture();
+  for (const id of ["camp-attack", "apex-guess"]) {
+    assert.equal(defaults().tasks.includes(id), false);
+    await assert.rejects(f.execute(id, { plan: defaults() }), /启用/);
+  }
+  assert.equal(
+    validPlan({
+      ...f.plan,
+      campSettings: { ...f.plan.campSettings, campFormation: 7 },
+    }),
+    false,
+  );
+  assert.equal(
+    validPlan({
+      ...f.plan,
+      campSettings: { ...f.plan.campSettings, useItem: true },
+    }),
+    false,
+  );
+  const { view } = await f.execute("events-sync", { plan: defaults() });
+  assert.equal(view.passes["camp-attack"].status, "available");
+  assert.match(view.passes["apex-guess"].note, /已猜 0\/2/);
+  assert.equal(view.passes["salt-cup"].status, "skipped");
+  assert.equal(f.count("club_getinfo"), 1);
+  await f.execute("events");
+  assert.equal(f.count("club_attack"), 0);
+  assert.equal(f.count("apex_guess"), 0);
+  assert.equal(f.count("apex_vote"), 0);
+  assert.equal(f.count("saltcup26_getbetinfo"), 0);
+});
+test("营地只打所选组和阵容，特权不提高基础额度，到 3 胜或 10 次即停", async () => {
+  const f = contestFixture();
+  f.role.statisticsTime["paid:car:s"] = f.day + 86400;
+  const round = await f.execute("camp-attack");
+  assert.match(round.results["camp-attack"].note, /已核实 3 次/);
+  assert.equal(f.count("club_attack"), 3);
+  for (const { data } of f.calls.filter((c) => c.cmd === "club_attack")) {
+    assert.equal(data.targetId, 801);
+    assert.equal(data.useItem, false);
+    assert.equal(data.teamSetParams.battleTeam[0], 107);
+  }
+  await f.execute("camp-attack");
+  assert.equal(f.count("club_attack"), 3);
+  f.record.attackCnt = 9;
+  f.record.aSuccessCnt = 0;
+  await f.execute("camp-attack");
+  assert.equal(f.count("club_attack"), 4);
+  assert.equal(f.record.attackCnt, 10);
+});
+test("营地缺失次数、错误角色、赛期变化及未确认回执时不自动追加挑战", async () => {
+  const f = contestFixture();
+  f.info.siege.roleId = 100;
+  await f.execute("camp-attack");
+  f.info.siege.roleId = 813;
+  f.info.siege.attackMap = null;
+  await f.execute("camp-attack");
+  assert.equal(f.count("club_attack"), 0);
+  f.info.siege.attackMap = { 261222: f.record };
+  f.opts.confirm = false;
+  const first = await f.execute("camp-attack");
+  assert.equal(first.results["camp-attack"].status, "deferred");
+  assert.equal(f.count("club_attack"), 1);
+  f.at(22);
+  await f.execute("camp-attack");
+  assert.equal(f.count("club_attack"), 1);
+});
+test("盐山只选未猜且明确领先的队，跳过平票和缺数据，并回读去重", async () => {
+  const f = contestFixture();
+  f.roleInfo.guessMap[206] = ["1"];
+  const result = await f.execute("apex-guess");
+  assert.match(result.results["apex-guess"].note, /2\/2/);
+  await f.execute("apex-guess");
+  assert.deepEqual(
+    f.calls.filter((c) => c.cmd === "apex_guess").map((c) => c.data),
+    [{ teamId: 3 }],
+  );
+  assert.equal(f.count("apex_vote"), 0);
+  f.roleInfo.guessMap = {};
+  f.opts.confirm = false;
+  assert.equal(
+    (await f.execute("apex-guess")).results["apex-guess"].status,
+    "deferred",
+  );
+  assert.equal(f.count("apex_guess"), 2);
+  f.roleInfo.guessMap = null;
+  await f.execute("apex-guess");
+  assert.equal(f.count("apex_guess"), 2);
+});
+test("盐山开赛截止，等前场结束再猜季军赛，排队跨过截止时间时不会选队", async () => {
+  const f = contestFixture();
+  f.at(19);
+  await f.execute("apex-guess");
+  assert.equal(f.count("apex_getroleinfo"), 0);
+  f.at(19.75);
+  await f.execute("apex-guess");
+  assert.deepEqual(f.roleInfo.guessMap[207], [2]);
+  assert.equal(f.count("apex_guess"), 1);
+  f.roleInfo.guessMap = {};
+  await f.execute("apex-guess", {
+    sleep: async () => {
+      if (f.count("apex_getguesslist") === 2) f.at(21.5);
+    },
+  });
+  assert.equal(f.count("apex_guess"), 1);
+});
+test("盐杯按实际赛程只查本场，不沿用最后一条记录或发送选择", async () => {
+  const f = contestFixture();
+  f.raw.FootballMatchScheduleConf = {
+    901: {
+      id: 901,
+      betStart: f.day + 3600,
+      betEnd: f.day + 50000,
+      matchStart: f.day + 50001,
+    },
+  };
+  const snap = await f.execute("events-sync");
+  assert.match(snap.view.passes["salt-cup"].note, /1\/2/);
+  f.at(15);
+  await f.execute("events-sync");
+  assert.equal(f.count("saltcup26_getbetinfo"), 1);
+  assert.equal(f.count("saltcup26_placebet"), 0);
+});
+
+test("功法显示基础容量和实际到账，单独加收跨重启不重跑也不占用日常时段", async (t) => {
+  const { service, raw, session, restart, advance, count, run } = backend(t);
+  raw.LegacyScheduleConf = {
+    11: { id: 11, legacyStart: dayStart, legacyEnd: dayStart + 86400 },
+  };
+  raw.LegacyConstant = { minDreamDustCollect: 60, dreamDustItemId: 37007 };
+  raw.LegacyDreamDustConf = {
+    1: { produceSpeed: 257142, produceTimeMax: 21600 },
+  };
+  const before = {
+    scheduleId: 11,
+    produceLevelId: 1,
+    produceItemCnt: 0,
+    hangUpBeginTime: dayStart * 1000,
+  };
+  const normal = session.send;
+  let collections = 0;
+  session.send = async (cmd, args) => {
+    if (cmd === "legacy_getinfo") return { roleLegacy: { ...before } };
+    if (cmd === "legacy_claimhangup") {
+      collections++;
+      before.produceItemCnt += 84;
+      before.hangUpBeginTime = morning;
+      return { reward: [{ itemId: 37007, value: 84 }] };
+    }
+    return normal(cmd, args);
+  };
+  const snap = await run({ mode: "events-sync" });
+  assert.deepEqual(snap.view.passes["legacy-hangup"].production, {
+    estimated: 84,
+    capacity: 84,
+    fullAt: dayStart * 1000 + 21600000,
+    level: 1,
+    season: 11,
+  });
+  assert.equal(collections, 0);
+  const plan = {
+    ...defaults(),
+    enabled: true,
+    tasks: ["legacy-hangup", "2"],
+    legacyExtra: true,
+    times: ["09:00"],
+  };
+  assert.equal(validPlan({ ...plan, tasks: ["2"] }), false);
+  await service.authorize(credentials);
+  service.configure(credentials.id, plan);
+  service.tick();
+  await idle(service);
+  assert.equal(collections, 1);
+  assert.equal(service.status().runs[0].mode, "legacy-hangup");
+  assert.match(
+    service.status().runs[0].results["legacy-hangup"].note,
+    /已领残卷 ×84/,
+  );
+  assert.equal(count("system_mysharecallback"), 0);
+  const db = restart();
+  db.tick();
+  await idle(db);
+  assert.equal(db.status().runs.length, 1);
+  advance(3600000);
+  db.tick();
+  await idle(db);
+  assert.equal(count("system_mysharecallback"), 1);
+  assert.equal(db.status().runs[0].mode, "all");
+  assert.equal(nextSlot(plan, morning + 3600000), "12:05");
+});
+
+test("盐山记录属于其他角色时不提交，自动出战只执行所选角色的独立开关", async () => {
+  const f = contestFixture();
+  f.roleInfo.roleId = "2222";
+  const plan = { ...f.plan, tasks: ["apex-guess"] };
+  const first = await f.execute("all", { scheduled: true, plan });
+  assert.equal(first.results["apex-guess"].status, "deferred");
+  assert.equal(f.count("apex_guess"), 0);
+  f.roleInfo.roleId = 813;
+  await f.execute("all", { scheduled: true, plan });
+  assert.equal(f.count("apex_guess"), 2);
+  assert.equal(f.count("club_attack"), 0);
+  await f.execute("all", {
+    scheduled: true,
+    plan: { ...plan, tasks: ["camp-attack"] },
+  });
+  assert.equal(f.count("club_attack"), 3);
+  assert.equal(f.count("club_taskclaim"), 0);
+});

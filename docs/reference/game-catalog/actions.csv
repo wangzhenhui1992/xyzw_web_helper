@@ -65,8 +65,8 @@ C10,御马监、后山,捕马、打首领、领取个人与俱乐部档,活动�
 C11,广寒宫,探索、挑战玉兔、领个人或俱乐部奖励,活动期,当期地图、队伍或挑战额度,玉兔箱及分档奖励,查本期个人和俱乐部结算,MoonSelfRewardConf，MoonLegionRewardConf，RabbitBoxConf,10087
 C12,斗战仙台、瑶池仙踪,核对玩法开启、挑战或占点条件,赛程待核,当期场地及角色资格,相关建筑排名配置有军团币；各入口实际档位待核,先确认入口与结算表对应关系,SkyProConf，SkyBuildingReward,10013
 C13,蟠桃大会,完成个人、俱乐部运输及任务积分档,赛程,参赛资格、个人或俱乐部任务目标,任务例：俱乐部参与 1 次得白玉×300；积分奖可含彩玉、招募令,任务奖、个人积分、集体积分各自领,PayLoadTasks，PayLoadTaskProgress,10136
-C14,营地挑战,挑战玩家、宠物或区域怪物,场次,本场次数、阵容、区域和难度,区域进度、怪物或首领奖励,战斗结果按区域、难度和对手记录,ClubWarDanConf，周期盘点,10154
-C15,营地挑战,领取本场任务奖、排名结算,场次,本场任务达标或最终排名,种火石、攻营令旗等；俱乐部和个人名次另结算,13 个任务条件见明细；挑战和控制区域后逐项检查已领奖状态；排名另计,ClubWarTaskConf，ClubWarClubRankRewardConf，ClubWarPersonalRankRewardConf,10154
+C14,篝火营地挑战,挑战玩家、宠物或区域怪物,场次,本场次数、阵容、区域和难度,区域进度、怪物或首领奖励,战斗结果按区域、难度和对手记录,ClubWarDanConf，周期盘点,10154
+C15,篝火营地领奖,领取本场任务奖、排名结算,场次,本场任务达标或最终排名,种火石、攻营令旗等；俱乐部和个人名次另结算,13 个任务条件见明细；挑战和控制区域后逐项检查已领奖状态；排名另计,ClubWarTaskConf，ClubWarClubRankRewardConf，ClubWarPersonalRankRewardConf,10154
 C16,逐鹿盐山,参赛、完成周胜场任务,赛季内周,参赛资格及胜场,例：本周胜出 1 场得盐山金币×10,周任务与赛季排名分开,ApexTaskConf，ApexRankRewardConf,10149
 C17,逐鹿盐山,竞猜、助威、兑换,赛段,可竞猜场次、助威资源或盐山金币,竞猜赛果奖；商店可换成长脆饼、幻彩灵果等,投注对象、结算、商品余量分开核对,ApexStageConf，ApexSupport，ApexShopConf,10149
 C18,盐杯,在开放场次竞猜、核对周积分结算,赛事,该期比赛与竞猜资格,周积分奖依场次；查 WeeklyScoreConf,以当期赛程为准，旧赛程不续排,WeeklyScoreConf，FootballMatchScheduleConf,3000

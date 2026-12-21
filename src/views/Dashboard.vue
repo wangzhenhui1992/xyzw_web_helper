@@ -476,7 +476,10 @@
                 <small v-if="latest(g.id)">{{ latest(g.id) }}</small>
               </div>
               <button
-                v-if="allowed(current.plan, g.id)"
+                v-if="
+                  allowed(current.plan, g.id) ||
+                  (!current.managed && participation.includes(g.id))
+                "
                 class="text-btn"
                 :disabled="locked"
                 @click="confirmRun([current], g.id)"
@@ -533,7 +536,14 @@ import RolePlan from "@/components/Today/RolePlan.vue";
 import TaskCatalog from "@/components/Today/TaskCatalog.vue";
 import { goalState, useToday } from "@/composables/useToday";
 import { useTokenStore } from "@/stores/tokenStore";
-import { allowed, clock, extras, goals, nextSlot } from "@/tasks/plan";
+import {
+  allowed,
+  clock,
+  extras,
+  goals,
+  nextSlot,
+  participation,
+} from "@/tasks/plan";
 const { rows, runs, now, unreachable, run, stop, authorize, refresh, connect } =
   useToday();
 const store = useTokenStore();
@@ -743,9 +753,18 @@ function confirmRun(list, mode) {
       (k) => mode === "all" || mode === (k === "box" ? "7" : "4"),
     ),
   );
+  const doing = (id) =>
+    mode === id || (mode === "all" && chosen.some((r) => allowed(r.plan, id)));
+  const notice =
+    (doing("camp-attack")
+      ? "将按角色设置进行篝火挑战，最多 10 次或 3 胜，本机角色用阵容 1。"
+      : "") +
+    (doing("apex-guess")
+      ? "盐山竞猜会选助威数领先的一方，已提交的选择不能撤回。"
+      : "");
   dialog.info({
     title: taskName(mode),
-    content: `将核对 ${chosen.length} 个角色（${chosen.map((r) => r.name).join("、")}），仅补未完成的次数或奖励。${mode === "13" ? "竞技场按当天免费 3 场补差。" : ""}${charges.length ? `包含已授权的道具消耗：${charges.map((r) => r.name).join("、")}。` : "不使用库存道具。"}${list.length > chosen.length ? "已跳过占用或未连接的角色。" : ""}${chosen.some((r) => !r.managed) ? "本机角色请保持此页打开。" : ""}`,
+    content: `将核对 ${chosen.length} 个角色（${chosen.map((r) => r.name).join("、")}），仅补未完成的次数或奖励。${notice}${mode === "13" ? "竞技场按当天免费 3 场补差。" : ""}${charges.length ? `包含已授权的道具消耗：${charges.map((r) => r.name).join("、")}。` : "不使用库存道具。"}${list.length > chosen.length ? "已跳过占用或未连接的角色。" : ""}${chosen.some((r) => !r.managed) ? "本机角色请保持此页打开。" : ""}`,
     positiveText: "确认执行",
     negativeText: "取消",
     onPositiveClick: () => {

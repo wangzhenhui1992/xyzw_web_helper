@@ -14,12 +14,17 @@ import {
   createPeriodicResourceTasks,
   getDeepSeaState,
 } from "../utils/periodicResourceTasks.js";
+import {
+  apexGuess,
+  campAttacks,
+  campProgress,
+  saltCupStatus,
+} from "./contests.js";
 import { peachRewards, summarizeCamp, weeklyPass } from "./cycles.js";
 import {
   allowed,
   clock,
   costs,
-  eventIds,
   extras,
   gameDay,
   gameWeekday,
@@ -27,6 +32,7 @@ import {
   groups,
   inWeek,
   isSync,
+  trackingIds,
   validPlan,
   weeklyIds,
 } from "./plan.js";
@@ -116,7 +122,8 @@ export async function runPlan({
   const weekAllowed =
     !scheduled || !plan.weekdays || plan.weekdays.includes(gameWeekday(now()));
   function active(id) {
-    if (mode === "events-sync") return eventIds.includes(id);
+    if (mode === "events-sync") return trackingIds.includes(id);
+    if (mode === "camp-attack" && id === "camp") return allowed(plan, "camp");
     if (mode === "weekly-sync") return id === "pass-weekly";
     if (weeklyIds.includes(id) && !weekAllowed) return false;
     return (
@@ -183,16 +190,18 @@ export async function runPlan({
     return role;
   }
   const state = (id) => view.states.find((t) => t.condition === id);
-  function result(id, status, note, missions) {
+  function result(id, status, note, details = {}) {
     results[id] = { status, note };
-    if (eventIds.includes(id) || id === "pass-weekly") {
+    if (trackingIds.includes(id) || id === "pass-weekly") {
       if (status === "running") delete view.passes[id];
       else
         view.passes[id] = {
           status,
           note,
           at: now(),
-          ...(missions?.length ? { missions } : {}),
+          ...(details.missions?.length ? { missions: details.missions } : {}),
+          ...(details.until ? { until: details.until } : {}),
+          ...(details.production ? { production: details.production } : {}),
         };
     }
     report(view, results);
@@ -427,9 +436,41 @@ export async function runPlan({
         throw new TaskError("只读核对期间不能领奖");
       }
     : send;
+  let campInfo;
+  const contest = {
+    read: send,
+    write,
+    now,
+    config: raw,
+    sleep,
+    inspectOnly,
+    roleId: identity,
+  };
+  if (mode === "events-sync")
+    await step("salt-cup", async () => {
+      const outcome = await saltCupStatus(contest);
+      result("salt-cup", outcome.status, outcome.reason, outcome);
+    });
   for (const { id } of extras) {
     if (!active(id) || id === "points" || id === "weekly-points") continue;
     await step(id, async () => {
+      if (id === "apex-guess") {
+        const outcome = await apexGuess(contest);
+        return result(id, outcome.status, outcome.reason, outcome);
+      }
+      if (id === "camp-attack") {
+        if (!positiveId(role.legionId))
+          return result(id, "skipped", "未确认俱乐部资格");
+        if (inspectOnly) campInfo = await send("club_getinfo");
+        const outcome = inspectOnly
+          ? campProgress(campInfo, role, raw, now())
+          : await campAttacks({
+              ...contest,
+              role,
+              settings: plan.campSettings,
+            });
+        return result(id, outcome.status, outcome.reason, outcome);
+      }
       if (id === "peach" || id === "pass-weekly") {
         if (id === "peach" && !positiveId(role.legionId))
           return result(id, "skipped", "未确认俱乐部资格");
@@ -442,7 +483,7 @@ export async function runPlan({
           role,
           inspectOnly,
         });
-        return result(id, outcome.status, outcome.reason, outcome.missions);
+        return result(id, outcome.status, outcome.reason, outcome);
       }
       const task = periodic.find((t) => t.id === id);
       if (task) {
@@ -459,7 +500,7 @@ export async function runPlan({
             (t) => `${t.name} ${t.target ? `${t.num}/${t.target}` : "待核对"}`,
           )
           .join(" · ");
-        return result(id, outcome.status, notes || outcome.reason);
+        return result(id, outcome.status, notes || outcome.reason, outcome);
       }
       if (id === "club" || id === "signin") {
         const signed = () =>
@@ -488,7 +529,7 @@ export async function runPlan({
           return result(id, "skipped", "未确认俱乐部资格");
         if (inspectOnly) {
           const outcome = summarizeCamp(
-            (await send("club_getinfo")).siege,
+            (campInfo ?? (await send("club_getinfo")))?.siege,
             now(),
           );
           return result(id, outcome.status, outcome.reason);

@@ -47,8 +47,25 @@
 - `weekly-sync` 和 `events-sync` 只读。按组补领 `weekly` 或 `events` 时，`src/tasks/run.js` 只调度该组已启用的免费任务，重新读取角色身份、游戏日和进度。周活跃校验 `dailyTask.weekTime` 在北京时间本周一零点至当前时间内。过期或未知周状态不用于发奖。
 - `src/tasks/cycles.js` 的通行证周任务先取 `activity_get` 的 `activity.warOrderActivityInfo`，与 `BattlePassMissionConf` 的周任务活动 ID 取交集，再用 `activity_warorderget { actId }` 查询 `activity.warOrderActivityInfo[actId]`。仅在 `weekTime` 属于本周、`complete[missionId]` 已达 `completeValue` 且尚未领取时发送 `activity_warordertaskclaim { actId, missionId }`。再读同一活动，同一周标记下 `taskClaimed[missionId] === true` 才计入已领。周任务明细展示最后一次查询的计数和领取标记。任务名按本次核对的条件编号显示，未知条件保留任务 ID。经验数取配置值，不代做消耗任务或购买通行证。
 - 蟠桃大会查询 `legion_getpayloadtask` 的 `payloadTask`。按 `taskMap` 各项的 `typ` 匹配 `PayLoadTasks.payLoadTaskType`，满足 `claimedProgress < taskPara <= progress` 才发送 `legion_claimpayloadtask { taskId }`。积分按 `legionPoint`（组 1）和 `selfPoint`（组 2）对照 `PayLoadTaskProgress.taskPointRequire`，超过 `progressMap[组号]` 的达标档可发送 `legion_claimpayloadtaskprogress { taskGroup }`。每次发出后重读状态，检查同类任务的已领进度或对应积分组的标记。跨周、俱乐部标记改变或回读不明确时停止该项。批量工具和工作台共用这段逻辑。
-- 篝火营地只读同步核对 `club_getinfo` 的 `siege`，声望看 `level` 与 `levelReward`，当日任务看 `taskResetTime`、`taskProgress` 和 `taskClaimedMap`。执行时沿用营地仅领奖模式。怪异寻宝、怪异塔和功法探索用下文对应玩法的时间窗和领取条件，只读时在发送领取命令前返回可领状态。
+- 篝火营地只读同步核对 `club_getinfo` 的 `siege`，声望看 `level` 与 `levelReward`，当日任务看 `taskResetTime`、`taskProgress` 和 `taskClaimedMap`。补领只调用营地领奖，挑战必须单独开启。怪异寻宝、怪异塔和功法探索用下文对应玩法的时间窗和领取条件，只读时在发送领取命令前返回可领状态。
 - 轮换周与十殿的手动核对标记独立保存在本机。调度器不读取这些标记，也不根据赛程快照判断角色已达标。
+
+## 营地挑战和竞猜
+
+2026-12-21 对照[公开赛程及奖励](game-action-reward-catalog.md#探索和赛事补充核对)、既有营地挑战和盐山工具，新增 [contestTimes.js](../../src/tasks/contestTimes.js) 和 [contests.js](../../src/tasks/contests.js)。客户端静态排期用于显示，执行时重新读取配置版本及角色状态。以下字段按仓库已有协议路径和合成数据验证，尚未在实际账号上操作。
+
+### 篝火营地
+
+- `camp-attack` 与 `camp` 分别控制基础挑战和领奖。`events-sync` 复用 `club_getinfo` 读取状态，`events` 不发起挑战。单独执行挑战时，只有托管计划也开启了 `camp` 才在挑战后尝试领奖。
+- `ClubWarScheduleConf` 的起止日均按北京时间包含当天。核对 `ClubWarConstantConf` 的基础次数 10、胜场 3、对战时段 36000～79200 秒，并核对周二到周四。当周一的 `YYMMDD` 与 `club.phase` 一致，`club.members` 包含该角色且 `club.oppoMap[星期].defenders` 已下发才选对手。
+- 个人进度来自 `siege.attackMap[今日 YYMMDD]` 的 `attackCnt` 和 `aSuccessCnt`。缺少整个映射暂缓，有映射但无当日键沿用原工具的首次挑战语义。按 `campSettings` 选择区域、守卫、难度、敌方阵容和己方预设阵容。托管默认阵容 1，无特权加场，不调用购买接口。
+- 复用 [campChallenge.js](../../src/utils/campChallenge.js) 的 `club_gettargetteam`、`presetteam_getinfo` 和 `club_attack`。每次发起前复核时间及 `useItem === false`，再查 `club_getinfo`，要求次数增加 1，胜场不变或增加 1。结果不明确时停止该项。
+
+### 逐鹿盐山和盐杯
+
+- 盐山按 `ApexScheduleConf` 的赛季、期次与日期处理第 4～10 阶段。起点是 `serverDate` 北京时间零点，同日同一期还有前场时改用其 `endTime`，截止于 `fightTime`。按 `advanceNum` 限制名额，季军赛为 1。前端使用 `apexStageMap` 快照，服务使用实时配置。
+- `apex_getroleinfo` 返回的 `apexRoleInfo.guessMap[scheduleId]` 包含已选队伍。整张表缺失时不提交。分页查询 `apex_getguesslist { scheduleId, idx }` 的 `apexGuessList`，使用与游戏功能共用的 [apexPicks.js](../../src/utils/apexPicks.js) 筛选双方。只有未选对阵且双方 `cheerCnt` 有效并有唯一领先方，才考虑发送 `apex_guess { teamId }`。发出前再次检查截止时间，每次提交后核对原记录保留且仅新增目标队。没有确认时不继续，不调用 `apex_vote`。
+- 盐杯使用 `FootballMatchScheduleConf.betStart` 和 `betEnd` 判断时段，仅在开放时通过 `saltcup26_getbetinfo` 查询 `roleData.betRecord[赛程 ID]`。仅认可 `pick` 为 0～3 的对阵，0 为未选。托管和进度页均不发送 `saltcup26_placebet`。
 
 ## 深海灯神每周免费扫荡
 
@@ -97,6 +114,8 @@
 | `LegacyDreamDustConf.produceTimeMax` | 秒，当前基础积累上限为 `21600` |
 
 `LegacyMainPanel` 按 `now - hangUpBeginTime` 检查最短领取间隔；预计产量为 `floor(累计毫秒 / produceSpeed)`。`LegacyTimeData` 的“已满”状态另使用基础上限及特权 `collectTimeAdd` 秒值。领取不要求等待积累到上限。
+
+进度页按 `floor(min(累计毫秒, produceTimeMax × 1000) / produceSpeed)` 计算基础产量，另显示预计存满时间，不计特权增加的容量。领取成功后只有回执中可识别的残卷才显示到账数量。在已有计划中启用 `legacyExtra` 需要同时启用 `legacy-hangup`。调度器按 00:05 起每 6 小时检查当段执行记录，只补一轮，不占用普通日常的下一执行时段。
 
 本任务要求当前处于公开赛季、服务器赛季一致、探索已经开始、经过最短间隔且至少生产一份，再发送 `legacy_claimhangup {}`。没有开始探索时返回 `skipped`；本入口不发送 `legacy_beginhangup`。白名单提前开放窗口不作为公开自动领取窗口。
 

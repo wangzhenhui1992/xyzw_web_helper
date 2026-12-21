@@ -1,3 +1,4 @@
+import * as picks from "../../src/utils/apexPicks.js";
 import * as stageMap from "../../src/utils/apexStageMap.js";
 import { loadModule } from "./loadModule.js";
 
@@ -18,6 +19,7 @@ export async function loadAutoGuess({
   return loadModule(
     new URL("../../src/utils/apexAutoGuess.js", import.meta.url),
     {
+      "./apexPicks.js": picks,
       "@/utils/apexRules": {
         ...apexRules,
         getCurrentSeason: () => 1,

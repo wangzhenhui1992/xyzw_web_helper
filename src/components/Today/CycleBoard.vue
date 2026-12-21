@@ -35,6 +35,42 @@
       </div>
       <RouterLink v-else to="/tokens" class="btn primary">添加角色</RouterLink>
     </div>
+    <div v-if="!weekly" class="activity-switch">
+      <div class="switch-group" role="group" aria-label="活动视图">
+        <button :aria-pressed="!contests" @click="contests = false">
+          活动领奖
+        </button>
+        <button :aria-pressed="contests" @click="contests = true">
+          功法探索 · 篝火营地 · 竞猜
+        </button>
+      </div>
+      <div class="tools" v-if="contests && rows.length">
+        <button class="btn" @click="run(targets, 'legacy-hangup')">
+          收残卷
+        </button>
+        <button class="btn" @click="run(targets, 'camp-attack')">
+          挑战营地
+        </button>
+        <button class="btn" @click="run(targets, 'apex-guess')">
+          盐山竞猜
+        </button>
+      </div>
+      <span v-else class="muted">补领只收奖励，挑战与竞猜需另行操作。</span>
+    </div>
+    <div v-if="contests" class="schedule">
+      <div v-for="slot in agenda" :key="slot.code">
+        <div class="tools">
+          <b>{{ slot.name }}</b>
+          <span
+            class="tag"
+            :class="slot.window.order === 0 ? 'good' : 'info'"
+            >{{ slot.window.label }}</span
+          >
+        </div>
+        <small>{{ slot.text }}</small>
+        <small>{{ slot.note }}</small>
+      </div>
+    </div>
     <template v-if="rows.length">
       <div class="between bar">
         <div class="tools">
@@ -45,10 +81,7 @@
             placeholder="搜索角色或区服"
           />
           <select class="field" v-model="filter" aria-label="筛选周期角色">
-            <option
-              v-for="f in ['全部角色', '待领取', '未同步', '已托管']"
-              :key="f"
-            >
+            <option v-for="f in filters" :key="f">
               {{ f }}
             </option>
           </select>
@@ -61,13 +94,23 @@
           </button>
         </div>
         <p class="muted">
-          点任务格可单项核对或补领，关闭的项目可在计划中开启。
+          {{
+            contests
+              ? `已选 ${selected.length} 个角色 · 未勾选时操作当前筛选结果。点击任务格可单独执行。`
+              : "点任务格可单项核对或补领，关闭的项目可在计划中开启。"
+          }}
         </p>
       </div>
       <div class="scroll-x">
         <table
           class="cycle-table"
-          :aria-label="weekly ? '本周任务进度' : '活动奖励进度'"
+          :aria-label="
+            weekly
+              ? '本周任务进度'
+              : contests
+                ? '探索与赛事进度'
+                : '活动奖励进度'
+          "
         >
           <thead>
             <tr>
@@ -154,7 +197,12 @@
                 </button>
               </td>
               <td v-for="c of columns" :key="c.id">
+                <div v-if="c.id === 'salt-cup'">
+                  <span class="tag">{{ cell(row, c.id).label }}</span>
+                  <small>{{ cell(row, c.id).note || "只读核对" }}</small>
+                </div>
                 <button
+                  v-else
                   class="entry"
                   :disabled="blocked(row)"
                   :aria-label="`${row.name} ${c.name}`"
@@ -163,10 +211,20 @@
                   <span class="tag" :class="cell(row, c.id).tone">{{
                     cell(row, c.id).label
                   }}</span>
-                  <small v-if="!allowed(row.plan, c.id)">未启用 · 设置</small>
-                  <small v-else-if="cell(row, c.id).note">{{
+                  <small v-if="cell(row, c.id).note">{{
                     cell(row, c.id).note
                   }}</small>
+                  <small v-if="c.id === 'legacy-hangup' && fullTime(row)">{{
+                    fullTime(row)
+                  }}</small>
+                  <small v-if="!canRun(row, c.id)" class="action-note"
+                    >未启用 · 设置</small
+                  >
+                  <small
+                    v-else-if="participation.includes(c.id)"
+                    class="action-note"
+                    >{{ row.managed ? "已启用" : "手动执行" }}</small
+                  >
                 </button>
                 <details
                   v-if="c.id === 'pass-weekly' && missions(row).length"
@@ -287,8 +345,17 @@ import { GiftOutline, RefreshOutline } from "@vicons/ionicons5";
 import { useLocalStorage } from "@vueuse/core";
 import { useMessage } from "naive-ui";
 import { computed, ref, watch } from "vue";
-import { catalog } from "@/tasks/catalog";
-import { allowed, eventIds, extras, gameTime, weekStart } from "@/tasks/plan";
+import { catalog, cycleWindow } from "@/tasks/catalog";
+import { shortTime } from "@/tasks/contestTimes";
+import {
+  allowed,
+  eventIds,
+  extras,
+  gameTime,
+  participation,
+  trackingIds,
+  weekStart,
+} from "@/tasks/plan";
 import TaskCatalog from "./TaskCatalog.vue";
 const props = defineProps({
   rows: { type: Array, required: true },
@@ -298,6 +365,31 @@ const props = defineProps({
 const emit = defineEmits(["run", "sync", "plan", "play", "stop"]);
 const message = useMessage();
 const weekly = computed(() => props.scope === "weekly");
+const contests = ref(false);
+const filters = computed(() => [
+  "全部角色",
+  "待领取",
+  ...(contests.value ? ["可挑战或竞猜"] : []),
+  "未同步",
+  "已托管",
+]);
+const agenda = computed(() =>
+  [
+    ["A14", "功法探索", "基础容量 6 小时 · 可定时加收"],
+    ["C14", "篝火营地", "最多 10 次或 3 胜 · 不使用道具"],
+    ["C17", "盐山竞猜", "助威数领先者优先 · 平票跳过"],
+    ["C18", "盐杯竞猜", "逐场核对 · 仅查询"],
+  ].map(([code, name, note]) => {
+    const w = cycleWindow(code, props.now);
+    const text = w.text
+      ? (w.title ? `${w.title} · ` : "") +
+        (w.order === 0
+          ? `${shortTime(w.end * 1000)} 截止`
+          : `${shortTime(w.start * 1000)} 开放`)
+      : "等待本服公告";
+    return { code, name, note, window: w, text };
+  }),
+);
 const start = computed(() => weekStart(props.now));
 const end = computed(() => start.value + 7 * 86400000);
 const when = (ms) => gameTime(ms).slice(5, 10).replace("-", "/");
@@ -314,12 +406,30 @@ const weekLoot = Object.fromEntries(
   catalog.find((r) => r.code === "P03").tiers.map((r) => [r[5], r[3]]),
 );
 const columns = computed(() =>
-  (weekly.value ? ["deep-sea", "pass-weekly"] : eventIds).map((id) =>
-    extras.find((t) => t.id === id),
+  (weekly.value
+    ? ["deep-sea", "pass-weekly"]
+    : contests.value
+      ? ["legacy-hangup", "camp-attack", "camp", "apex-guess", "salt-cup"]
+      : eventIds
+  ).map((id) =>
+    id === "salt-cup"
+      ? { id, name: "盐杯竞猜" }
+      : extras.find((t) => t.id === id),
   ),
 );
 const stamps = (row) =>
-  eventIds.map((id) => row.view?.passes?.[id]?.at).filter(Number.isFinite);
+  trackingIds.map((id) => row.view?.passes?.[id]?.at).filter(Number.isFinite);
+function fullTime(row) {
+  const item = row.view?.passes?.["legacy-hangup"];
+  const p = item?.production;
+  if (!p || props.now >= item.until) return "";
+  if (p.fullAt >= item.until) return `本季 ${shortTime(item.until)} 截止`;
+  return p.estimated >= p.capacity
+    ? "基础容量已满"
+    : props.now >= p.fullAt
+      ? "预计已满 · 请同步"
+      : `${shortTime(p.fullAt)} 预计存满`;
+}
 function stamp(row) {
   const at = weekly.value ? row.weekView?.updated : Math.max(0, ...stamps(row));
   return at ? `${when(at)} ${gameTime(at).slice(11, 16)}` : "";
@@ -335,7 +445,22 @@ function cell(row, id) {
       : { label: "免费 1 次", tone: "warn" };
   }
   const item = view?.passes?.[id];
+  if (
+    id === "salt-cup" &&
+    ((!item && cycleWindow("C18", props.now).order === 2) ||
+      (item?.status === "skipped" && !item.until))
+  )
+    return { label: "无后续赛程", note: "等待本服公告" };
   if (!item) return { label: "待同步" };
+  if (item.until && props.now >= item.until)
+    return { label: "待同步", note: "时段已变化" };
+  if (item.status === "available")
+    return {
+      label: id === "apex-guess" ? "可竞猜" : "可挑战",
+      tone: "info",
+      note: item.note,
+      available: true,
+    };
   const fields = {
     claimable: ["可领取", "warn"],
     completed: ["已核实", "good"],
@@ -369,7 +494,9 @@ function missionState(m) {
 function hasRewards(row) {
   return (
     (weekly.value && row.weekView?.weekly?.unclaimed.length > 0) ||
-    columns.value.some((c) => cell(row, c.id).tone === "warn")
+    (weekly.value ? columns.value.map((c) => c.id) : eventIds).some(
+      (id) => cell(row, id).tone === "warn",
+    )
   );
 }
 const synced = computed(() => props.rows.filter((r) => stamp(r)).length);
@@ -385,11 +512,16 @@ const visible = computed(() =>
         .toLowerCase()
         .includes(query.value.toLowerCase()) &&
       (filter.value === "全部角色" ||
+        (filter.value === "可挑战或竞猜" &&
+          participation.some((id) => cell(row, id).available)) ||
         (filter.value === "已托管" && row.managed) ||
         (filter.value === "未同步" && !stamp(row)) ||
         (filter.value === "待领取" && hasRewards(row))),
   ),
 );
+watch(contests, () => {
+  filter.value = "全部角色";
+});
 watch([filter, query], () => {
   selected.value = [];
 });
@@ -405,12 +537,15 @@ const blocked = (r) => r.busy || r.held || r.blocked;
 function sync(list) {
   emit("sync", list, `${props.scope}-sync`);
 }
+const canRun = (row, id) =>
+  allowed(row.plan, id) ||
+  (!row.managed && row.local && participation.includes(id));
 function single(row, id) {
-  if (!allowed(row.plan, id)) return emit("plan", row);
+  if (!canRun(row, id)) return emit("plan", row);
   run([row], id);
 }
 function run(list, id) {
-  const eligible = list.filter((row) => allowed(row.plan, id));
+  const eligible = list.filter((row) => canRun(row, id));
   if (!eligible.length)
     return message.warning("请先选择角色并在计划中启用对应任务");
   if (eligible.length < list.length)
@@ -466,6 +601,79 @@ function mark(code, done) {
 }
 </script>
 <style scoped>
+.activity-switch {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--stroke);
+  padding: 14px 23px;
+}
+.switch-group {
+  display: flex;
+  align-items: center;
+  padding: 3px;
+  gap: 4px;
+  border-radius: 10px;
+  background: var(--canvas);
+  border: 1px solid var(--stroke);
+}
+.switch-group button {
+  padding: 7px 12px;
+  border-radius: 7px;
+  color: var(--sub);
+  font-weight: 500;
+  font-size: 13px;
+}
+.switch-group button[aria-pressed="true"] {
+  color: var(--teal);
+  background: var(--sheet);
+  box-shadow: 0 1px 4px #18292318;
+  font-weight: 650;
+}
+.schedule {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0 23px;
+  padding: 16px 0;
+  border-block: 1px solid var(--stroke);
+  font-size: 14px;
+}
+.schedule > div {
+  padding-inline: 18px;
+  border-left: 1px solid var(--stroke);
+}
+.schedule > div:first-child {
+  padding-left: 0;
+  border: 0;
+}
+.schedule small:first-of-type {
+  font-size: 13px;
+  color: var(--ink);
+  margin-top: 8px;
+}
+.action-note {
+  color: var(--teal);
+}
+@media (max-width: 920px) {
+  .schedule {
+    grid-template-columns: 1fr 1fr;
+    gap: 12px 10px;
+    margin: 0 14px;
+  }
+  .schedule > div {
+    padding: 0;
+    border: 0;
+  }
+  .activity-switch {
+    padding: 14px;
+  }
+  .switch-group button {
+    padding: 7px 8px;
+  }
+}
+
 .intro,
 .bar,
 .checklist,
@@ -617,6 +825,20 @@ small {
   .checklist,
   .library-title {
     padding: 14px;
+  }
+  .schedule small:last-child {
+    display: none;
+  }
+  .schedule {
+    padding: 10px 0;
+  }
+  .schedule small:first-of-type {
+    margin-top: 3px;
+    font-size: 12px;
+  }
+  .activity-switch {
+    gap: 8px;
+    padding-block: 10px;
   }
   .bar .tools {
     display: grid;

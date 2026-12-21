@@ -114,7 +114,46 @@
           >
         </div>
         <p class="muted">
-          按开放状态核对免费奖励。不会自动购买、参赛或消耗活动道具。
+          按开放状态核对免费奖励。活动补领不参赛，不购买或消耗活动道具。
+        </p>
+        <label v-if="draft.tasks.includes('legacy-hangup')" class="extra-slot">
+          <input type="checkbox" v-model="draft.legacyExtra" />每 6
+          小时加收功法残卷
+        </label>
+        <p v-if="draft.legacyExtra" class="muted">
+          00:05、06:05、12:05、18:05 单独加收。基础容量为 6
+          小时，请先在游戏内开启探索。
+        </p>
+      </section>
+      <section>
+        <h3>挑战与竞猜 · 单独开启</h3>
+        <label class="extra-slot">
+          <input
+            type="checkbox"
+            v-model="draft.tasks"
+            value="camp-attack"
+          />篝火营地挑战
+        </label>
+        <p class="muted">
+          赛期周二至周四 10:00–22:00，基础挑战 10 次或胜 3 场停止。默认出战阵容
+          1，不购买次数，不用道具。领奖开关独立。
+        </p>
+        <CampSettingsFields
+          v-if="draft.tasks.includes('camp-attack')"
+          v-model:settings="draft.campSettings"
+          presets-only
+          :disabled="row.busy"
+        />
+        <label class="extra-slot">
+          <input
+            type="checkbox"
+            v-model="draft.tasks"
+            value="apex-guess"
+          />盐山竞猜
+        </label>
+        <p class="muted">
+          开赛前选助威数领先的一方，跳过平票和已选对阵。不消耗鼓槌。两项沿用角色的每日时间点，建议覆盖早间和
+          20:30 的晚场。
         </p>
       </section>
       <section>
@@ -171,12 +210,14 @@
 import { ShieldCheckmarkOutline } from "@vicons/ionicons5";
 import { useMessage } from "naive-ui";
 import { ref, watch } from "vue";
+import CampSettingsFields from "@/components/Club/CampSettingsFields.vue";
 import { api, session } from "@/tasks/api";
 import {
   costs,
   defaults,
   eventIds,
   options,
+  participation,
   validPlan,
   weeklyIds,
 } from "@/tasks/plan";
@@ -189,7 +230,10 @@ const props = defineProps({
 const emit = defineEmits(["saved"]);
 const message = useMessage();
 const daily = options.filter(
-  (t) => !weeklyIds.includes(t.id) && !eventIds.includes(t.id),
+  (t) =>
+    !weeklyIds.includes(t.id) &&
+    !eventIds.includes(t.id) &&
+    !participation.includes(t.id),
 );
 const weekly = options.filter((t) => weeklyIds.includes(t.id));
 const events = options.filter((t) => eventIds.includes(t.id));
@@ -212,6 +256,12 @@ watch(
   (v) => {
     if (!v)
       draft.value.spend = draft.value.spend.filter((id) => id !== "recruit");
+  },
+);
+watch(
+  () => draft.value.tasks.includes("legacy-hangup"),
+  (enabled) => {
+    if (!enabled) draft.value.legacyExtra = false;
   },
 );
 async function submit(action) {
@@ -240,6 +290,13 @@ async function submit(action) {
 }
 </script>
 <style scoped>
+.extra-slot {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 14px 0 6px;
+  font-weight: 600;
+}
 .plan section {
   border-top: 1px solid var(--stroke);
   padding-top: 18px;

@@ -281,3 +281,116 @@ test("周任务按角色勾选补领和保存本周手动核对，活动页按�
   await expect(page.getByLabel("蟠桃大会领奖", { exact: true })).toBeChecked();
   expect(await page.evaluate(() => window.__testWebSockets.created)).toBe(0);
 });
+
+test("功法和赛事可分角色授权，补领与挑战、选队分开确认，窄屏可查时段和剩余机会", async ({
+  page,
+}) => {
+  await seedGameRoles(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const now = Date.parse("2026-12-22T16:20:00+08:00");
+  await page.clock.setFixedTime(new Date(now));
+  const day = gameDay(now);
+  let plan = {
+    enabled: false,
+    times: ["08:00", "20:30"],
+    tasks: ["camp", "legacy-hangup"],
+    spend: [],
+  };
+  const requests = [];
+  const view = {
+    day,
+    updated: now,
+    states: [],
+    passes: {
+      "legacy-hangup": {
+        status: "claimable",
+        note: "Lv.1 · 预计 84/84 残卷",
+        at: now,
+        until: now + 90000000,
+        production: { fullAt: now, estimated: 84, capacity: 84 },
+      },
+      "camp-attack": {
+        status: "available",
+        note: "挑战 2/10 · 胜 1/3",
+        at: now,
+      },
+      "apex-guess": {
+        status: "available",
+        note: "第8期 决赛 · 已猜 0/1",
+        at: now,
+      },
+    },
+  };
+  await page.addInitScript(() =>
+    sessionStorage.setItem("xyzw-admin-session", "connected"),
+  );
+  await page.route("**/api/automation/*", (route) => {
+    const op = route.request().url().split("/").at(-1);
+    if (op === "run") requests.push(route.request().postDataJSON());
+    if (op === "plan") plan = route.request().postDataJSON().plan;
+    return route.fulfill({
+      json:
+        op === "status"
+          ? {
+              day,
+              runs: [],
+              roles: [
+                {
+                  id: "role-a",
+                  name: "测试主号",
+                  gameId: "999",
+                  server: "测试一区",
+                  plan,
+                  view,
+                },
+              ],
+            }
+          : { ok: true },
+    });
+  });
+  await page.goto("/");
+  const btn = (name) => page.getByRole("button", { name, exact: true });
+  await btn("限时活动").click();
+  await btn("功法探索 · 篝火营地 · 竞猜").click();
+  await expect(page.locator(".schedule")).toContainText("第8期 决赛");
+  await expect(page.locator(".schedule")).toContainText("12-22 20:00 截止");
+  await expect(btn("测试主号 功法探索")).toContainText("基础容量已满");
+  await expect(btn("测试主号 篝火营地挑战")).toContainText("挑战 2/10");
+  await expect(btn("测试主号 盐山竞猜")).toContainText("未启用");
+  await page.getByLabel("选择 测试主号").check();
+  await btn("测试主号 篝火营地挑战").click();
+  const check = (name) => page.getByRole("checkbox", { name, exact: true });
+  for (const label of ["每 6 小时加收功法残卷", "篝火营地挑战", "盐山竞猜"]) {
+    await expect(check(label)).not.toBeChecked();
+    await check(label).check();
+  }
+  await expect(page.locator(".camp-settings")).toContainText("阵容 1");
+  await btn("保存计划").click();
+  await expect.poll(() => plan.legacyExtra).toBe(true);
+  expect(plan.tasks).toContain("camp-attack");
+  expect(plan.tasks).toContain("apex-guess");
+  expect(plan.campSettings.campFormation).toEqual(1);
+  expect(requests).toEqual([]);
+  await expect(btn("测试主号 盐山竞猜")).toContainText("已启用");
+  for (const label of ["补领所选 (1)", "挑战营地", "盐山竞猜", "收残卷"]) {
+    await btn(label).click();
+    if (label === "盐山竞猜")
+      await expect(page.getByText(/已提交的选择不能撤回/)).toBeVisible();
+    if (label === "挑战营地")
+      await expect(page.getByText(/最多 10 次或 3 胜，本机角色/)).toBeVisible();
+    await btn("确认执行").click();
+  }
+  await expect
+    .poll(() => requests)
+    .toEqual(
+      ["events", "camp-attack", "apex-guess", "legacy-hangup"].map((mode) => ({
+        id: "role-a",
+        mode,
+      })),
+    );
+  await btn("切换主题").click();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+  expect(await page.evaluate(() => window.__testWebSockets.created)).toBe(0);
+});

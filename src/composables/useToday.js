@@ -3,7 +3,14 @@ import { computed, inject, onUnmounted, ref } from "vue";
 import { useTokenStore } from "@/stores/tokenStore";
 import { api, knownRole, session } from "@/tasks/api";
 import { gameConfig } from "@/tasks/config.js";
-import { defaults, gameDay, goals, isSync, weekStart } from "@/tasks/plan.js";
+import {
+  defaults,
+  gameDay,
+  goals,
+  isSync,
+  participation,
+  weekStart,
+} from "@/tasks/plan.js";
 import { runPlan, TaskError } from "@/tasks/run.js";
 import { runWithDailyTaskLock } from "@/utils/dailyTaskState.js";
 
@@ -175,7 +182,10 @@ export function useToday() {
       await runWithDailyTaskLock(id, () =>
         runPlan({
           roleId: token.roleId,
-          plan: defaults(),
+          // An explicit, confirmed local action never changes scheduled permissions.
+          plan: participation.includes(mode)
+            ? { ...defaults(), tasks: [mode] }
+            : defaults(),
           mode,
           config: raw,
           previous: row.weekView,

@@ -1,3 +1,26 @@
+import { LINEUP_RULES } from "../utils/HeroList.js";
+
+export const participation = ["camp-attack", "apex-guess"];
+export const extraLegacyTimes = ["00:05", "06:05", "12:05", "18:05"];
+export const campDefaults = () => ({
+  campGroup: 0,
+  campSlotType: 0,
+  campLevel: 0,
+  campFormation: 1,
+  campEnemyLineup: "",
+});
+const validCamp = (settings) =>
+  settings &&
+  typeof settings === "object" &&
+  Object.keys(settings).every((k) => Object.hasOwn(campDefaults(), k)) &&
+  [settings.campGroup, settings.campSlotType, settings.campLevel].every((v) =>
+    [0, 1, 2, 3].includes(v),
+  ) &&
+  [1, 2, 3, 4, 5, 6].includes(settings.campFormation) &&
+  ["", "其他", ...LINEUP_RULES.map((t) => t.name)].includes(
+    settings.campEnemyLineup,
+  );
+
 // IDs are game completion conditions. The reward command takes a different ID.
 export const goals = [
   [1, "登录", 1, 5, "P01"],
@@ -24,6 +47,18 @@ export const extras = [
   ["weekly-points", "周活跃宝箱", "P03", "仅领取本周已达标的宝箱"],
   ["signin", "福利签到", "B27", "按当期累计签到档发放"],
   ["club", "俱乐部签到", "C01", "仅限已加入俱乐部的角色"],
+  [
+    "camp-attack",
+    "篝火营地挑战",
+    "C14",
+    "基础次数内按所选阵容出战，最多 10 次或 3 胜，不使用道具",
+  ],
+  [
+    "apex-guess",
+    "盐山竞猜",
+    "C17",
+    "开赛前选助威数领先的一方，平票跳过，不投鼓槌",
+  ],
   ["camp", "篝火营地领奖", "C15", "仅收已达成任务和声望奖励，不发起挑战"],
   ["gift", "每日免费特惠", "B28", "金砖 ×66、木材火把 ×5、进阶石 ×50"],
   ["cards", "每日卡礼包", "B29", "仅领免费卡和已有永久卡，不开卡或续费"],
@@ -69,7 +104,9 @@ export const costs = [
 export const defaults = () => ({
   enabled: false,
   times: ["08:00", "20:30"],
-  tasks: options.map((t) => t.id),
+  tasks: options.map((t) => t.id).filter((id) => !participation.includes(id)),
+  campSettings: campDefaults(),
+  legacyExtra: false,
   spend: [],
   weekdays: [1, 2, 3, 4, 5, 6, 7],
 });
@@ -88,6 +125,10 @@ export function validPlan(plan) {
     ) &&
     new Set(plan.times).size === plan.times.length &&
     valid(plan.tasks, options) &&
+    (plan.campSettings === undefined || validCamp(plan.campSettings)) &&
+    (plan.legacyExtra === undefined ||
+      (typeof plan.legacyExtra === "boolean" &&
+        (!plan.legacyExtra || plan.tasks.includes("legacy-hangup")))) &&
     (plan.weekdays === undefined ||
       (Array.isArray(plan.weekdays) &&
         plan.weekdays.length > 0 &&
@@ -111,7 +152,10 @@ export function scheduledToday(plan, now) {
   );
 }
 export function nextSlot(plan, now) {
-  const times = plan.times.toSorted();
+  const times = [
+    ...plan.times,
+    ...(plan.legacyExtra ? extraLegacyTimes : []),
+  ].sort();
   for (let days = 0; days <= 7; days++) {
     const day = now + days * 86400000;
     if (!scheduledToday(plan, day)) continue;
@@ -131,6 +175,7 @@ export const eventIds = [
   "weird-tower-tasks",
   "legacy-hangup",
 ];
+export const trackingIds = [...eventIds, ...participation, "salt-cup"];
 export const groups = { weekly: weeklyIds, events: eventIds };
 export const isSync = (mode) =>
   ["sync", "weekly-sync", "events-sync"].includes(mode);

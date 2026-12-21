@@ -44,7 +44,7 @@
       <span>出战阵容</span>
       <n-select
         :value="settings.campFormation"
-        :options="formations"
+        :options="presetsOnly ? formations.slice(1) : formations"
         :disabled="disabled"
         size="small"
         @update:value="update('campFormation', $event)"
@@ -59,6 +59,7 @@ import { LINEUP_RULES } from "@/utils/HeroList";
 const props = defineProps({
   settings: { type: Object, required: true },
   disabled: Boolean,
+  presetsOnly: Boolean,
 });
 const emit = defineEmits(["update:settings"]);
 
