@@ -290,8 +290,15 @@
         >
           <n-tab-pane name="peach" tab="蟠桃园信息" />
           <n-tab-pane name="peachBattle" tab="蟠桃园战绩" />
+          <n-tab-pane name="peachAuto" tab="自动对战" />
         </n-tabs>
       </div>
+
+      <PeachAutoBattle
+        v-if="peachSubTab === 'peachAuto'"
+        :key="tokenStore.selectedToken?.id"
+        :token-id="tokenStore.selectedToken?.id"
+      />
 
       <!-- 蟠桃园信息 样式切换 -->
       <div
@@ -408,6 +415,7 @@ import ClubWarrankV2 from "./Club/ClubWarrankV2.vue";
 import GreatRouteRankList from "./Club/GreatRouteRankListPageCard.vue";
 import LegionWarMap from "./Club/LegionWarMap.vue";
 import LegionWarStatistics from "./Club/LegionWarStatistics.vue";
+import PeachAutoBattle from "./Club/PeachAutoBattle.vue";
 import PeachBattleRecords from "./Club/PeachBattleRecords.vue";
 import PeachInfo from "./Club/PeachInfo.vue";
 import PeachInfoV2 from "./Club/PeachInfoV2.vue";
