@@ -2615,3 +2615,49 @@ test("普通塔低余额先刷新塔信息，再以同角色回读鱼干为准�
     assert.equal(results.tower.status, restored ? "completed" : "skipped");
   }
 });
+
+test("同时补做时先加钟、留出挂机冷却并收取，再开始长时间爬塔", async () => {
+  const f = addTowers(fixture());
+  let now = morning;
+  f.role.tower = { id: 1, energy: 1, reward: {} };
+  f.role.hangUp = {
+    checkTime: now / 1000,
+    lastTime: now / 1000 - 600,
+    helpFriend: [],
+  };
+  let helped = 0;
+  let received = 0;
+  const send = f.session.send;
+  f.session.send = async (cmd, args) => {
+    const reply = await send(cmd, args);
+    if (cmd === "system_mysharecallback" && args.type === 2) {
+      helped = now;
+      const slots = f.role.hangUp.helpFriend;
+      slots.push({ slot: slots.length, helpTime: 3600 });
+    }
+    if (cmd === "system_claimhangupreward") {
+      received = now;
+      f.role.hangUp.lastTime = Math.floor(now / 1000);
+    }
+    return reply;
+  };
+  const tasks = ["hangup-income", "hangup-help", "tower"];
+  const outcome = await f.run({
+    plan: { ...defaults(), tasks },
+    scheduled: true,
+    slots: tasks.map((id) => ({ id, until: morning + 60000 })),
+    now: () => now,
+    sleep: async (ms) => {
+      now += ms;
+    },
+  });
+  assert.equal(outcome.results["hangup-income"].status, "completed");
+  const commands = f.calls.map((c) => c.cmd);
+  assert.ok(
+    commands.indexOf("system_claimhangupreward") <
+      commands.indexOf("fight_starttower"),
+  );
+  assert.ok(helped > 0 && received - helped >= 5000);
+  assert.equal(f.count("system_claimhangupreward"), 1);
+  assert.equal(f.count("fight_starttower"), 1);
+});

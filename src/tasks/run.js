@@ -49,6 +49,18 @@ const periodic = [
   ...createPeriodicActivityTasks(),
   ...createPeriodicResourceTasks(),
 ];
+// Keep a challenge and its chapter check together, after the shorter jobs.
+// One winning streak with chapter refills can run for most of the hour.
+const towerSteps = new Set([
+  "tower",
+  "tower-rewards",
+  "evo-fight",
+  "evo-tower-rewards",
+]);
+const scheduledExtras = [
+  ...extras.filter((t) => !towerSteps.has(t.id)),
+  ...extras.filter((t) => towerSteps.has(t.id)),
+];
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const quantity = (role, id) =>
   role.items?.[id]?.quantity ?? role.items?.[id]?.count;
@@ -703,7 +715,8 @@ export async function runPlan({
       const outcome = await saltCupStatus(contest);
       result("salt-cup", outcome.status, outcome.reason, outcome);
     });
-  for (const { id } of extras) {
+  const longBatch = scheduled && (active("tower") || active("evo-fight"));
+  for (const { id } of longBatch ? scheduledExtras : extras) {
     // An authorized challenge checks chapter rewards before and after the
     // battle. A second pass could repeat a write with an uncertain receipt.
     if (id === "tower-rewards" && results.tower) continue;
@@ -717,6 +730,17 @@ export async function runPlan({
           results["5"].status !== "skipped"
         )
           return result(id, "skipped", "本轮已检查挂机收取，避免重复领取");
+        // Startup catch-up can combine the normally staggered help and
+        // income slots. Keep the same delay as the daily claim path.
+        if (
+          id === "hangup-income" &&
+          results["hangup-help"]?.status === "completed"
+        ) {
+          if (!config.hangUpClaimInterval || config.hangUpClaimInterval > 60000)
+            return result(id, "deferred", "挂机冷却时间待核对");
+          await sleep(config.hangUpClaimInterval + 100);
+          assertLive();
+        }
         if (id === "bottle-auto" && active("14")) onStart("14");
         if (
           id === "evo-fight" &&
