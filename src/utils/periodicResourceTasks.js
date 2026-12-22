@@ -112,7 +112,10 @@ async function claimWeirdTowerFree(ctx) {
     return result("skipped", "怪异寻宝暂无累计免费能量");
   if (ctx.inspectOnly)
     return result("claimable", `可领 ${before.freeEnergy} 点免费能量`);
-  await ctx.write("mergebox_claimfreeenergy", { actType: 1 });
+  await ctx.write("mergebox_claimfreeenergy", { actType: 1 }, () => {
+    if (ctx.now() >= schedule.evoGachaEnd * 1000)
+      throw new Error("怪异寻宝已结束");
+  });
   const after = mergeBoxState(
     await ctx.read("mergebox_getinfo", { actType: 1 }),
   );

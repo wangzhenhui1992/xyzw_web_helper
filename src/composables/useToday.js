@@ -6,8 +6,11 @@ import { useTokenStore } from "@/stores/tokenStore";
 import { api, authorizeRole, knownRole, session } from "@/tasks/api";
 import { gameConfig } from "@/tasks/config.js";
 import {
+  allowed,
+  clock,
   defaults,
   eventIds,
+  extras,
   gameDay,
   goals,
   isSync,
@@ -34,6 +37,44 @@ const localCache = () => {
     return [];
   }
 };
+// The server owns the schedule. Display its dates in the game timezone, even
+// when the browser uses another zone or a role is waiting to reconnect.
+const taskNames = new Map([...goals, ...extras].map((t) => [t.id, t.name]));
+function roleSchedule(row, now) {
+  if (!row.managed || !row.plan?.enabled) return null;
+  const entries = Object.entries(row.upcoming ?? {})
+    .filter(
+      ([id, at]) =>
+        taskNames.has(id) &&
+        allowed(row.plan, id) &&
+        Number.isSafeInteger(at) &&
+        at > 0 &&
+        at <= now + 8 * 86400000,
+    )
+    .sort((a, b) => a[1] - b[1]);
+  if (!entries.length)
+    return {
+      label: "等待排程",
+      title: "未来 8 天暂无安排，等待官方赛程或后台排程",
+      byTask: {},
+    };
+  const format = (at) => {
+    const day = gameDay(at);
+    if (at <= now) return `已到时 ${clock(at)}`;
+    if (day === gameDay(now)) return clock(at);
+    return `${day === gameDay(now + 86400000) ? "明天" : day.slice(5)} ${clock(at)}`;
+  };
+  const first = entries[0][1];
+  const names = entries
+    .filter(([, at]) => at === first)
+    .map(([id]) => taskNames.get(id));
+  const label = format(first);
+  return {
+    label,
+    title: `北京时间 ${label} · ${names.join("、")}`,
+    byTask: Object.fromEntries(entries.map(([id, at]) => [id, format(at)])),
+  };
+}
 function roleStatus(
   row,
   { waiting, busy, blocked, issue, last, unclaimed, done, view },
@@ -165,6 +206,7 @@ export function useToday() {
         issue,
         label,
         plan: row.plan ?? defaults(),
+        schedule: roleSchedule(row, now.value),
       };
     });
   });
@@ -320,8 +362,8 @@ export function useToday() {
     await refresh();
     message.success(
       startFree
-        ? "已开启全天在线、免费任务和领奖"
-        : "已核验角色，请确认计划并开启定时执行",
+        ? "已开启全天在线，后台将按玩法自动执行免费任务和领奖"
+        : "角色已授权，自动执行已暂停",
     );
   }
   return {

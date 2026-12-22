@@ -1,7 +1,6 @@
 import { LINEUP_RULES } from "../utils/HeroList.js";
 
 export const participation = ["camp-attack", "apex-guess"];
-export const extraLegacyTimes = ["00:05", "06:05", "12:05", "18:05"];
 export const campDefaults = () => ({
   campGroup: 0,
   campSlotType: 0,
@@ -104,10 +103,8 @@ export const costs = [
 export const defaults = () => ({
   enabled: false,
   keepOnline: false,
-  times: ["08:00", "20:30"],
   tasks: options.map((t) => t.id).filter((id) => !participation.includes(id)),
   campSettings: campDefaults(),
-  legacyExtra: false,
   spend: [],
   weekdays: [1, 2, 3, 4, 5, 6, 7],
 });
@@ -119,13 +116,14 @@ export function validPlan(plan) {
   return (
     typeof plan?.enabled === "boolean" &&
     (plan.keepOnline === undefined || typeof plan.keepOnline === "boolean") &&
-    Array.isArray(plan.times) &&
-    plan.times.length >= 1 &&
-    plan.times.length <= 6 &&
-    plan.times.every(
-      (t) => typeof t === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(t),
-    ) &&
-    new Set(plan.times).size === plan.times.length &&
+    (plan.times === undefined ||
+      (Array.isArray(plan.times) &&
+        plan.times.length >= 1 &&
+        plan.times.length <= 6 &&
+        plan.times.every(
+          (t) => typeof t === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(t),
+        ) &&
+        new Set(plan.times).size === plan.times.length)) &&
     valid(plan.tasks, options) &&
     (plan.campSettings === undefined || validCamp(plan.campSettings)) &&
     (plan.legacyExtra === undefined ||
@@ -152,22 +150,6 @@ export function scheduledToday(plan, now) {
     plan.spend.length > 0 ||
     plan.tasks.some((id) => !weeklyIds.includes(id))
   );
-}
-export function nextSlot(plan, now) {
-  const times = [
-    ...plan.times,
-    ...(plan.legacyExtra ? extraLegacyTimes : []),
-  ].sort();
-  for (let days = 0; days <= 7; days++) {
-    const day = now + days * 86400000;
-    if (!scheduledToday(plan, day)) continue;
-    const next = times.find((t) => days > 0 || t > clock(now));
-    if (next)
-      return days === 0
-        ? next
-        : `${days === 1 ? "明天" : gameDay(day).slice(5)} ${next}`;
-  }
-  return "—";
 }
 export const weeklyIds = ["weekly-points", "deep-sea", "pass-weekly"];
 export const eventIds = [

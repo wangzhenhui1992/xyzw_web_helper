@@ -129,6 +129,8 @@ export async function runPlan({
   plan,
   mode = "all",
   scheduled = false,
+  slots,
+  onStart = () => {},
   previous,
   roleId,
   config: raw,
@@ -152,13 +154,25 @@ export async function runPlan({
   const inspectOnly = isSync(mode);
   const weekAllowed =
     !scheduled || !plan.weekdays || plan.weekdays.includes(gameWeekday(now()));
+  const selected = slots && new Map(slots.map((s) => [s.id, s.until]));
+  // A timed batch may claim the points earned by its own daily goals. The
+  // participant flags and item budgets still come from the original plan.
+  const hasDaily =
+    selected && goals.some((t) => selected.has(t.id) && allowed(plan, t.id));
   function active(id) {
     if (mode === "overview-sync")
       return trackingIds.includes(id) || id === "pass-weekly";
     if (mode === "events-sync") return trackingIds.includes(id);
-    if (mode === "camp-attack" && id === "camp") return allowed(plan, "camp");
+    if (!selected && mode === "camp-attack" && id === "camp")
+      return allowed(plan, "camp");
     if (mode === "weekly-sync") return id === "pass-weekly";
     if (weeklyIds.includes(id) && !weekAllowed) return false;
+    if (selected) {
+      if (!allowed(plan, id)) return false;
+      if (hasDaily && (id === "points" || id === "weekly-points")) return true;
+      if (id === "camp" && selected.has("camp-attack")) return true;
+      return selected.get(id) > now();
+    }
     return (
       allowed(plan, id) &&
       (mode === "all" ||
@@ -177,8 +191,10 @@ export async function runPlan({
   };
   async function send(cmd, params = {}, guard) {
     const delay = Math.max(
-      lastSent + 550 - now(),
-      cmd === "role_getroleinfo" ? lastRead + 1100 - now() : 0,
+      lastSent + (selected ? 1050 : 550) - now(),
+      cmd === "role_getroleinfo"
+        ? lastRead + (selected ? 1700 : 1100) - now()
+        : 0,
     );
     if (delay > 0) await sleep(delay);
     assertLive();
@@ -240,6 +256,7 @@ export async function runPlan({
     report(view, results);
   }
   async function step(id, execute) {
+    onStart(id);
     result(id, "running", "执行中");
     try {
       await execute();
@@ -313,7 +330,13 @@ export async function runPlan({
         return result(id, "skipped", "等待手动招募或授权招募令");
     }
     if (condition === 5 || condition === 6) {
-      for (let i = 0; i < before.remaining; i++) {
+      // On time, collect naturally during the day. Only compress missed
+      // collections late in the day, respecting the configured claim delay.
+      const attempts =
+        condition === 5 && selected && clock(now()) < "20:35"
+          ? 1
+          : before.remaining;
+      for (let i = 0; i < attempts; i++) {
         const current = state(condition);
         if (!current.remaining) break;
         if (condition === 5) {
@@ -388,6 +411,17 @@ export async function runPlan({
     }
     if (condition !== 5 && condition !== 6) await read();
     const done = !state(condition).remaining;
+    if (
+      condition === 5 &&
+      selected &&
+      !done &&
+      state(condition).progress > before.progress
+    )
+      return result(
+        id,
+        "checked",
+        `已收取 ${state(condition).progress}/${before.required} 次，稍后继续`,
+      );
     result(
       id,
       done ? "completed" : "deferred",
@@ -411,6 +445,7 @@ export async function runPlan({
       if (attempted.has(key)) continue;
       attempted.add(key);
       await step(key, async () => {
+        if (active("points")) onStart("points");
         await send("task_claimdailypoint", { taskId: task.id });
         await read();
         const ok = state(task.condition).status === "claimed";

@@ -321,14 +321,11 @@
                   <td>
                     <button
                       class="text-btn schedule"
+                      :title="r.schedule?.title"
                       @click="inspect(r, 'plan')"
                     >
                       {{
-                        r.plan.enabled
-                          ? nextSlot(r.plan, now)
-                          : r.managed
-                            ? "已暂停"
-                            : "设置托管"
+                        r.schedule?.label ?? (r.managed ? "已暂停" : "设置托管")
                       }}
                     </button>
                   </td>
@@ -407,7 +404,7 @@
             <span class="muted"
               >{{
                 r.kind === "auto"
-                  ? "定时"
+                  ? "自动"
                   : r.kind === "local"
                     ? "本机"
                     : "后台手动"
@@ -717,7 +714,6 @@ import {
   clock,
   extras,
   goals,
-  nextSlot,
   participation,
   trackingIds,
 } from "@/tasks/plan";
@@ -871,7 +867,7 @@ const metrics = computed(() => [
   {
     tone: "info",
     icon: CloudDoneOutline,
-    name: "定时托管",
+    name: "自动托管",
     count: rows.value.filter((r) => r.plan.enabled).length,
     unit: `/ ${rows.value.length} 个角色`,
   },
@@ -1452,6 +1448,8 @@ footer .text-btn {
   color: var(--teal);
 }
 .matrix .schedule {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
   font-size: 12px;
 }
 footer {

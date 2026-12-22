@@ -143,7 +143,9 @@ test("真实后台配合模拟游戏，逐个角色授权，关闭页面后定�
     await expect(page.getByText("保存计划")).toBeVisible();
     await expect(page.getByLabel("授权消耗招募令")).not.toBeChecked();
     await expect(page.getByLabel("授权消耗木质宝箱")).not.toBeChecked();
+    await expect(page.locator('.plan input[type="time"]')).toHaveCount(0);
     await page.locator(".n-switch").first().click();
+    await expect(page.locator(".plan")).toContainText("保存后排程");
     await page.getByText("保存计划").click();
     await expect(page.getByText("计划已保存")).toBeVisible();
     expect(scheduler.status().roles).toHaveLength(1);
@@ -344,10 +346,106 @@ test("日常、周任务和活动每角色同一行，横向定位保留选择�
   await expect(manual).toBeChecked();
   await button("托管计划").click();
   await expect(page.getByLabel("周活跃宝箱", { exact: true })).toBeChecked();
-  await expect(page.getByLabel("周二", { exact: true })).not.toBeChecked();
-  await expect(page.getByLabel("周五", { exact: true })).toBeChecked();
+  await expect(page.locator(".plan .weekdays")).toContainText("周一、周五");
+  await expect(page.locator(".plan .weekdays input")).toHaveCount(0);
+  await expect(row.locator(".schedule")).toHaveText("等待排程");
   await expect(page.getByLabel("蟠桃大会领奖", { exact: true })).toBeChecked();
   expect(await page.evaluate(() => window.__testWebSockets.created)).toBe(0);
+});
+
+test("托管按服务器给出的北京时间展示各玩法下次安排，保存旧计划保留权限及原周限制", async ({
+  page,
+}) => {
+  await seedGameRoles(page);
+  const now = Date.parse("2026-12-22T23:40:00+08:00");
+  await page.clock.setFixedTime(new Date(now));
+  await page.setViewportSize({ width: 390, height: 844 });
+  const plan = {
+    enabled: true,
+    keepOnline: true,
+    times: ["08:00", "20:30"],
+    legacyExtra: true,
+    tasks: ["2", "weekly-points", "legacy-hangup", "camp"],
+    spend: ["box"],
+    weekdays: [1, 5],
+  };
+  const upcoming = {
+    "legacy-hangup": Date.parse("2026-12-23T00:05:00+08:00"),
+    "weekly-points": Date.parse("2026-12-25T23:15:00+08:00"),
+    2: Date.parse("2026-12-23T07:45:00+08:00"),
+    7: Date.parse("2026-12-23T07:45:00+08:00"),
+  };
+  let current = plan;
+  const saved = [];
+  await page.route("**/api/automation/*", (route) => {
+    const op = route.request().url().split("/").at(-1);
+    if (op.startsWith("workspace")) return route.fallback();
+    if (op === "plan") {
+      current = route.request().postDataJSON().plan;
+      saved.push(current);
+    }
+    return route.fulfill({
+      json:
+        op === "status"
+          ? {
+              roles: [
+                {
+                  id: "role-a",
+                  name: "测试主号",
+                  gameId: "999",
+                  plan: current,
+                  upcoming,
+                },
+                {
+                  id: "role-b",
+                  name: "测试小号",
+                  gameId: "888",
+                  plan: current,
+                  upcoming: { 2: now - 60000, 7: now - 60000 },
+                },
+              ],
+              runs: [],
+            }
+          : { ok: true },
+    });
+  });
+  await page.goto("/");
+  const schedule = page.locator(".matrix tbody .schedule");
+  await expect(schedule.first()).toHaveText("明天 00:05");
+  await expect(schedule.first()).toHaveAttribute("title", /功法探索/);
+  await expect(schedule.last()).toHaveText("已到时 23:39");
+  await expect(schedule.last()).toHaveAttribute("title", /分享、开箱/);
+  await schedule.first().click();
+  const form = page.locator(".plan");
+  await expect(form.locator('input[type="time"]')).toHaveCount(0);
+  await expect(
+    form.locator("label").filter({ hasText: "功法探索" }),
+  ).toContainText("明天 00:05");
+  await expect(
+    form.locator("label").filter({ hasText: "周活跃宝箱" }),
+  ).toContainText("12-25 23:15");
+  await expect(
+    form.locator("label").filter({ hasText: "篝火营地领奖" }),
+  ).toContainText("等待排程");
+  await expect(form).toContainText("下次开箱 · 明天 07:45");
+  await expect(form).toContainText("周一、周五");
+  const save = form.getByRole("button", { name: "保存计划" });
+  await save.click();
+  await expect(form).toHaveCount(0);
+  expect(saved[0]).toMatchObject({
+    enabled: true,
+    keepOnline: true,
+    tasks: plan.tasks,
+    weekdays: [1, 5],
+    spend: ["box"],
+  });
+  expect(saved[0]).not.toHaveProperty("times");
+  expect(saved[0]).not.toHaveProperty("legacyExtra");
+  await schedule.first().click();
+  await form.getByRole("button", { name: "恢复全周自动安排" }).click();
+  await expect(form.locator(".weekdays")).toHaveCount(0);
+  await save.click();
+  await expect.poll(() => saved[1]?.weekdays).toEqual([1, 2, 3, 4, 5, 6, 7]);
 });
 
 test("功法和赛事可分角色授权，补领与挑战、选队分开确认，窄屏可查时段和剩余机会", async ({
@@ -434,15 +532,22 @@ test("功法和赛事可分角色授权，补领与挑战、选队分开确认�
   await btn("测试主号 篝火营地挑战").click();
   await btn("未启用 · 设置").click();
   const check = (name) => page.getByRole("checkbox", { name, exact: true });
-  for (const label of ["每 6 小时加收功法残卷", "篝火营地挑战", "盐山竞猜"]) {
+  await expect(check("每 6 小时加收功法残卷")).toHaveCount(0);
+  await expect(check("功法探索")).toBeChecked();
+  await expect(page.locator(".plan")).toContainText(
+    "每场开赛前 60 分钟和 15 分钟",
+  );
+  for (const label of ["篝火营地挑战", "盐山竞猜"]) {
     await expect(check(label)).not.toBeChecked();
     await check(label).check();
   }
   await expect(page.locator(".camp-settings")).toContainText("阵容 1");
   await btn("保存计划").click();
-  await expect.poll(() => plan.legacyExtra).toBe(true);
+  await expect.poll(() => plan.tasks).toContain("apex-guess");
+  expect(plan).not.toHaveProperty("times");
+  expect(plan).not.toHaveProperty("legacyExtra");
+  expect(plan.tasks).toContain("legacy-hangup");
   expect(plan.tasks).toContain("camp-attack");
-  expect(plan.tasks).toContain("apex-guess");
   expect(plan.campSettings.campFormation).toEqual(1);
   expect(requests).toEqual([]);
   await expect(btn("测试主号 盐山竞猜")).toHaveAttribute("title", /已启用/);
@@ -709,6 +814,7 @@ test("模拟微信扫码，确认时保存全部选中角色，仅托管勾选�
     ).not.toBeChecked();
   }
   await expect(form).not.toContainText("synthetic-qr-only");
+  await expect(form).toContainText("按各玩法的开放时间自动做免费任务并领奖");
   await form
     .getByRole("checkbox", { name: /扫码甲.*同时开启后台托管/ })
     .check();

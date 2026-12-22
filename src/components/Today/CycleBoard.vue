@@ -8,6 +8,10 @@
     <p v-if="column.id === 'legacy-hangup' && fullTime(row)">
       {{ fullTime(row) }}
     </p>
+    <p v-if="row.schedule && cell.enabled && !column.readOnly" class="muted">
+      下次自动执行 · 北京时间
+      {{ row.schedule.byTask[column.id] || "待官方赛程或后台排程" }}
+    </p>
     <p class="muted">{{ column.note }}</p>
     <p v-if="stamp" class="muted">上次核对 {{ stamp }}</p>
     <p v-if="row.last?.status === 'failed'" class="bad">{{ row.last.note }}</p>
@@ -174,7 +178,7 @@ const stamp = computed(() => {
 });
 const agenda = computed(() =>
   [
-    ["A14", "功法探索", "基础容量 6 小时 · 可定时加收"],
+    ["A14", "功法探索", "当季已开启探索后，托管约每 6 小时收取"],
     ["C14", "篝火营地", "最多 10 次或 3 胜 · 不使用道具"],
     ["C17", "盐山竞猜", "助威数领先者优先 · 平票跳过"],
     ["C18", "盐杯竞猜", "逐场核对 · 仅查询"],

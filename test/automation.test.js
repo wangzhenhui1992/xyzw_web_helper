@@ -9,13 +9,7 @@ import { setImmediate } from "node:timers/promises";
 import { createApp } from "../automation/http.js";
 import { createScheduler } from "../automation/scheduler.js";
 import { connect } from "../automation/session.js";
-import {
-  defaults,
-  gameDay,
-  goals,
-  nextSlot,
-  validPlan,
-} from "../src/tasks/plan.js";
+import { defaults, gameDay, goals, validPlan } from "../src/tasks/plan.js";
 import { runPlan } from "../src/tasks/run.js";
 import { g_utils } from "../src/utils/bonProtocol.js";
 
@@ -281,6 +275,14 @@ test("逐角色授权，凭据不出现在数据库明文或响应，按期去�
   s.tick();
   assert.equal(s.status().runs.length, 1);
   advance(3600000);
+  s.tick();
+  await idle(s);
+  assert.equal(s.status().runs.length, 1);
+  assert.equal(
+    s.status().roles[0].upcoming["2"],
+    Date.parse("2026-12-21T17:10:00+08:00"),
+  );
+  advance(8 * 3600000);
   s.tick();
   await idle(s);
   assert.equal(s.status().runs.length, 2);
@@ -879,11 +881,16 @@ test("只有周任务的角色在未选中日不登录，下一次执行按所�
     tasks: ["weekly-points"],
     weekdays: [3],
   };
-  assert.equal(nextSlot(plan, morning), "12-23 08:00");
+
   service.configure(credentials.id, plan);
   service.tick();
   await idle(service);
   assert.equal(service.status().runs.length, 0);
+  await setImmediate();
+  assert.equal(
+    service.status().roles[0].upcoming["weekly-points"],
+    Date.parse("2026-12-23T00:25:00+08:00"),
+  );
   advance(2 * 86400000);
   daily.dailyTime += 2 * 86400;
   service.tick();
@@ -1186,11 +1193,11 @@ test("功法显示基础容量和实际到账，单独加收跨重启不重跑�
   const plan = {
     ...defaults(),
     enabled: true,
-    tasks: ["legacy-hangup", "2"],
-    legacyExtra: true,
+    tasks: ["legacy-hangup", "pass-weekly"],
+    legacyExtra: false,
     times: ["09:00"],
   };
-  assert.equal(validPlan({ ...plan, tasks: ["2"] }), false);
+  assert.equal(validPlan({ ...plan, legacyExtra: true, tasks: ["2"] }), false);
   await service.authorize(credentials);
   service.configure(credentials.id, plan);
   service.tick();
@@ -1209,9 +1216,12 @@ test("功法显示基础容量和实际到账，单独加收跨重启不重跑�
   advance(3600000);
   db.tick();
   await idle(db);
-  assert.equal(count("system_mysharecallback"), 1);
-  assert.equal(db.status().runs[0].mode, "all");
-  assert.equal(nextSlot(plan, morning + 3600000), "12:05");
+  assert.equal(count("system_mysharecallback"), 0);
+  assert.equal(db.status().runs[0].mode, "pass-weekly");
+  assert.equal(
+    db.status().roles[0].upcoming["legacy-hangup"],
+    Date.parse("2026-12-21T12:05:00+08:00"),
+  );
 });
 
 test("盐山记录属于其他角色时不提交，自动出战只执行所选角色的独立开关", async () => {
@@ -1232,12 +1242,12 @@ test("盐山记录属于其他角色时不提交，自动出战只执行所选�
   assert.equal(f.count("club_attack"), 3);
   assert.equal(f.count("club_taskclaim"), 0);
 });
-function managedGame(t) {
+function managedGame(t, start = morning) {
   const f = fixture();
   const dir = mkdtempSync(join(tmpdir(), "xyzw-managed-"));
   const dials = [];
   const sockets = [];
-  let time = morning;
+  let time = start;
   let bad = false;
   let disconnectOn;
   function transport(token, _, signal) {
@@ -1313,11 +1323,19 @@ const managedPlan = {
   ...defaults(),
   enabled: true,
   tasks: ["2"],
-  times: ["09:00"],
 };
 
+const beforeShare = dayStart * 1000 + 15 * 60000;
+
 test("空闲保持长连接并复用，前台接管、暂停、撤销和重新授权释放连接", async (t) => {
-  const { service: s, dials, sockets, tick, advance, status } = managedGame(t);
+  const {
+    service: s,
+    dials,
+    sockets,
+    tick,
+    advance,
+    status,
+  } = managedGame(t, beforeShare);
   const { id } = credentials;
   await s.authorize(credentials);
   await tick();
@@ -1371,7 +1389,7 @@ test("长连接断开后重连 5 次，身份不符也计失败，重启后仍�
     failure,
     restart,
     count,
-  } = managedGame(t);
+  } = managedGame(t, beforeShare);
   const { id } = credentials;
   await s.authorize(credentials);
   s.configure(id, managedPlan);
@@ -1382,7 +1400,7 @@ test("长连接断开后重连 5 次，身份不符也计失败，重启后仍�
   assert.deepEqual(status(), {
     state: "waiting",
     failures: 0,
-    retryAt: morning + 15000,
+    retryAt: beforeShare + 15000,
   });
   for (let i = 1; i <= 5; i++) {
     failure(i % 2 === 0 ? "mismatch" : "network");
@@ -1397,7 +1415,7 @@ test("长连接断开后重连 5 次，身份不符也计失败，重启后仍�
   assert.deepEqual(status(), {
     state: "cooldown",
     failures: 5,
-    retryAt: morning + 75000 + 3600000,
+    retryAt: beforeShare + 75000 + 3600000,
   });
   const after = restart();
   failure(false);
@@ -1782,5 +1800,100 @@ test("勾选立即托管复用核验连接，默认只做免费任务，不覆�
   service.tick();
   await idle(service);
   assert.equal(service.status().runs.length, 1);
+  assert.equal(count("item_openbox"), 0);
+});
+
+test("已启用角色每个时段只核对到期项，按挂机次数分时领取，不回放礼包或开箱", async (t) => {
+  const { service: s, count, role, advance, daily } = backend(t);
+  await s.authorize(credentials);
+  role.items[2001].quantity = 6;
+  s.configure(credentials.id, {
+    ...defaults(),
+    enabled: true,
+    spend: ["box"],
+    tasks: ["2", "5", "points", "gift", "pass-weekly"],
+  });
+  s.tick();
+  await idle(s);
+  assert.equal(count("system_claimhangupreward"), 1);
+  assert.equal(count("discount_claimreward"), 1);
+  assert.equal(count("item_openbox"), 1);
+  assert.equal(daily.complete[2], -1);
+  assert.equal(
+    s.status().roles[0].upcoming["5"],
+    dayStart * 1000 + 515 * 60000,
+  );
+  advance(20 * 60000);
+  s.tick();
+  await idle(s);
+  assert.equal(count("system_claimhangupreward"), 2);
+  assert.equal(count("discount_claimreward"), 1);
+  assert.equal(count("item_openbox"), 1);
+  assert.equal(s.status().runs[0].mode, "5");
+  assert(!s.status().runs[0].results.gift);
+  advance(12 * 3600000);
+  s.tick();
+  await idle(s);
+  assert.equal(count("system_claimhangupreward"), 5);
+  assert.equal(count("discount_claimreward"), 1);
+  assert.equal(count("item_openbox"), 1);
+  assert.equal(daily.complete[5], -1);
+});
+
+test("限流后暂停五分钟并跨重启续做未开始项，不重复发已尝试的操作", async (t) => {
+  const { service: s, session, count, advance, restart } = backend(t);
+  const old = session.send;
+  session.send = async (cmd, data) => {
+    const ret = await old(cmd, data);
+    if (cmd === "system_mysharecallback")
+      throw Object.assign(new Error("test"), { gameCode: 200400 });
+    return ret;
+  };
+  await s.authorize(credentials);
+  s.configure(credentials.id, {
+    ...defaults(),
+    enabled: true,
+    tasks: ["2", "3"],
+  });
+  s.tick();
+  await idle(s);
+  assert.equal(s.status().runs[0].status, "failed");
+  assert.equal(count("friend_batch"), 0);
+  assert.equal(s.status().roles[0].upcoming["3"], morning + 300000);
+  const next = restart();
+  advance(299999);
+  next.tick();
+  await idle(next);
+  assert.equal(next.status().runs.length, 1);
+  advance(1);
+  next.tick();
+  await idle(next);
+  assert.equal(next.status().runs[0].mode, "3");
+  assert.equal(count("friend_batch"), 1);
+  assert.equal(count("system_mysharecallback"), 1);
+});
+
+test("自动批次仅执行到期项目，截止后和未授权的项目都不接受执行", async () => {
+  const { run, count } = fixture();
+  const slots = ["13", "7", "camp-attack", "apex-guess", "2"].map((id) => ({
+    id,
+    at: morning - 1000,
+    until: id === "13" ? morning : morning + 60000,
+  }));
+  const outcome = await run({ scheduled: true, slots });
+  assert.equal(count("system_mysharecallback"), 1);
+  assert.equal(count("task_claimdailyreward"), 1);
+  assert.equal(count("task_claimweekreward"), 1);
+  for (const id of [
+    "7",
+    "13",
+    "camp-attack",
+    "apex-guess",
+    "gift",
+    "mail",
+    "5",
+  ])
+    assert.equal(outcome.results[id], undefined);
+  assert.equal(count("fight_startareaarena"), 0);
   assert.equal(count("item_openbox"), 0);
 });

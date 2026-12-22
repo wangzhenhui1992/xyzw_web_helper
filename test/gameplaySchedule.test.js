@@ -1,0 +1,166 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { createTimetable } from "../automation/timetable.js";
+import { defaults, options, validPlan } from "../src/tasks/plan.js";
+import { buildCalendar, selectSchedule } from "../src/tasks/schedule.js";
+const at = (time, day = 22) => Date.parse(`2026-12-${day}T${time}:00+08:00`);
+const zero = at("00:00");
+const plan = { ...defaults(), enabled: true };
+const all = {
+  ...plan,
+  tasks: options.map((t) => t.id),
+  spend: ["box", "recruit"],
+};
+const config = {
+  ConstantConf: {
+    arenaStarTime: 21600,
+    arenaOverTime: 79200,
+    arenaMaxFreeNum: 3,
+  },
+  GachaConstant: { gachaFreeDay: [2, 4, 6], gachaFreeNum: 1 },
+  ClubWarScheduleConf: [{ startDate: "2026/12/22", endDate: "2026/12/28" }],
+  ClubWarConstantConf: { matchDayBattleTime: [36000, 79200] },
+  ApexScheduleConf: [
+    {
+      id: 7,
+      ApexStage: 4,
+      season: 2,
+      round: 2,
+      advanceNum: 32,
+      serverDate: "2026/12/22",
+      fightTime: 68400,
+      endTime: 71100,
+    },
+    {
+      id: 8,
+      ApexStage: 5,
+      season: 2,
+      round: 2,
+      advanceNum: 16,
+      serverDate: "2026/12/22",
+      fightTime: 77400,
+      endTime: 80100,
+    },
+  ],
+  PayLoadScheduleConf: [{ serverDate: "2026/12/22" }],
+  PayLoadConstant: { matchStartTime: 20, totalTime: 1800 },
+  LegacyScheduleConf: [
+    { id: 1, legacyStart: zero / 1000, legacyEnd: at("23:59") / 1000 },
+  ],
+  EvoTowerScheduleConf: [
+    {
+      id: 1,
+      evoTowerStart: zero / 1000,
+      evoTowerEnd: at("09:30") / 1000,
+      evoGachaStart: zero / 1000,
+      evoGachaEnd: at("11:30") / 1000,
+    },
+  ],
+};
+const calendar = () => buildCalendar(config, zero);
+function schedule(time, p = all, marks = {}, day = 22) {
+  return selectSchedule(calendar(), p, at(time, day), marks);
+}
+const due = (...args) => schedule(...args).due.map((s) => s.id);
+test("无需填写时间，区分日常、每日免费次数、周限制和单独授权", () => {
+  assert.equal(plan.times, undefined);
+  assert(validPlan(plan));
+  assert.deepEqual(due("00:01"), []);
+  const a = due("00:25", plan);
+  for (const id of ["signin", "2", "3", "4", "points", "weekly-points"])
+    assert(a.includes(id));
+  for (const id of ["camp-attack", "apex-guess", "7", "13", "gacha"])
+    assert(!a.includes(id));
+  assert(due("00:25").includes("7"));
+  assert(!due("21:00", plan).includes("camp-attack"));
+  assert(!due("20:35", plan).includes("apex-guess"));
+  assert(due("01:26").includes("gacha"));
+  assert(!due("22:59", all, {}, 23).includes("gacha"));
+  assert(!due("09:11", { ...all, weekdays: [1] }).includes("pass-weekly"));
+  assert(due("09:11").includes("pass-weekly"));
+  assert(!due("06:14").includes("13"));
+  assert(due("06:15").includes("13"));
+  assert(!due("22:00").includes("13"));
+  assert(due("10:10").includes("camp-attack"));
+  assert(!due("22:00").includes("camp-attack"));
+  assert(!due("16:00", all, {}, 25).includes("camp-attack"));
+  assert(due("22:10").includes("camp"));
+  assert.equal(schedule("16:00").upcoming.peach, at("20:40"));
+});
+test("同日每场竞猜均有独立时段，错过后不补上一场", () => {
+  const p = { ...all, tasks: ["apex-guess"], spend: [] };
+  assert.equal(schedule("07:00", p).upcoming["apex-guess"], at("18:00"));
+  assert.deepEqual(due("18:00", p), ["apex-guess"]);
+  const marks = { "apex-guess": at("18:00") };
+  assert.deepEqual(due("18:43", p, marks), []);
+  assert.deepEqual(due("18:45", p, marks), ["apex-guess"]);
+  assert.deepEqual(due("19:10", p), []);
+  assert.equal(schedule("19:45", p).upcoming["apex-guess"], at("20:30"));
+  assert.deepEqual(due("21:25", p), ["apex-guess"]);
+  assert.deepEqual(due("21:30", p), []);
+  assert.deepEqual(
+    selectSchedule(buildCalendar({}, zero), p, at("21:25")).due,
+    [],
+  );
+});
+test("寻宝、怪异塔、功法独立按季收尾，不重复补跑，不在截止后发起", () => {
+  const marks = {
+    "weird-tower-free": at("06:05"),
+    "legacy-hangup": at("06:05"),
+  };
+  assert(!due("10:00").includes("weird-tower-tasks"));
+  assert.equal(
+    schedule("10:00", all, marks).upcoming["weird-tower-free"],
+    at("11:00"),
+  );
+  assert(due("11:05", all, marks).includes("weird-tower-free"));
+  assert(!due("11:30").includes("weird-tower-free"));
+  assert(!due("12:04", all, marks).includes("legacy-hangup"));
+  assert(due("12:05", all, marks).includes("legacy-hangup"));
+  const slots = schedule("23:30").due.filter((t) => t.id === "legacy-hangup");
+  assert.equal(slots.length, 1);
+  assert.equal(slots[0].at, at("23:29"));
+  assert(!due("23:59").includes("legacy-hangup"));
+  assert(!due("06:10", all, {}, 23).includes("legacy-hangup"));
+});
+
+test("旧的全量执行记录按任务衔接，未执行项与后续场次仍然按时运行", async () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(
+      "CREATE TABLE roles(id TEXT PRIMARY KEY); CREATE TABLE runs(n INTEGER PRIMARY KEY,id TEXT,kind TEXT,start INTEGER,end INTEGER,status TEXT,results TEXT); INSERT INTO roles VALUES ('r')",
+    );
+    db.prepare("INSERT INTO runs VALUES (1,'r','auto',?,?,'partial',?)").run(
+      at("08:00"),
+      at("08:05"),
+      JSON.stringify({
+        2: { status: "completed" },
+        "legacy-hangup": { status: "deferred" },
+      }),
+    );
+    let now = at("08:40");
+    const table = createTimetable(
+      db,
+      async () => ({ raw: config }),
+      () => now,
+    );
+    await table.refresh();
+    const p = { ...plan, tasks: ["2", "3", "legacy-hangup"] };
+    const current = table.select("r", p);
+    assert.deepEqual(
+      current.due.map((t) => t.id),
+      ["3"],
+    );
+    assert.equal(current.upcoming["legacy-hangup"], at("12:05"));
+    assert.equal(current.upcoming["2"], at("17:10"));
+    table.record("r", current.due[0]);
+    now = at("12:05");
+    assert.deepEqual(
+      table.select("r", p).due.map((t) => t.id),
+      ["legacy-hangup"],
+    );
+  } finally {
+    db.close();
+  }
+});

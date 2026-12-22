@@ -24,6 +24,15 @@
 
 公开 `.jsc` 使用仓库现有 `public/game/main.2a00e.js` 的加载解码方式进行只读取证。运行时通过配置加载器获取配置，不把这里记录的奖励阈值当作永久常量。
 
+## 排程与开放时间
+
+按官方 [配置版本](https://xxz-xyzw-res.hortorgames.com/data/version.json) 对应的 [`da6870e190` 数据表](https://xxz-xyzw-res.hortorgames.com/data/da6870e190/config.json)核对。游戏配置决定何时可参与，助手在开放范围内安排检查。下列提前量与复查间隔属于[后台排程策略](../guides/automation.md#自动排程)。图鉴快照用于查看赛程，写操作仍需按游戏配置和角色状态校验。
+
+- 周活跃、通行证和深海灯神按北京时间周一 00:00 划分周次。深海周内可补。扭蛋按 `GachaConstant.gachaFreeDay` 和 `gachaFreeNum` 判断，当前为周二、四、六各一次。
+- 功法用 `LegacyScheduleConf` 的赛季，寻宝与怪异塔分别用 `EvoTowerScheduleConf` 的 `evoGachaStart / evoGachaEnd` 和 `evoTowerStart / evoTowerEnd`。三项各自截止前 30 分钟补查。寻宝每 3 小时积累、上限 10 点，后台每 6 小时核对时仅收实际可领数量。
+- 蟠桃比赛日取 `PayLoadScheduleConf.serverDate`，`PayLoadConstant.matchStartTime` 为 20 时，`totalTime` 为 1,800 秒。赛后 10 分钟查奖，晚间仍查角色任务和积分状态。比赛结束时间不能推算领奖截止时间。
+- 营地挑战和领奖分别校验。挑战限赛季周二至四 10:00～22:00，赛季内每天 22:10 的任务和声望核对只查奖。盐山按每场 `fightTime` 提前 60 和 15 分钟检查，实际提交前还要核对当场开始和截止时间。
+
 ## 共同约定
 
 - 本页响应路径均从已拆出的 `body` 开始；`role_getroleinfo` 中角色数据为 `role`。
@@ -55,7 +64,7 @@
 - `src/tasks/cycles.js` 的通行证周任务先取 `activity_get` 的 `activity.warOrderActivityInfo`，与 `BattlePassMissionConf` 的周任务活动 ID 取交集，再用 `activity_warorderget { actId }` 查询 `activity.warOrderActivityInfo[actId]`。仅在 `weekTime` 属于本周、`complete[missionId]` 已达 `completeValue` 且尚未领取时发送 `activity_warordertaskclaim { actId, missionId }`。再读同一活动，同一周标记下 `taskClaimed[missionId] === true` 才计入已领。周任务明细展示最后一次查询的计数和领取标记。任务名按本次核对的条件编号显示，未知条件保留任务 ID。经验数取配置值，不代做消耗任务或购买通行证。
 - 蟠桃大会查询 `legion_getpayloadtask` 的 `payloadTask`。按 `taskMap` 各项的 `typ` 匹配 `PayLoadTasks.payLoadTaskType`，满足 `claimedProgress < taskPara <= progress` 才发送 `legion_claimpayloadtask { taskId }`。积分按 `legionPoint`（组 1）和 `selfPoint`（组 2）对照 `PayLoadTaskProgress.taskPointRequire`，超过 `progressMap[组号]` 的达标档可发送 `legion_claimpayloadtaskprogress { taskGroup }`。每次发出后重读状态，检查同类任务的已领进度或对应积分组的标记。跨周、俱乐部标记改变或回读不明确时停止该项。批量工具和工作台共用这段逻辑。
 - 篝火营地只读同步核对 `club_getinfo` 的 `siege`，声望看 `level` 与 `levelReward`，当日任务看 `taskResetTime`、`taskProgress` 和 `taskClaimedMap`。补领只调用营地领奖，挑战必须单独开启。怪异寻宝、怪异塔和功法探索用下文对应玩法的时间窗和领取条件，只读时在发送领取命令前返回可领状态。
-- 轮换周与十殿的手动核对标记独立保存在本机。调度器不读取这些标记，也不根据赛程快照判断角色已达标。
+- 轮换周与十殿的手动核对标记独立保存在个人数据库。调度器不读取这些标记，也不根据赛程快照判断角色已达标。
 
 ## 营地挑战和竞猜
 
@@ -122,7 +131,7 @@
 
 `LegacyMainPanel` 按 `now - hangUpBeginTime` 检查最短领取间隔；预计产量为 `floor(累计毫秒 / produceSpeed)`。`LegacyTimeData` 的“已满”状态另使用基础上限及特权 `collectTimeAdd` 秒值。领取不要求等待积累到上限。
 
-进度页按 `floor(min(累计毫秒, produceTimeMax × 1000) / produceSpeed)` 计算基础产量，另显示预计存满时间，不计特权增加的容量。领取成功后只有回执中可识别的残卷才显示到账数量。在已有计划中启用 `legacyExtra` 需要同时启用 `legacy-hangup`。调度器按 00:05 起每 6 小时检查当段执行记录，只补一轮，不占用普通日常的下一执行时段。
+进度页按 `floor(min(累计毫秒, produceTimeMax × 1000) / produceSpeed)` 计算基础产量，另显示预计存满时间，不计特权增加的容量。领取成功后只有回执中可识别的残卷才显示到账数量。已启用 `legacy-hangup` 的托管角色在赛季内从 00:05 起每 6 小时自动检查，不需要另开加收选项。
 
 本任务要求当前处于公开赛季、服务器赛季一致、探索已经开始、经过最短间隔且至少生产一份，再发送 `legacy_claimhangup {}`。没有开始探索时返回 `skipped`；本入口不发送 `legacy_beginhangup`。白名单提前开放窗口不作为公开自动领取窗口。
 

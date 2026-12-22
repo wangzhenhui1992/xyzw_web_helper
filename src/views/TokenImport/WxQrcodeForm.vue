@@ -96,8 +96,8 @@
 
     <div v-if="roleList.length" class="enrollment">
       <p v-if="loginAvailable && session">
-        勾选后授权该角色由后台自动登录，开启全天在线，每天 08:00、20:30
-        免费补做和领奖。错过时段会补一次。不消耗库存，不参加营地挑战或竞猜。
+        勾选后该角色全天在线，后台按各玩法的开放时间自动做免费任务并领奖。
+        默认不消耗库存，不参加营地挑战或竞猜。
       </p>
       <div
         v-for="(role, roleIndex) in roleList"

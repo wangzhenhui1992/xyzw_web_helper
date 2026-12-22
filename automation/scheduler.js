@@ -3,9 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { gameConfig } from "../src/tasks/config.js";
 import {
   allowed,
-  clock,
   defaults,
-  extraLegacyTimes,
   gameDay,
   isSync,
   scheduledToday,
@@ -21,6 +19,7 @@ import {
 } from "../src/tasks/run.js";
 import { createConnections } from "./connections.js";
 import { connect } from "./session.js";
+import { createTimetable } from "./timetable.js";
 import { open, seal } from "./vault.js";
 import { createWorkspace } from "./workspace.js";
 
@@ -58,6 +57,8 @@ export function createScheduler({
       signal,
     );
   const links = createConnections({ db, now, dial });
+  const timetable = createTimetable(db, configuration, now);
+  const planning = new Set();
   const jobs = new Map();
   let closed = false;
   const toConnect = new Set();
@@ -162,28 +163,17 @@ export function createScheduler({
   }
   function configure(id, plan) {
     ensureIdle(id);
-    requireValue(validPlan(plan), "任务或时间设置无效");
-    const {
-      enabled,
-      keepOnline,
-      times,
-      tasks,
-      spend,
-      weekdays,
-      campSettings,
-      legacyExtra,
-    } = plan;
+    requireValue(validPlan(plan), "任务设置无效");
+    const { enabled, keepOnline, tasks, spend, weekdays, campSettings } = plan;
     requireValue(
       db.prepare("UPDATE roles SET plan=? WHERE id=?").run(
         encode({
           enabled,
           keepOnline,
-          times: times.toSorted(),
           tasks,
           spend,
           weekdays,
           campSettings,
-          legacyExtra,
         }),
         id,
       ).changes,
@@ -251,8 +241,6 @@ export function createScheduler({
     const job = { id, day, mode, slot, controller: new AbortController() };
     db.exec("BEGIN IMMEDIATE");
     try {
-      if (slot && mode === "all")
-        db.prepare("UPDATE roles SET lastSlot=? WHERE id=?").run(slot, id);
       job.n = db
         .prepare(
           "INSERT INTO runs(id,day,mode,kind,start,status,note,results) VALUES(?,?,?,?,?,'queued','等待执行','{}')",
@@ -267,6 +255,8 @@ export function createScheduler({
     void drain();
   }
   function finish(job, status, note) {
+    if (job.slot && status !== "failed" && !closed && row(job.id))
+      for (const slot of job.slot) timetable.record(job.id, slot);
     db.prepare("UPDATE runs SET status=?,end=?,note=? WHERE n=?").run(
       status,
       now(),
@@ -297,11 +287,34 @@ export function createScheduler({
         : await dial(account, job.controller.signal);
       requireValue(job.session, "游戏连接中断，等待后台重连");
       check();
+      if (job.slot) {
+        // A long queue may have passed another check for the same opportunity.
+        const latest = timetable.select(id, plan).due;
+        job.slot = job.slot
+          .filter((slot) => slot.until > now())
+          .map(
+            (slot) =>
+              latest.find(
+                (candidate) =>
+                  candidate.id === slot.id &&
+                  candidate.until === slot.until &&
+                  candidate.at > slot.at,
+              ) ?? slot,
+          );
+        if (!job.slot.length) return finish(job, "stopped", "本轮时段已结束");
+      }
       job.session.battleVersion = battleVersion;
       const outcome = await runPlan({
         session: job.session,
         mode,
         scheduled: Boolean(job.slot),
+        slots: job.slot,
+        onStart: (task) => {
+          check();
+          // Persist before any write, including writes with a lost response.
+          const slot = job.slot?.find((item) => item.id === task);
+          if (slot) timetable.record(id, slot);
+        },
         previous: JSON.parse(account.view),
         plan,
         config: raw,
@@ -360,37 +373,30 @@ export function createScheduler({
   function eligible(id, schedule) {
     return wantsConnection(schedule) && !inUse(id) && !authorizing.has(id);
   }
-  function scheduleDue({ id, lastSlot, plan }) {
+  function scheduleDue({ id, plan }) {
     const schedule = JSON.parse(plan);
     if (
       jobs.has(id) ||
+      planning.has(id) ||
       !schedule.enabled ||
       !scheduledToday(schedule, now()) ||
       !eligible(id, schedule)
     )
       return;
-    const day = gameDay(now());
-    const { times } = schedule;
-    // Coalesce missed slots into one reconciliation after a restart or foreground session.
-    const due = times.filter((t) => t <= clock(now())).at(-1);
-    const slot = `${day} ${due}`;
-    if (due && (!lastSlot || slot > lastSlot)) {
-      enqueue(id, "all", slot);
+    if (!timetable.ready()) {
+      planning.add(id);
+      const link = links.current(id);
+      void timetable.refresh().then(() => {
+        planning.delete(id);
+        if (closed || !link || links.current(id) !== link || link.isClosed)
+          return;
+        const fresh = row(id);
+        if (fresh) scheduleDue(fresh);
+      });
       return;
     }
-    if (!schedule.legacyExtra || !schedule.tasks.includes("legacy-hangup"))
-      return;
-    const collect = extraLegacyTimes.filter((t) => t <= clock(now())).at(-1);
-    if (!collect) return;
-    // A general run already checks exploration. Do not displace the regular
-    // schedule or replay interrupted collections after restart.
-    const cutoff = Date.parse(`${day}T${collect}:00+08:00`);
-    const ran = db
-      .prepare(
-        "SELECT 1 FROM runs WHERE id=? AND start>=? AND mode IN ('all','legacy-hangup') LIMIT 1",
-      )
-      .get(id, cutoff);
-    if (!ran) enqueue(id, "legacy-hangup", `${day} ${collect}`);
+    const { due } = timetable.select(id, schedule);
+    if (due.length) enqueue(id, due.length === 1 ? due[0].id : "all", due);
   }
   // Limit concurrent handshakes, not the number of accounts served in one tick.
   function fillConnections() {
@@ -415,11 +421,13 @@ export function createScheduler({
     db.prepare("DELETE FROM spend WHERE day<?").run(day);
     db.prepare("DELETE FROM runs WHERE start<?").run(now() - 14 * 86400000);
     for (const account of db
-      .prepare("SELECT id,lastSlot,plan FROM roles ORDER BY rowid")
+      .prepare("SELECT id,plan FROM roles ORDER BY rowid")
       .all()) {
       const { id } = account;
       if (jobs.has(id)) continue;
-      if (!eligible(id, JSON.parse(account.plan))) {
+      const plan = JSON.parse(account.plan);
+      if (plan.enabled && !timetable.ready()) void timetable.refresh();
+      if (!eligible(id, plan)) {
         links.release(id);
         continue;
       }
@@ -444,6 +452,8 @@ export function createScheduler({
       .map((r) => {
         const view = JSON.parse(r.view);
         const plan = JSON.parse(r.plan);
+        delete plan.times;
+        delete plan.legacyExtra;
         const held = inUse(r.id);
         const state = links.status(r.id);
         const connection = held
@@ -454,6 +464,10 @@ export function createScheduler({
         return {
           ...r,
           plan,
+          upcoming:
+            plan.enabled && timetable.ready()
+              ? timetable.select(r.id, plan).upcoming
+              : {},
           connection,
           view: view?.day === day ? view : null,
           weekView:
@@ -467,7 +481,10 @@ export function createScheduler({
                 }
               : null,
           held,
-          busy: jobs.has(r.id) || connection.state === "connecting",
+          busy:
+            jobs.has(r.id) ||
+            planning.has(r.id) ||
+            connection.state === "connecting",
         };
       });
     const runs = db

@@ -17,7 +17,7 @@
             授权会断开此角色的本机连接。{{
               renew
                 ? "更新后计划和常驻均暂停。"
-                : "可立即开启全天在线，默认每天 08:00 和 20:30 执行免费任务及领奖。错过的时段会补做一次，不消耗库存、不参加营地挑战或竞猜。"
+                : "开启后全天在线，后台按玩法开放时间自动做免费任务并领奖。默认不消耗库存，不参加营地挑战或竞猜。"
             }}
           </p>
           <label class="tools"
@@ -45,108 +45,63 @@
     <template v-else>
       <div class="between">
         <div>
-          <b>定时执行</b>
+          <b>自动执行</b>
           <div class="muted">角色 ID {{ row.gameId }} · 北京时间</div>
         </div>
-        <NSwitch v-model:value="draft.enabled" aria-label="启用定时执行" />
+        <NSwitch v-model:value="draft.enabled" aria-label="启用自动执行" />
       </div>
       <p class="muted">
-        启用后，后台在执行日保持游戏连接。断线最多重连 5 次，连续失败后等 1
-        小时再试。前台接管时会释放连接。
+        开启后后台按各玩法的开放时间分批执行。前台使用时顺延，暂停后仍可手动补做。
       </p>
       <label class="extra-slot">
         <input type="checkbox" v-model="draft.keepOnline" />全天保持在线
       </label>
       <p class="muted">
-        独立于定时执行。暂停任务后仍可在线，前台使用时让出连接。关闭两项可让后台下线。
+        勾选后即使暂停执行也保持在线。断线重连 5 次，连续失败后等 1 小时再试。
       </p>
-      <div class="tools times">
-        <label v-for="(_, i) in draft.times" :key="i" class="tools"
-          ><input
-            v-model="draft.times[i]"
-            class="field"
-            type="time"
-            :aria-label="`执行时间 ${i + 1}`"
-          /><button
-            v-if="draft.times.length > 1"
-            class="icon-btn"
-            :aria-label="`移除时间 ${i + 1}`"
-            @click="draft.times.splice(i, 1)"
-          >
-            ×
-          </button></label
-        >
-        <button
-          v-if="draft.times.length < 6"
-          class="text-btn"
-          @click="draft.times.push('')"
-        >
-          ＋ 添加时间
-        </button>
-      </div>
-      <p class="muted">
-        每天最多 6
-        个时间点。错过多轮只补一次，前台使用时顺延。暂停定时后仍可手动执行。
+      <p v-if="draft.enabled" class="timing">
+        下方显示未来 8 天内各项的下次安排。调整后保存即可重新排程。
       </p>
-      <section>
-        <h3>每日免费任务与领奖</h3>
+      <section v-for="group of taskGroups" :key="group.title">
+        <h3>{{ group.title }}</h3>
         <div class="choices">
-          <label v-for="t in daily" :key="t.id"
-            ><input v-model="draft.tasks" type="checkbox" :value="t.id" />{{
-              t.name
-            }}{{
-              t.id === "4" ? "（免费）" : t.id === "13" ? "（最多 3 场）" : ""
-            }}</label
-          >
-        </div>
-        <p class="muted">
-          按计划自动领取已达标积分和已勾选的奖励。登录随连接完成。黑市购买保留手动操作。竞技场按当前阵容在
-          06:00–22:00 内补场。
-        </p>
-      </section>
-      <section>
-        <h3>本周任务</h3>
-        <div class="choices">
-          <label v-for="t in weekly" :key="t.id"
-            ><input v-model="draft.tasks" type="checkbox" :value="t.id" />{{
-              t.name
-            }}</label
-          >
-        </div>
-        <p class="muted">
-          以下日期只限制定时领取周奖励、深海免费扫荡和通行证周任务，手动补领不受影响。
-        </p>
-        <div class="tools weekdays">
-          <label
-            v-for="(name, i) of ['一', '二', '三', '四', '五', '六', '日']"
-            :key="name"
-            ><input
-              v-model="draft.weekdays"
+          <label v-for="t in group.items" :key="t.id">
+            <input
+              v-model="draft.tasks"
               type="checkbox"
-              :value="i + 1"
-            />周{{ name }}</label
-          >
+              :value="t.id"
+              :aria-label="t.name"
+            />
+            <span>
+              {{ t.name
+              }}{{
+                t.id === "4" ? "（免费）" : t.id === "13" ? "（最多 3 场）" : ""
+              }}
+              <small
+                v-if="draft.enabled && draft.tasks.includes(t.id)"
+                class="next"
+                >{{ nextTime(t.id) }}</small
+              >
+            </span>
+          </label>
         </div>
-        <div v-if="!draft.weekdays.length" class="muted">请至少选一天。</div>
-        <h3>活动奖励</h3>
-        <div class="choices">
-          <label v-for="t in events" :key="t.id"
-            ><input v-model="draft.tasks" type="checkbox" :value="t.id" />{{
-              t.name
-            }}</label
+        <p class="muted">{{ group.note }}</p>
+        <div
+          v-if="group.items === weekly && draft.weekdays.length < 7"
+          class="weekdays"
+        >
+          <span
+            >沿用原周任务限制，仅在{{
+              selectedDays
+            }}执行。手动补领不受影响。</span
           >
+          <button
+            class="text-btn"
+            @click="draft.weekdays = defaults().weekdays"
+          >
+            恢复全周自动安排
+          </button>
         </div>
-        <p class="muted">
-          按开放状态核对免费奖励。活动补领不参赛，不购买或消耗活动道具。
-        </p>
-        <label v-if="draft.tasks.includes('legacy-hangup')" class="extra-slot">
-          <input type="checkbox" v-model="draft.legacyExtra" />每 6
-          小时加收功法残卷
-        </label>
-        <p v-if="draft.legacyExtra" class="muted">
-          00:05、06:05、12:05、18:05 单独加收。基础容量为 6
-          小时，请先在游戏内开启探索。
-        </p>
       </section>
       <section>
         <h3>挑战与竞猜 · 单独开启</h3>
@@ -155,11 +110,17 @@
             type="checkbox"
             v-model="draft.tasks"
             value="camp-attack"
+            aria-label="篝火营地挑战"
           />篝火营地挑战
+          <small
+            v-if="draft.enabled && draft.tasks.includes('camp-attack')"
+            class="next"
+            >{{ nextTime("camp-attack") }}</small
+          >
         </label>
         <p class="muted">
-          赛期周二至周四 10:00–22:00，基础挑战 10 次或胜 3 场停止。默认出战阵容
-          1，不购买次数，不用道具。领奖开关独立。
+          赛期周二至周四 10:10 和 21:00 核对，挑战 10 次或胜 3
+          场停止。默认出战阵容 1，不购买次数，不用道具。领奖开关独立。
         </p>
         <CampSettingsFields
           v-if="draft.tasks.includes('camp-attack')"
@@ -172,11 +133,17 @@
             type="checkbox"
             v-model="draft.tasks"
             value="apex-guess"
+            aria-label="盐山竞猜"
           />盐山竞猜
+          <small
+            v-if="draft.enabled && draft.tasks.includes('apex-guess')"
+            class="next"
+            >{{ nextTime("apex-guess") }}</small
+          >
         </label>
         <p class="muted">
-          开赛前选助威数领先的一方，跳过平票和已选对阵。不消耗鼓槌。两项沿用角色的每日时间点，建议覆盖早间和
-          20:30 的晚场。
+          每场开赛前 60 分钟和 15
+          分钟核对，选择助威数领先的一方。跳过平票和已选对阵，不消耗鼓槌。
         </p>
       </section>
       <section>
@@ -185,6 +152,13 @@
           <div>
             <b>{{ t.name }}</b>
             <div class="muted">{{ t.note }}</div>
+            <small
+              v-if="
+                t.id === 'box' && draft.enabled && draft.spend.includes('box')
+              "
+              class="next"
+              >下次开箱 · {{ nextTime("7") }}</small
+            >
           </div>
           <input
             v-model="draft.spend"
@@ -199,9 +173,7 @@
         </p>
       </section>
       <div v-if="row.busy" class="muted">执行中，请停止后再修改计划。</div>
-      <div v-if="!validPlan(draft)" class="muted">
-        请选择任务并填写不重复的时间。
-      </div>
+      <div v-if="!validPlan(draft)" class="muted">请至少选择一项任务。</div>
       <div class="between">
         <button
           class="btn primary"
@@ -232,10 +204,11 @@
 <script setup>
 import { ShieldCheckmarkOutline } from "@vicons/ionicons5";
 import { useMessage } from "naive-ui";
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import CampSettingsFields from "@/components/Club/CampSettingsFields.vue";
 import { api, loginAvailable, session } from "@/tasks/api";
 import {
+  allowed,
   costs,
   defaults,
   eventIds,
@@ -260,6 +233,23 @@ const daily = options.filter(
 );
 const weekly = options.filter((t) => weeklyIds.includes(t.id));
 const events = options.filter((t) => eventIds.includes(t.id));
+const taskGroups = [
+  {
+    title: "每日免费任务与领奖",
+    items: daily,
+    note: "登录随连接完成。竞技场在 06:00–22:00 内补免费场次，黑市购买保留手动操作。日周活跃奖励随任务领取，23:15 再核对。",
+  },
+  {
+    title: "本周任务",
+    items: weekly,
+    note: "周一重置后每天核对深海灯神的免费次数，通行证按本周达标情况领奖。",
+  },
+  {
+    title: "活动奖励",
+    items: events,
+    note: "怪异塔和寻宝按各自赛程核对，蟠桃大会赛后领奖。功法探索需先在游戏中开启，当季约每 6 小时收取残卷。领奖不会自动参赛。",
+  },
+];
 const copyPlan = () => {
   const old = JSON.parse(JSON.stringify(props.row.plan));
   if (
@@ -268,6 +258,8 @@ const copyPlan = () => {
     !old.tasks.includes("weekly-points")
   )
     old.tasks.push("weekly-points");
+  delete old.times;
+  delete old.legacyExtra;
   return { ...defaults(), ...old };
 };
 const draft = ref(copyPlan());
@@ -281,12 +273,20 @@ watch(
       draft.value.spend = draft.value.spend.filter((id) => id !== "recruit");
   },
 );
-watch(
-  () => draft.value.tasks.includes("legacy-hangup"),
-  (enabled) => {
-    if (!enabled) draft.value.legacyExtra = false;
-  },
+const selectedDays = computed(() =>
+  draft.value.weekdays.map((d) => `周${"一二三四五六日"[d - 1]}`).join("、"),
 );
+function nextTime(id) {
+  const { plan, schedule } = props.row;
+  if (
+    !plan.enabled ||
+    !allowed(plan, id) ||
+    (weeklyIds.includes(id) &&
+      (plan.weekdays?.length ?? 7) !== draft.value.weekdays.length)
+  )
+    return "保存后排程";
+  return schedule?.byTask[id] || "等待排程";
+}
 async function submit(action) {
   saving.value = true;
   try {
@@ -329,15 +329,26 @@ async function submit(action) {
   padding-top: 18px;
   margin: 20px 0;
 }
-.weekdays,
-.times,
+.timing,
+.weekdays {
+  font-size: 13px;
+  margin: 12px 0;
+  background: var(--pond);
+  color: var(--teal);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+.weekdays button {
+  display: block;
+  margin-top: 4px;
+}
 .choices,
 .cost {
   margin: 14px 0;
 }
 .choices {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px 8px;
 }
 .choices label {
@@ -346,8 +357,15 @@ async function submit(action) {
   gap: 8px;
   font-size: 13px;
 }
-.times label {
-  gap: 2px;
+.next {
+  display: block;
+  color: var(--teal);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.choices input {
+  flex-shrink: 0;
 }
 .consent {
   display: grid;

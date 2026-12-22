@@ -133,7 +133,13 @@ async function claimWeirdTowerTasks(ctx) {
         ? "evotower_claimtask"
         : "evotower_claimlegiontask";
     try {
-      await ctx.write(command, { taskId: task.Id });
+      await ctx.write(command, { taskId: task.Id }, () => {
+        if (
+          gameDate(ctx.now()) !== date ||
+          ctx.now() >= schedule.evoTowerEnd * 1000
+        )
+          throw new Error("怪异塔已结束");
+      });
       tower = (await ctx.read("evotower_getinfo", {}))?.evoTower;
     } catch (error) {
       if (error.interrupted) {
