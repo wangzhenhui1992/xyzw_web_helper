@@ -2383,3 +2383,206 @@ test("同批其他任务失败不会重查已跳过的未解锁时段", async (t
   await idle(service);
   assert.equal(service.status().runs.length, 1);
 });
+
+test("顺序授权只补三次缺口，逐次确认进度且共用原木箱额度", async () => {
+  const f = fixture();
+  f.role.items = {
+    2001: { quantity: 1 },
+    2003: { quantity: 1 },
+    2004: { count: 2 },
+    2005: { quantity: 5 },
+  };
+  const plan = { ...defaults(), tasks: [], spend: ["box-all"] };
+  const reservations = [];
+  const { results } = await f.run({
+    plan,
+    mode: "7",
+    reserve: (...args) => {
+      reservations.push(args);
+      return true;
+    },
+  });
+  assert.equal(results[7].status, "completed");
+  assert.deepEqual(
+    f.calls.filter((c) => c.cmd === "item_openbox").map((c) => c.data.itemId),
+    [2001, 2003, 2004],
+  );
+  assert.deepEqual(
+    reservations,
+    Array.from({ length: 3 }).fill([gameDay(morning), "box", 1, 3]),
+  );
+  assert.equal(validPlan({ ...plan, spend: ["box", "box-all"] }), false);
+  const g = fixture();
+  g.daily.complete[7] = 2;
+  g.role.items = { 2005: { quantity: 2 } };
+  await g.run({ plan, mode: "7", reserve: () => true });
+  assert.deepEqual(g.calls.find((c) => c.cmd === "item_openbox").data, {
+    itemId: 2005,
+    number: 1,
+  });
+});
+test("木箱授权不自动升级，顺序模式缺货、状态异常或回读不变时不跨档重试", async () => {
+  const f = fixture();
+  f.role.items = { 2002: { quantity: 1 }, 2005: { quantity: 3 } };
+  const run = (key) =>
+    f.run({
+      mode: "7",
+      plan: { ...defaults(), tasks: [], spend: [key] },
+      reserve: () => true,
+    });
+  await run("box");
+  assert.equal(f.count("item_openbox"), 0);
+  f.role.items[2001] = { quantity: "0" };
+  await run("box-all");
+  assert.equal(f.count("item_openbox"), 0);
+  delete f.role.items[2001];
+  const send = f.session.send;
+  f.session.send = async (cmd, args) => {
+    const result = await send(cmd, args);
+    if (cmd === "item_openbox") f.daily.complete[7] = 0;
+    return result;
+  };
+  const r = await run("box-all");
+  assert.equal(r.results["7"].status, "deferred");
+  assert.equal(f.count("item_openbox"), 1);
+});
+
+function marketFixture() {
+  const f = fixture();
+  f.role.diamond = 600;
+  f.raw.GoodsConf = {
+    3: { id: 3, coin: 3, costItemID: 0, price: 400, limit: 1 },
+    2: { id: 2, coin: 3, costItemID: 0, price: 300, limit: 1 },
+  };
+  f.shelf = {
+    goodsList: [
+      { goodsId: 3, buyCount: 0 },
+      { goodsId: 2, buyCount: 0 },
+    ],
+  };
+  const send = f.session.send;
+  f.session.send = async (cmd, args) => {
+    const ret = await send(cmd, args);
+    if (cmd === "store_goodslist") return f.shelf;
+    if (cmd === "store_buy") f.daily.complete[12] = 1;
+    return ret;
+  };
+  f.shop = () =>
+    f.run({
+      mode: "12",
+      plan: { ...defaults(), tasks: [], spend: ["market"] },
+      reserve: () => true,
+    });
+  return f;
+}
+test("黑市首格按货架顺序购买一件，不刷新、不按商品编号排序、不走采购清单", async () => {
+  const f = marketFixture();
+  await f.shop();
+  await f.shop();
+  assert.deepEqual(
+    f.calls.filter((c) => c.cmd.startsWith("store_")),
+    [
+      { cmd: "store_goodslist", data: { storeId: 1 } },
+      { cmd: "store_buy", data: { goodsId: 3 } },
+    ],
+  );
+  assert.equal(f.daily.complete[12], -1);
+  for (const patch of [
+    { goodsList: [] },
+    { goodsList: [{ goodsId: 3, id: 2 }] },
+    { goodsList: [{ goodsId: 3, storeId: 2 }] },
+    {
+      goodsList: [
+        { goodsId: 3, position: 1 },
+        { goodsId: 2, position: 1 },
+      ],
+    },
+    { goodsList: [{ goodsId: 3, buyCount: 1 }, { goodsId: 2 }] },
+    { goodsList: { 3: { id: 3 }, 2: { id: 2 } } },
+    { storeId: 2 },
+    { goodsList: [{ goodsId: 3, price: 500 }] },
+  ]) {
+    const g = marketFixture();
+    Object.assign(g.shelf, patch);
+    await g.shop();
+    assert.equal(g.count("store_buy"), 0);
+  }
+  const low = marketFixture();
+  low.role.diamond = 1;
+  await low.shop();
+  assert.equal(low.count("store_buy"), 0);
+  const normal = marketFixture();
+  await normal.run({
+    mode: "rewards",
+    plan: { ...defaults(), spend: ["market", "box-all"] },
+    reserve: () => true,
+  });
+  assert.equal(normal.count("store_buy") + normal.count("item_openbox"), 0);
+});
+test("黑市购买响应丢失，跨重启不重复花费也不改买第二件", async (t) => {
+  const f = backend(t);
+  const s = f.service;
+  f.role.diamond = 1000;
+  f.raw.GoodsConf = {
+    3: { id: 3, coin: 3, costItemID: 0, price: 400, limit: 1 },
+  };
+  const send = f.session.send;
+  f.session.send = async (cmd, args) => {
+    const reply = await send(cmd, args);
+    if (cmd === "store_goodslist") return { goodsList: [3, 2] };
+    if (cmd === "store_buy") throw new Error("timeout");
+    return reply;
+  };
+  await s.authorize(credentials);
+  s.configure(credentials.id, {
+    ...defaults(),
+    tasks: [],
+    enabled: true,
+    spend: ["market"],
+  });
+  s.tick();
+  await idle(s);
+  assert.equal(f.count("store_buy"), 1);
+  const next = f.restart();
+  next.enqueue(credentials.id, "12");
+  await idle(next);
+  assert.equal(f.count("store_buy"), 1);
+});
+
+test("到期日常尚未解锁也会核对已达标的活跃奖励", async () => {
+  const f = fixture();
+  f.role.levelId = 35;
+  const result = await f.run({
+    scheduled: true,
+    slots: [{ id: "14", until: morning + 60000 }],
+  });
+  assert.equal(result.results["14"].status, "skipped");
+  assert.equal(f.count("bottlehelper_claim"), 0);
+  assert.equal(f.count("task_claimdailyreward"), 1);
+  assert.equal(f.daily.complete[1], -1);
+});
+test("盐罐与扭蛋返回 200020 时回读确认，未确认的收获不计作成功", async () => {
+  const f = fixture();
+  f.role.bottleHelpers = { helperStopTime: 0 };
+  const send = f.session.send;
+  f.session.send = async (cmd, args) => {
+    const response = await send(cmd, args);
+    if (cmd === "gacha_drawreward")
+      f.role.statisticsTime["gacha:free"] = f.daily.dailyTime + 1;
+    if (["bottlehelper_claim", "gacha_drawreward"].includes(cmd))
+      throw Object.assign(new Error("game"), { gameCode: 200020 });
+    return response;
+  };
+  const salt = await f.run({ mode: "14" });
+  assert.equal(salt.results["14"].status, "deferred");
+  assert.match(salt.results["14"].note, /停机/);
+  f.raw.GachaConstant = { gachaFreeNum: 1, gachaFreeDay: [2, 4, 6] };
+  f.daily.dailyTime += 86400;
+  const tue = { mode: "gacha", now: () => morning + 86400000 };
+  await f.run(tue);
+  assert.equal(f.count("gacha_drawreward"), 0);
+  f.role.statistics["gacha:free"] = 0;
+  assert.equal((await f.run(tue)).results.gacha.status, "completed");
+  await f.run(tue);
+  assert.equal(f.count("gacha_drawreward"), 1);
+});

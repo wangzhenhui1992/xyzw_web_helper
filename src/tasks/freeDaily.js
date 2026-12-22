@@ -1,0 +1,458 @@
+import { getHangUpState } from "../utils/dailyTaskState.js";
+import { getDeepSeaState } from "../utils/periodicResourceTasks.js";
+import { clock, gameDay, gameWeekday, weekStart } from "./plan.js";
+
+const completed = (reason) => ({ status: "completed", reason });
+const skipped = (reason) => ({ status: "skipped", reason });
+const deferred = (reason) => ({ status: "deferred", reason });
+const count = (n) => Number.isSafeInteger(n) && n >= 0;
+const positive = (n) => count(n) && n > 0;
+const record = (value) =>
+  value && typeof value === "object" && !Array.isArray(value);
+const reward = (body) => Array.isArray(body?.reward) && body.reward.length > 0;
+
+function slots(role, now) {
+  try {
+    return getHangUpState(role, now).remaining;
+  } catch (error) {
+    if (!error.hangUpStateUnavailable) throw error;
+    return null;
+  }
+}
+
+async function help({ role, now, write, readRole }) {
+  let remaining = slots(role, now());
+  if (remaining === null) return deferred("挂机助力槽位待核对");
+  if (!remaining) return skipped("挂机加钟已满");
+  const missing = remaining;
+  for (let i = 0; i < missing; i++) {
+    await write("system_mysharecallback", { isSkipShareCard: true, type: 2 });
+    const after = slots(await readRole(), now());
+    if (after === null || after >= remaining)
+      return deferred("服务器未确认新增助力，停止加钟");
+    if (!after) return completed("挂机加钟已补满");
+    remaining = after;
+  }
+  return deferred("挂机助力槽位发生变化");
+}
+
+async function income({ role, now, config, write, readRole }) {
+  const last = role.hangUp?.lastTime;
+  const interval = config.ConstantConf?.stayRewardTime;
+  if (!positive(last) || last * 1000 > now() || !positive(interval))
+    return deferred("挂机收益时间或冷却配置待核对");
+  if ((last + interval) * 1000 > now()) return skipped("挂机收益仍在冷却");
+  await write("system_claimhangupreward", {});
+  const stamp = (await readRole()).hangUp?.lastTime;
+  return positive(stamp) && stamp > last && stamp * 1000 <= now()
+    ? completed("挂机收益领取时间已更新")
+    : deferred("未确认挂机收益领取时间更新");
+}
+
+async function bottles({ role, now, config, write, readRole }) {
+  const stop = role.bottleHelpers?.helperStopTime;
+  if (!count(stop)) return deferred("盐罐机器人停机时间待核对");
+  const started = stop * 1000 <= now();
+  if (started) {
+    if (config.ConstantConf?.bottlehelper_worktime !== 8)
+      return deferred("盐罐机器人工作时长待核对");
+    await write("bottlehelper_start", { bottleType: -1 });
+    role = await readRole();
+    const until = role.bottleHelpers?.helperStopTime;
+    if (!positive(until) || until * 1000 <= now())
+      return deferred("未确认盐罐机器人已启动");
+  }
+  // The helper warehouse can refill even after the first daily harvest.
+  const before = role.dailyTask?.complete?.[14] ?? 0;
+  const response = await write("bottlehelper_claim", {});
+  const after = (await readRole()).dailyTask?.complete?.[14];
+  if (reward(response) || (before === 0 && (after === -1 || positive(after))))
+    return completed(started ? "已启动机器人并收取盐罐" : "已收取盐罐");
+  if (Array.isArray(response?.reward))
+    return started
+      ? completed("已启动盐罐机器人，暂未收获")
+      : skipped("盐罐机器人运行中，暂未收获");
+  return deferred(
+    started ? "已启动机器人，盐罐收获待核对" : "机器人运行中，盐罐收获待核对",
+  );
+}
+
+// The game allows unlimited daily boss challenges. Limit this assistant to
+// the legacy daily target and reserve each attempt before a possible lost ack.
+async function boss({ config, now, battleVersion, reserve, write, readRole }) {
+  const weekday = gameWeekday(now());
+  const entry = config.BossLoopConfig?.[weekday];
+  const bossId = entry?.monsters?.[0];
+  if (
+    entry?.id !== weekday ||
+    entry.monsters?.length !== 1 ||
+    !positive(bossId) ||
+    !positive(battleVersion)
+  )
+    return deferred("当日咸王或战斗版本待核对");
+  let battles = 0;
+  while (battles < 3 && reserve?.("daily-boss", 1, 3)) {
+    const result = await write("fight_startboss", { bossId, battleVersion });
+    await readRole();
+    const battle = result?.battleData;
+    const target = battle?.options?.bossId;
+    if (
+      (target !== undefined && target !== bossId) ||
+      (battle?.version !== undefined && battle.version !== battleVersion) ||
+      (typeof (result?.isWin ?? battle?.result?.isWin) !== "boolean" &&
+        !reward(result))
+    )
+      return deferred("咸王战斗回执未确认，停止追加挑战");
+    battles++;
+  }
+  return battles
+    ? completed(`已核实本轮咸王挑战 ${battles} 场`)
+    : skipped("今日咸王挑战额度已用完或未获授权");
+}
+
+// Only this local signal is handled here. Server rejections, timeouts and
+// cancellation always propagate to the scheduler.
+class WindowClosed extends Error {}
+
+function clubUses(role, now) {
+  if (!record(role.statistics) || !record(role.statisticsTime)) return null;
+  const stamp = role.statisticsTime["legion:boss"];
+  const uses = role.statistics["legion:boss"];
+  if (stamp === undefined && uses === undefined) return 0;
+  if (!count(stamp) || !count(uses) || stamp * 1000 > now || (!stamp && uses))
+    return null;
+  return stamp < role.dailyTask.dailyTime ? 0 : uses;
+}
+
+async function clubBoss(ctx) {
+  const { config, now, battleVersion, write, readRole, reserve } = ctx;
+  let role = await readRole();
+  if (!/^[1-9]\d*$/.test(String(role.legionId)))
+    return skipped("未确认俱乐部资格");
+  if (
+    !positive(battleVersion) ||
+    config.ConstantConf?.LegionBossEndTime !== 84600
+  )
+    return deferred("军团首领战斗版本或截止时间待核对");
+  let used = clubUses(role, now());
+  if (used === null) return deferred("军团首领的当日次数待核对");
+  if (used >= 2) return skipped("军团首领免费次数已用完");
+  const guard = () => {
+    if (clock(now()) >= "23:30") throw new WindowClosed();
+  };
+  while (used < 2) {
+    const cost = config.LegionBossCostConf?.[used + 1];
+    if (cost?.fightId !== used + 1 || cost.fightCost !== 0)
+      return deferred("下一次军团首领挑战无法确认免费");
+    if (String(role.legionId) !== String(ctx.role.legionId))
+      return deferred("俱乐部已变化，停止挑战");
+    guard();
+    if (!reserve?.("club-boss", 1, 2))
+      return deferred("军团首领今日尝试额度已用完，待核对");
+    await write("fight_startlegionboss", { battleVersion }, guard);
+    role = await readRole();
+    const after = clubUses(role, now());
+    if (after !== used + 1)
+      return deferred("军团首领计数未按预期增加，停止本轮");
+    used = after;
+  }
+  return completed("军团首领免费次数已确认 2/2");
+}
+
+function fishStamp(role, now) {
+  const key = "artifact:normal:lottery:time";
+  const stamps = [role.statisticsTime?.[key], role.statistics?.[key]].filter(
+    (stamp) => stamp !== undefined,
+  );
+  if (
+    !stamps.length ||
+    stamps.some(
+      (stamp) =>
+        !count(stamp) || (stamp > 0 && stamp < 1e9) || stamp * 1000 > now,
+    )
+  )
+    return null;
+  return Math.max(...stamps);
+}
+
+// Even paid casts send newFree:true. Only start with explicitly empty stock,
+// then verify a single increment in the same monthly activity after each cast.
+const emptyRods = (role) => {
+  const rods = role.items?.[1011];
+  return rods?.quantity === 0 && (rods.count === undefined || rods.count === 0);
+};
+
+async function freeFish({ config, now, write, read, readRole, reserve }) {
+  const constants = config.ConstantConf;
+  if (
+    constants?.DailyFreeFishing !== 3 ||
+    constants.fishingCommonTicketId !== 1011
+  )
+    return deferred("免费捕获配置待核对");
+  let role = await readRole();
+  const stamp = fishStamp(role, now());
+  if (stamp === null) return deferred("普通捕获时间待核对");
+  if (stamp >= role.dailyTask.dailyTime)
+    return deferred("今日已有捕获记录，无法确认剩余免费次数");
+  if (!emptyRods(role))
+    return deferred("未确认普通鱼竿库存为零，为避免消耗已暂停");
+  const monthly = async () =>
+    (await read("activity_get", {}))?.activity?.myMonthInfo?.[2];
+  const { num, openTime } = (await monthly()) ?? {};
+  if (!count(num) || !positive(openTime) || openTime * 1000 > now())
+    return deferred("普通捕获月度进度待核对");
+  for (let i = 1; i <= 3; i++) {
+    if (!reserve?.("free-fish", 1, 3))
+      return deferred("普通捕获今日尝试额度已用完，待核对");
+    await write("artifact_lottery", {
+      lotteryNumber: 1,
+      newFree: true,
+      type: 1,
+    });
+    role = await readRole();
+    if (!emptyRods(role)) return deferred("普通竿库存变化，暂停捕获");
+    const after = await monthly();
+    const latest = fishStamp(role, now());
+    if (
+      latest === null ||
+      latest < role.dailyTask.dailyTime ||
+      after?.openTime !== openTime ||
+      after.num !== num + i
+    )
+      return deferred("普通捕获时间或月度进度未确认，停止本轮");
+  }
+  return completed("已核实普通捕获 3/3");
+}
+
+async function study({ now, config, write, readRole, reserve }) {
+  const game = config.StudyActConf?.[1];
+  const rules = config.ConstantConf;
+  if (
+    game?.id !== 1 ||
+    game.actType !== 1 ||
+    !positive(game.startTime) ||
+    !positive(game.endTime) ||
+    rules?.studyDailyChance !== 3 ||
+    rules.studyQuestionNum !== 10 ||
+    !record(config.StudyConf)
+  )
+    return deferred("大冲关活动或题库待核对");
+  const open = () =>
+    now() >= game.startTime * 1000 && now() < game.endTime * 1000;
+  if (!open()) return skipped("大冲关未开放");
+  const role = await readRole();
+  const { beginTime, maxCorrectNum } = role.study ?? {};
+  if (
+    !count(beginTime) ||
+    beginTime * 1000 > now() ||
+    !count(maxCorrectNum) ||
+    maxCorrectNum > 10
+  )
+    return deferred("大冲关首场资格待核对");
+  const best = beginTime * 1000 >= weekStart(now()) ? maxCorrectNum : 0;
+  if (best === 10) return skipped("本周大冲关已满分");
+  if (beginTime >= role.dailyTask.dailyTime)
+    return skipped("今天已开始过答题，不消耗能量");
+  const tiers = Array.from(
+    { length: 10 },
+    (_, i) => config.StudyRewardConf?.[i + 1],
+  );
+  if (
+    tiers.some(
+      (t, i) =>
+        t?.id !== i + 1 ||
+        t.actId !== 1 ||
+        t.correctNum !== i + 1 ||
+        t.periodType !== 2,
+    )
+  )
+    return deferred("大冲关周奖励规则待核对");
+  if (!reserve?.("study", 1, 1))
+    return deferred("今日免费答题已尝试，等待核对");
+  const guard = () => {
+    if (!open()) throw new WindowClosed();
+  };
+  const started = await write("study_startgame", {}, guard);
+  const { id, beginTime: sessionTime } = started?.role?.study ?? {};
+  const list = started?.questionList;
+  if (
+    !(positive(id) || (typeof id === "string" && /^[1-9]\d{0,19}$/.test(id))) ||
+    (sessionTime !== undefined &&
+      (!count(sessionTime) ||
+        sessionTime < role.dailyTask.dailyTime ||
+        sessionTime * 1000 > now())) ||
+    !Array.isArray(list) ||
+    list.length !== 10 ||
+    new Set(list.map((q) => q?.id)).size !== 10
+  )
+    return deferred("大冲关题目或场次不完整");
+  const answers = [];
+  for (const q of list) {
+    const entry = config.StudyConf[q?.id];
+    if (
+      !positive(q?.id) ||
+      entry?.id !== q.id ||
+      !q.question ||
+      entry.question !== q.question ||
+      ![1, 2].includes(entry.correctOption)
+    )
+      return deferred("题目与当前官方题库不符，停止答题");
+    answers.push({ id, questionId: [q.id], option: [entry.correctOption] });
+  }
+  for (const answer of answers) await write("study_answer", answer, guard);
+  const after = (await readRole()).study;
+  if (
+    !count(after?.beginTime) ||
+    (after.id !== undefined && String(after.id) !== String(id)) ||
+    after.beginTime < role.dailyTask.dailyTime ||
+    after.beginTime * 1000 > now() ||
+    !count(after.maxCorrectNum) ||
+    after.maxCorrectNum <= best ||
+    after.maxCorrectNum > 10
+  )
+    return deferred("未确认本周大冲关新增进度");
+  for (const { id: rewardId } of tiers.slice(best, after.maxCorrectNum)) {
+    const receipt = await write("study_claimreward", { rewardId }, guard);
+    if (!reward(receipt))
+      return deferred(`已答题，第 ${rewardId} 档奖励回执待核对`);
+  }
+  return completed(`本周已答对 ${after.maxCorrectNum} 题，新增奖励已确认`);
+}
+
+async function dream({ role, config, now, battleVersion, write, readRole }) {
+  const c = config.ConstantConf;
+  if (
+    c?.dreamTime !== 172800 ||
+    !Array.isArray(c.dreamUnlock) ||
+    !c.dreamUnlock.length ||
+    !c.dreamUnlock.every((d) => positive(d) && d <= 7) ||
+    !positive(battleVersion)
+  )
+    return deferred("梦境时段或战斗版本待核对");
+  const offset = Math.min(
+    ...c.dreamUnlock.map((d) => (gameWeekday(now()) - d + 7) % 7),
+  );
+  if (offset >= 2) return skipped("梦境未开放");
+  const start = role.dailyTask.dailyTime - offset * 86400;
+  const begin = role.dungeon?.beginTime;
+  if (!count(begin) || begin * 1000 > now())
+    return deferred("本期梦境进度待核对");
+  if (begin < start) return skipped("本期请先在游戏中选将，托管不会代为锁定");
+  // Use only heroes explicitly present in this period's locked team. No
+  // selection, merchant purchases, healing items or preset switches.
+  let won = 0;
+  while (won < 8) {
+    const { battleTeam, levelId } = role.dungeon;
+    if (!positive(levelId) || !record(battleTeam))
+      return deferred("本期梦境层数或已选阵容待核对");
+    if (levelId > 200) return skipped("梦境已通关");
+    const heroId = Object.values(battleTeam).find(positive);
+    if (!heroId) return deferred("本期未确认可出战的梦境咸将");
+    const battle = await write("fight_startdungeon", { heroId, battleVersion });
+    role = await readRole();
+    if (role.dungeon?.beginTime !== begin || typeof battle?.isWin !== "boolean")
+      return deferred("梦境战斗结果待核对");
+    if (!battle.isWin) return completed(`梦境已推进 ${won} 层，战败后停止`);
+    if (role.dungeon.levelId !== levelId + 1)
+      return deferred("梦境层数未按预期增加");
+    won++;
+    if (levelId === 200 || levelId % 10 === 0) break;
+  }
+  return completed(`本轮梦境已推进 ${won} 层`);
+}
+
+function genie({ role, config, now }, deep) {
+  // GENIE_INFO and GENIE_INFO_Pearl describe the limits. role.genie holds
+  // cleared indices, and genie:daily:free:* tracks sweeps, not challenges.
+  const ids = deep ? [5] : [1, 2, 3, 4];
+  const limit = deep
+    ? config.ConstantConf?.PearlGenieWeekLimit
+    : config.ConstantConf?.genieDailyChance;
+  if (limit !== 10 || !record(role.genie))
+    return deferred("灯神挑战层数或次数规则待核对");
+  const names = ["魏", "蜀", "吴", "群", "深海"];
+  const floors = [];
+  let eligible = 0;
+  let swept = 0;
+  let allCleared = true;
+  let verified = true;
+  for (const id of ids) {
+    const entry = config.genieConf?.[id];
+    const max = entry?.maxLevel;
+    const index = role.genie[id] ?? -1;
+    if (
+      entry?.id !== id ||
+      !positive(max) ||
+      !Number.isInteger(index) ||
+      index < -1 ||
+      index >= max
+    )
+      return deferred("灯神通关层索引或满层配置待核对");
+    floors.push(`${names[id - 1]} ${index + 1}/${max}`);
+    if (index + 1 < max) allCleared = false;
+    if (index < 0) continue;
+    eligible++;
+    if (deep) {
+      const state = getDeepSeaState(role, now());
+      if (!state) verified = false;
+      else if (state.claimed) swept++;
+    } else {
+      const key = `genie:daily:free:${id}`;
+      const stamp = Object.hasOwn(role.statisticsTime ?? {}, key)
+        ? role.statisticsTime[key]
+        : 0;
+      if (!record(role.statisticsTime) || !count(stamp) || stamp * 1000 > now())
+        verified = false;
+      else if (stamp >= role.dailyTask.dailyTime) swept++;
+    }
+  }
+  const sweep = eligible
+    ? `${deep ? "本周" : "今日"}免费扫荡 ${verified ? `${swept}/${eligible}` : "待核对"}`
+    : "暂无可扫荡层";
+  const progress = `${floors.join("、")} · ${sweep}`;
+  if (allCleared) return skipped(`${progress} · 已通关`);
+  return deferred(
+    `${progress} · ${deep ? "每周" : "每日"}最多 ${limit} 场，剩余挑战次数请在游戏内核对`,
+  );
+}
+
+export async function runFreeDaily(id, ctx) {
+  const day = ctx.role?.dailyTask?.dailyTime;
+  if (
+    !positive(day) ||
+    day * 1000 > ctx.now() ||
+    gameDay(day * 1000) !== gameDay(ctx.now())
+  )
+    return deferred("角色当日进度待同步");
+  try {
+    if (ctx.inspectOnly && id !== "genie-fight" && id !== "deep-fight")
+      return skipped("仅同步进度，本次不执行");
+    switch (id) {
+      case "hangup-help":
+        return await help(ctx);
+      case "hangup-income":
+        return await income(ctx);
+      case "bottle-auto":
+        return await bottles(ctx);
+      case "daily-boss":
+        return await boss(ctx);
+      case "club-boss":
+        return await clubBoss(ctx);
+      case "free-fish":
+        return await freeFish(ctx);
+      case "study":
+        return await study(ctx);
+      case "dream-team":
+        return await dream(ctx);
+      case "genie-fight":
+        return genie(ctx, false);
+      case "deep-fight":
+        return genie(ctx, true);
+      default:
+        return deferred("未识别的免费任务");
+    }
+  } catch (error) {
+    if (error instanceof WindowClosed) return skipped("当前开放时段已结束");
+    throw error;
+  }
+}

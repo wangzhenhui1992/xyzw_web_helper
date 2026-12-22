@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { gameDay } from "../src/tasks/plan.js";
 import { seedGameRoles } from "./helpers/gameRoles.js";
 
-test("双塔在同一行，普通塔挑战单独授权，变异塔仅领奖，每小时一轮，手动与批量确认提示用完鱼干，领奖与挑战独立", async ({
+test("双塔在同一行，两塔挑战分别授权，每小时一轮，手动与批量确认提示用完鱼干，领奖与挑战独立", async ({
   page,
 }) => {
   await seedGameRoles(page);
@@ -105,12 +105,12 @@ test("双塔在同一行，普通塔挑战单独授权，变异塔仅领奖，�
   await button("设置挑战").click();
   await expect(check("咸将塔挑战")).not.toBeChecked();
   await expectRound(drawer);
-  await expect(check("变异咸将塔挑战")).toHaveCount(0);
+  await expect(check("变异咸将塔挑战")).not.toBeChecked();
   await check("咸将塔挑战").check();
   await button("保存计划").click();
   await expect(drawer).toHaveCount(0);
   expect(plan.tasks).toContain("tower");
-  expect(plan.tasks).not.toContain("evo-tower");
+  expect(plan.tasks).not.toContain("evo-fight");
   expect(plan.tasks).toContain("tower-rewards");
   expect(plan.tasks).toContain("evo-tower-rewards");
   expect(plan.spend).toEqual([]);
@@ -125,8 +125,7 @@ test("双塔在同一行，普通塔挑战单独授权，变异塔仅领奖，�
     .toEqual({ id: "role-a", mode: "tower" });
   await close();
   await evo.click();
-  await expect(drawer).toContainText("请在游戏内挑战");
-  await expect(button("设置挑战")).toHaveCount(0);
+  await expect(button("设置挑战")).toBeVisible();
   await expect(button("挑战一轮")).toHaveCount(0);
   await button("领取章节奖励").click();
   await button("确认执行").click();
@@ -153,5 +152,19 @@ test("双塔在同一行，普通塔挑战单独授权，变异塔仅领奖，�
     "evo-tower-rewards",
     "rewards",
   ]);
+  await evo.click();
+  await button("设置挑战").click();
+  await check("变异咸将塔挑战").check();
+  await button("保存计划").click();
+  await expect(drawer).toHaveCount(0);
+  expect(plan.tasks).toContain("evo-fight");
+  await evo.click();
+  await button("挑战一轮").click();
+  await expect(page.locator(".n-dialog")).toContainText(/鱼干/);
+  await expect(page.locator(".n-dialog")).not.toContainText("不使用库存道具");
+  await button("确认执行").click();
+  await expect
+    .poll(() => requests.at(-1))
+    .toEqual({ id: "role-a", mode: "evo-fight" });
   expect(await page.evaluate(() => window.__testWebSockets.created)).toBe(0);
 });

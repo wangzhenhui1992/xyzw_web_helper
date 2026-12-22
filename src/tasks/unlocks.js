@@ -18,21 +18,21 @@ const modules = [
   [6001, ["2"], [], [[1, 1]]],
   [1014, ["3"], ["B32"], [[1, 31]]],
   [1008, ["4", "recruit"], ["B07"], [[1, 1]]],
-  [1, ["5", "hangup"], ["B03"], [[1, 26]]],
+  [1, ["5", "hangup-income", "hangup-help", "hangup"], ["B03"], [[1, 26]]],
   [2, ["fast-hangup"], ["B04"], [[1, 2500]]],
   [5001, ["6"], ["B10"], [[1, 101]]],
   [2006, ["7", "box"], ["B08", "B09"], [[1, 5]]],
   [1012, ["12"], ["B35"], [[1, 61]]],
   [10001, ["13", "arena"], ["B11", "B12", "B13"], [[1, 401]]],
-  [10007, ["14", "bottle"], ["B05"], [[1, 51]]],
+  [10007, ["14", "bottle-auto", "bottle"], ["B05"], [[1, 51]]],
   [1009, ["mail"], ["B33"], [[1, 1]]],
   [10003, ["tower", "tower-rewards"], ["B18"], [[1, 51]]],
-  [10010, ["boss"], ["B17"], [[1, 201]]],
-  [10011, ["fish"], ["B14", "B15", "B16"], [[1, 101]]],
-  [10013, ["club"], ["C01", "C02"], [[1, 201]]],
+  [10010, ["boss", "daily-boss"], ["B17"], [[1, 201]]],
+  [10011, ["fish", "free-fish"], ["B14", "B15", "B16"], [[1, 101]]],
+  [10013, ["club", "club-boss"], ["C01", "C02"], [[1, 201]]],
   [
     10031,
-    ["dream"],
+    ["dream", "dream-team"],
     ["B24", "B25"],
     [
       [1, 1001],
@@ -43,7 +43,7 @@ const modules = [
   [10033, ["study"], ["B37", "B49"], [[1, 201]]],
   [
     10034,
-    ["tickets", "sweeps", "deep-sea"],
+    ["tickets", "sweeps", "deep-sea", "genie-fight", "deep-fight"],
     ["B19", "B20", "B21", "B22", "B23"],
     [[1, 3001]],
   ],
@@ -51,7 +51,7 @@ const modules = [
   [10136, ["peach"], ["C13"], [[2, 4001]]],
   [
     10137,
-    ["evo-tower-rewards", "weird-tower-tasks"],
+    ["evo-tower-rewards", "weird-tower-tasks", "evo-fight"],
     ["P09", "A07", "A08", "A11"],
     [
       [1, 4001],
@@ -60,7 +60,7 @@ const modules = [
   ],
   [
     10138,
-    ["weird-tower-free"],
+    ["weird-tower-free", "merge-rewards"],
     ["A09", "A10"],
     [
       [1, 4001],
@@ -98,7 +98,14 @@ const modules = [
   [10154, ["camp", "camp-attack"], ["C14", "C15"], [[1, 201]]],
   [
     3000,
-    ["pass-weekly", "monthly-progress", "salt-cup"],
+    [
+      "pass-weekly",
+      "monthly-progress",
+      "salt-cup",
+      "pass-daily",
+      "free-events",
+      "weekly-rewards",
+    ],
     ["A13", "P06", "C18"],
     [[1, 21]],
   ],
@@ -106,7 +113,7 @@ const modules = [
   [10048, [], ["G10"], [[2, 4001]]],
   [
     10055,
-    [],
+    ["nightmare-rewards"],
     ["B38", "B39", "B40", "B43"],
     [
       [2, 4001],
@@ -174,6 +181,7 @@ export function roleLevels(role) {
   return {
     levelId: valid(role?.levelId) ? role.levelId : null,
     level: valid(role?.level) ? role.level : null,
+    ...(valid(role?.season) ? { season: role.season } : {}),
     ...([0, 1, true, false].includes(flag) && { isNewBee: Number(flag) }),
   };
 }
@@ -204,6 +212,11 @@ function check(profile, conditions) {
       // Older servers omit the flag. Never guess it from server ID or age.
       if (profile.isNewBee !== undefined && profile.isNewBee !== value)
         reasons.push(`需${requirement(type, value)}`);
+      continue;
+    }
+    if (type === 11) {
+      if (profile.season == null || profile.season < value)
+        reasons.push(`需${requirement(type, value)}，请核对当前赛季`);
       continue;
     }
     if (type !== 1 && type !== 2) return "其他开放条件待核实";
@@ -266,7 +279,9 @@ export function canRun(plan, mode, locks = {}) {
   if (!allowed(plan, mode)) return false;
   if (isSync(mode)) return true;
   if (mode === "all")
-    return [...plan.tasks, "7"].some((id) => allowed(plan, id) && !locks[id]);
+    return [...plan.tasks, "7", "12"].some(
+      (id) => allowed(plan, id) && !locks[id],
+    );
   if (Object.hasOwn(groups, mode))
     return groups[mode].some((id) => allowed(plan, id) && !locks[id]);
   return !locks[mode];

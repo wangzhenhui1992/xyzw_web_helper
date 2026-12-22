@@ -23,6 +23,33 @@ async function load() {
   const extra =
     versions?.config === "71fa9"
       ? {
+          // Audited StoreConf 1, single-item prices in gold bricks. Refresh
+          // costs are separate and never authorize a purchase.
+          GoodsConf: Object.fromEntries(
+            [
+              400, 375, 625, 300, 200, 2500, 400, 300, 200, 1000, 1000, 2500,
+              300, 1600, 500, 800,
+            ].map((price, i) => [
+              i + 1,
+              { id: i + 1, price, coin: 3, costItemID: 0, limit: 1 },
+            ]),
+          ),
+          genieConf: Object.fromEntries(
+            [1, 2, 3, 4, 5].map((id) => [
+              id,
+              { id, maxLevel: id === 5 ? 10 : 17 },
+            ]),
+          ),
+          BossLoopConfig: Object.fromEntries(
+            [9905, 9901, 9902, 9903, 9904, 9905, 9904].map((id, i) => [
+              i + 1,
+              { id: i + 1, monsters: [id] },
+            ]),
+          ),
+          LegionBossCostConf: {
+            1: { fightId: 1, fightCost: 0 },
+            2: { fightId: 2, fightCost: 0 },
+          },
           CoinGetConf: {
             1: { diamondSpend: 0 },
             2: { diamondSpend: 0 },

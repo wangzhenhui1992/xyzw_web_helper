@@ -1,6 +1,19 @@
 import { cycleWindow } from "@/tasks/catalog";
-import { extras, participation, trackingIds, weeklyIds } from "@/tasks/plan";
+import {
+  extras,
+  gameDay,
+  hostedIds,
+  participation,
+  trackingIds,
+  weekStart,
+} from "@/tasks/plan";
 import { canRun } from "@/tasks/unlocks.js";
+export const spendTask = {
+  recruit: "4",
+  box: "7",
+  "box-all": "7",
+  market: "12",
+};
 const shortNames = {
   "weekly-points": "周活跃",
   "deep-sea": "深海",
@@ -21,7 +34,7 @@ const readOnly = {
   dream: {
     name: "咸王梦境",
     code: "B24",
-    note: "周三、周日开放，每期 48 小时。请在游戏中选将。",
+    note: "周三、周日开放，每期 48 小时。请先在游戏中选将，再单独授权托管用已选阵容推关。",
   },
   "salt-cup": {
     name: "盐杯竞猜",
@@ -33,10 +46,19 @@ const readOnly = {
 // One cell per tower combines the chapter rewards and optional challenge.
 const towers = {
   "tower-rewards": { challenge: "tower", name: "咸将塔", energy: "小鱼干" },
-  "evo-tower-rewards": { name: "变异咸将塔", energy: "怪异鱼干" },
+  "evo-tower-rewards": {
+    challenge: "evo-fight",
+    name: "变异咸将塔",
+    energy: "怪异鱼干",
+  },
 };
 export const dailyColumns = trackingIds.filter((id) => id === "tower-rewards");
-export const weekColumns = [...weeklyIds, "dream"];
+export const weekColumns = [
+  "weekly-points",
+  "deep-sea",
+  "pass-weekly",
+  "dream",
+];
 export const eventColumns = trackingIds.filter(
   (id) => !dailyColumns.includes(id),
 );
@@ -56,12 +78,118 @@ export const cycleColumns = [
   };
 });
 export function canRunCycle(row, id) {
-  if (row.locks?.[id] || (!row.managed && id === "tower")) return false;
-  return (
-    canRun(row.plan, id, row.locks) ||
-    (!row.managed && row.local && participation.includes(id))
-  );
+  if (row.locks?.[id] || (!row.managed && hostedIds.includes(id))) return false;
+  // Only these two original actions support one-off browser consent.
+  if (!row.managed && participation.includes(id))
+    return !!row.local && ["camp-attack", "apex-guess"].includes(id);
+  return canRun(row.plan, id, row.locks);
 }
+
+const unresolved = ["deferred", "sent", "failed"];
+const confirmed = ["completed", "checked"];
+export function taskReview({ history, view, weekView, locks, busy }, now) {
+  const latest = {};
+  const issues = {};
+  const passes = {};
+  const live = busy && history[0]?.status === "running" ? history[0] : null;
+  const interrupted = (run) => ({
+    status: "deferred",
+    note: run?.status === "failed" ? run.note : "已中止，结果待核实",
+  });
+  // A later run may only check a different task. A skipped task also says
+  // nothing about an earlier write whose acknowledgement never arrived.
+  for (const run of history.toReversed()) {
+    let affected = false;
+    for (const [id, result] of Object.entries(run.results ?? {})) {
+      const item =
+        result.status === "running" && run !== live ? interrupted(run) : result;
+      latest[id] = { ...item, at: run.start };
+      if (unresolved.includes(item.status)) {
+        issues[id] = latest[id];
+        affected = true;
+      } else if (confirmed.includes(item.status)) delete issues[id];
+    }
+    // Connection and initial read errors can occur before the first step.
+    const mode = run.mode || "all";
+    if (!affected && ["failed", "partial"].includes(run.status)) {
+      issues[mode] = { at: run.start, status: run.status, note: run.note };
+    } else if (run.status === "done" && !run.results?.[mode])
+      delete issues[mode];
+  }
+
+  const entries = {
+    ...view?.passes,
+    "pass-weekly": weekView?.passes?.["pass-weekly"],
+  };
+  for (const [id, entry] of Object.entries(entries)) {
+    if (!entry || locks[id]) continue;
+    const challenge = towers[id]?.challenge;
+    if (
+      (entry.until && now >= entry.until) ||
+      (entry.at &&
+        (id === "pass-weekly"
+          ? entry.at < weekStart(now)
+          : gameDay(entry.at) !== gameDay(now)))
+    ) {
+      for (const key of [id, challenge].filter(Boolean)) {
+        if (latest[key]?.at <= entry.at) delete latest[key];
+        if (issues[key]?.at <= entry.at) delete issues[key];
+      }
+      continue;
+    }
+    // A tower challenge and its chapter rewards share one progress cell.
+    const owner =
+      challenge && latest[challenge]?.at >= (latest[id]?.at ?? 0)
+        ? challenge
+        : id;
+    const running = live?.results?.[owner]?.status === "running";
+    const item =
+      entry.status === "running" && !running
+        ? {
+            ...entry,
+            status: "deferred",
+            note: issues[owner]?.note || "已中止，结果待核实",
+          }
+        : entry;
+    passes[id] = item;
+    if (item.at < latest[owner]?.at) continue;
+    if (unresolved.includes(item.status)) issues[owner] ??= item;
+    else if (confirmed.includes(item.status)) delete issues[id];
+  }
+  for (const [id, item] of Object.entries(issues)) {
+    if (locks[id]) {
+      delete issues[id];
+      continue;
+    }
+    if (id.startsWith("claim-")) {
+      const goal = view?.states?.find((g) => String(g.id) === id.slice(6));
+      if (
+        locks.points ||
+        locks[goal?.condition] ||
+        (view?.updated >= item.at && goal?.status === "claimed")
+      )
+        delete issues[id];
+      continue;
+    }
+    if (!(view?.updated >= item.at)) continue;
+    const goal = view.states?.find((g) => String(g.condition) === id);
+    if (
+      id === "13"
+        ? view.arena === 3
+        : ["claimed", "claimable"].includes(goal?.status) ||
+          (id === "points" && view.daily?.unclaimed?.length === 0) ||
+          (id === "weekly-points" && view.weekly?.unclaimed?.length === 0) ||
+          (id === "deep-sea" && view.deepSea?.claimed) ||
+          id === "sync"
+    )
+      delete issues[id];
+  }
+  for (const [id, item] of Object.entries(latest)) {
+    if (unresolved.includes(item.status) && !issues[id]) delete latest[id];
+  }
+  return { latest, issues, passes };
+}
+
 function state(row, id, now) {
   const view = weekColumns.includes(id) ? row.weekView : row.view;
   if (id === "dream") {
@@ -90,7 +218,7 @@ function state(row, id, now) {
       ? { label: "已扫荡", tone: "good" }
       : { label: "免费 1 次", tone: "warn" };
   }
-  const item = view?.passes?.[id];
+  const item = row.passes[id];
   if (
     id === "salt-cup" &&
     ((!item && cycleWindow("C18", now).order === 2) ||
@@ -98,8 +226,6 @@ function state(row, id, now) {
   )
     return { label: "无后续赛程", note: "等待本服公告" };
   if (!item) return { label: "待同步" };
-  if (item.until && now >= item.until)
-    return { label: "待同步", note: "时段已变化" };
   if (item.status === "available")
     return {
       label: id === "apex-guess" ? "可竞猜" : "可挑战",
@@ -148,9 +274,9 @@ export function cycleCell(row, column, now) {
       tip: [column.name, "未解锁", reason].join(" · "),
     };
   const value = state(row, id, now);
-  const item = (column.weekly ? row.weekView : row.view)?.passes?.[id];
+  const item = row.passes[id];
   let short = value.short ?? captions[value.label] ?? value.label;
-  if (item && (!item.until || now < item.until)) {
+  if (item) {
     if (
       id === "legacy-hangup" &&
       item.production &&
@@ -165,14 +291,24 @@ export function cycleCell(row, column, now) {
       short = item.note?.match(/(?:挑战|已猜)\s*(\d+\/\d+)/)?.[1] ?? short;
   }
   const enabled = canRunCycle(row, id);
-  const tower =
-    column.tower && (!item?.until || now < item.until) ? item?.tower : null;
+  const tower = column.tower && item?.tower;
   if (tower) {
     short = `${tower.cleared}层`;
-    if (tower.pending && item.status !== "deferred") {
+    if (tower.pending && !["deferred", "running"].includes(item.status)) {
       value.tone = "warn";
       value.label = "可领取";
     }
+  }
+  const issue = row.issues[id] || row.issues[column.tower?.challenge];
+  if (issue && (value.tone === "warn" || value.available)) {
+    value.note = [value.note, `上次操作待确认 · ${issue.note}`]
+      .filter(Boolean)
+      .join(" · ");
+  } else if (issue && item?.status !== "running") {
+    value.label = "待核实";
+    value.tone = "bad";
+    value.note = issue.note;
+    if (!tower) short = "待核";
   }
   const tip = [
     column.name,

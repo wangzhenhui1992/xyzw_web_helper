@@ -82,9 +82,11 @@ async function claimWeirdTowerTasks(ctx) {
   if (!schedules.length) {
     return result("deferred", "怪异塔赛程配置缺失，无法确认当前活动");
   }
-  const schedule = schedules.find(
+  const active = schedules.filter(
     (row) => now >= row.evoTowerStart * 1000 && now < row.evoTowerEnd * 1000,
   );
+  if (active.length > 1) return result("deferred", "怪异塔赛程重叠，待核对");
+  const [schedule] = active;
   if (!schedule) return result("skipped", "怪异塔当前未开放");
   const tasks = values(config.EvoTowerTaskConf)
     .filter((row) => row.Id >= 1 && row.Id <= 9)
@@ -102,7 +104,26 @@ async function claimWeirdTowerTasks(ctx) {
   }
   const date = gameDate(now);
   const day = date.replaceAll("-", "").slice(2);
-  let tower = (await ctx.read("evotower_getinfo", {}))?.evoTower;
+  const until = schedule.evoTowerEnd * 1000;
+  const current = () => {
+    const at = ctx.now();
+    return (
+      gameDate(at) === date && at >= schedule.evoTowerStart * 1000 && at < until
+    );
+  };
+  const guard = () => {
+    if (!current()) throw new Error("怪异塔任务周期已变化");
+  };
+  const lookup = async () =>
+    (await ctx.read("evotower_getinfo", {}, guard))?.evoTower;
+  let tower = await lookup();
+  const samePeriod = () =>
+    current() &&
+    (ctx.roleId === undefined ||
+      tower?.roleId === undefined ||
+      String(tower.roleId) === String(ctx.roleId)) &&
+    (tower?.scheduleId === undefined || tower.scheduleId === schedule.id);
+  if (!samePeriod()) return result("deferred", "怪异塔任务周期已变化");
   let claimed = 0;
   let unknown = false;
   let ready = 0;
@@ -122,10 +143,7 @@ async function claimWeirdTowerTasks(ctx) {
       ready++;
       continue;
     }
-    if (
-      gameDate(ctx.now()) !== date ||
-      ctx.now() >= schedule.evoTowerEnd * 1000
-    ) {
+    if (!samePeriod()) {
       return result("deferred", "怪异塔任务周期已变化，请重新执行", claimed);
     }
     const command =
@@ -133,31 +151,33 @@ async function claimWeirdTowerTasks(ctx) {
         ? "evotower_claimtask"
         : "evotower_claimlegiontask";
     try {
-      await ctx.write(command, { taskId: task.Id }, () => {
-        if (
-          gameDate(ctx.now()) !== date ||
-          ctx.now() >= schedule.evoTowerEnd * 1000
-        )
-          throw new Error("怪异塔已结束");
-      });
-      tower = (await ctx.read("evotower_getinfo", {}))?.evoTower;
+      await ctx.write(command, { taskId: task.Id }, guard);
+      tower = await lookup();
     } catch (error) {
-      if (error.interrupted) {
+      // Preserve the game code so the scheduler can stop this role on throttling.
+      if (
+        error.interrupted ||
+        error.gameCode ||
+        /\b(?:200400|200760|12400000)\b/.test(error.message)
+      ) {
         error.claimed = claimed;
         throw error;
       }
       return result("deferred", error.message, claimed);
     }
-    if (!taskMaps(tower, task, day)?.claimed) {
+    if (!samePeriod() || !taskMaps(tower, task, day)?.claimed) {
       return result("deferred", `怪异塔任务 ${task.Id} 领取后未确认`, claimed);
     }
     claimed++;
   }
   if (ctx.inspectOnly)
-    return result(
-      ready ? "claimable" : unknown ? "deferred" : "skipped",
-      `已领 ${collected}/9 · 待领 ${ready}${unknown ? " · 部分待核实" : ""}`,
-    );
+    return {
+      ...result(
+        ready ? "claimable" : unknown ? "deferred" : "skipped",
+        `已领 ${collected}/9 · 待领 ${ready}${unknown ? " · 部分待核实" : ""}`,
+      ),
+      until,
+    };
   if (unknown) {
     return result("deferred", "部分怪异塔任务状态缺失，已保留待核验", claimed);
   }

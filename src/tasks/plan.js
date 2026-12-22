@@ -1,7 +1,42 @@
 import { LINEUP_RULES } from "../utils/HeroList.js";
 
 const contenders = ["camp-attack", "apex-guess"];
-export const participation = [...contenders, "tower"];
+export const extraOptIns = [
+  "evo-fight",
+  "bottle-auto",
+  "daily-boss",
+  "club-boss",
+  "free-fish",
+  "genie-fight",
+  "deep-fight",
+  "study",
+  "dream-team",
+];
+export const participation = [...contenders, "tower", ...extraOptIns];
+export const freeDailyIds = [
+  "hangup-help",
+  "hangup-income",
+  "bottle-auto",
+  "daily-boss",
+  "club-boss",
+  "free-fish",
+  "genie-fight",
+  "deep-fight",
+  "study",
+  "dream-team",
+];
+export const moreEventIds = [
+  "pass-daily",
+  "merge-rewards",
+  "evo-fight",
+  "weekly-rewards",
+  "nightmare-rewards",
+  "free-events",
+];
+export const hostedIds = [...freeDailyIds, ...moreEventIds];
+export const hostedFreeIds = hostedIds.filter(
+  (id) => !extraOptIns.includes(id),
+);
 export const campDefaults = () => ({
   campGroup: 0,
   campSlotType: 0,
@@ -88,14 +123,85 @@ export const extras = [
     "每 10 层一章，核实通关和已领奖记录后领取",
   ],
   [
+    "evo-fight",
+    "变异咸将塔挑战",
+    "A07",
+    "爬塔期内每小时挑战一轮，只用已有变异鱼干，不购买、不换阵",
+  ],
+  [
     "evo-tower-rewards",
     "变异咸将塔章节奖",
     "A07",
-    "活动期内领取怪异咸将塔已通关章节奖励，挑战请在游戏内进行",
+    "活动期内领取怪异咸将塔已通关章节奖励，挑战需另行授权",
   ],
   ["weird-tower-free", "怪异寻宝", "A09", "当期累计的免费能量"],
   ["weird-tower-tasks", "怪异塔任务", "A08", "当期个人与军团达标奖"],
   ["legacy-hangup", "功法探索", "A14", "当季挂机残卷"],
+  ["hangup-help", "挂机加钟", "B04", "只补可用的免费助力槽位，不购买时长"],
+  ["hangup-income", "持续收挂机收益", "B03", "完成每日五次后仍按时收取"],
+  [
+    "bottle-auto",
+    "盐罐机器人与持续收罐",
+    "B05",
+    "已停机时启动自动占罐，可能影响手动占罐。定时收取，不重置运行中计时",
+  ],
+  ["daily-boss", "每日咸王", "B17", "按当前阵容挑战，每天最多 3 场"],
+  [
+    "club-boss",
+    "俱乐部首领",
+    "C02",
+    "每天只打前两次免费挑战，不换阵或购买次数",
+  ],
+  [
+    "free-fish",
+    "普通免费捕获",
+    "B14",
+    "只用能核实的免费机会，无法排除消耗鱼竿时跳过",
+  ],
+  [
+    "genie-fight",
+    "四阵营灯神挑战核对",
+    "B20",
+    "核对通关和挑战状态，无法确认免费挑战时需手动处理",
+  ],
+  ["deep-fight", "深海灯神挑战核对", "B22", "核对本周挑战资格，不用扫荡券"],
+  ["study", "咸鱼大冲关", "B37", "只处理当日已确认的免费场次，不消耗能量"],
+  [
+    "dream-team",
+    "咸王梦境推进",
+    "B24",
+    "只用本期已选阵容推进，每轮至多 8 层，不代选或锁定武将",
+  ],
+  [
+    "pass-daily",
+    "通行证日任务和等级奖",
+    "A13",
+    "只领取当期已达标且确认可领的奖励，不购买",
+  ],
+  [
+    "merge-rewards",
+    "怪异寻宝合成奖励",
+    "A10",
+    "只领取已合成进度奖励，不开箱、不自动合成",
+  ],
+  [
+    "weekly-rewards",
+    "宝箱周和招募周核对",
+    "A01",
+    "检查当期活动达标与奖励，不代开箱或招募",
+  ],
+  [
+    "nightmare-rewards",
+    "十殿试炼周奖励核对",
+    "B38",
+    "核对本周试炼资格和枕头，周奖请在游戏确认，不组队、不使用枕头",
+  ],
+  [
+    "free-events",
+    "活动免费礼包与卡权益",
+    "A12",
+    "核对当期免费档和已有权益，不补签、不付费",
+  ],
   ["monthly-progress", "月度进度", "P06", "核对竞技和捕获档位，达标自动发奖"],
 ].map(([id, name, code, note]) => ({ id, name, code, note }));
 
@@ -104,6 +210,18 @@ export const options = [
   ...extras,
 ];
 export const costs = [
+  {
+    id: "box-all",
+    name: "顺序开箱",
+    note: "木质 → 青铜 → 黄金 → 铂金 → 钻石。按缺口每天最多 3 个，含稀有箱，与木质模式共用额度",
+    max: 3,
+  },
+  {
+    id: "market",
+    name: "黑市首格购买",
+    note: "只买当前首格一次，每天至多 1 次，按售价最高 2500 金砖。不刷新、不换格、不执行清单采购",
+    max: 1,
+  },
   {
     id: "recruit",
     name: "招募令",
@@ -119,10 +237,16 @@ export const costs = [
     item: 2001,
   },
 ];
-export const defaults = () => ({
+export const defaults = (hosted = false) => ({
   enabled: false,
   keepOnline: false,
-  tasks: options.map((t) => t.id).filter((id) => !participation.includes(id)),
+  tasks: options
+    .map((t) => t.id)
+    .filter(
+      (id) =>
+        !participation.includes(id) &&
+        (hosted === true || !hostedIds.includes(id)),
+    ),
   campSettings: campDefaults(),
   spend: [],
   weekdays: [1, 2, 3, 4, 5, 6, 7],
@@ -155,7 +279,8 @@ export function validPlan(plan) {
         plan.weekdays.every((d) => Number.isInteger(d) && d >= 1 && d <= 7))) &&
     valid(plan.spend, costs) &&
     (!plan.spend.includes("recruit") || plan.tasks.includes("4")) &&
-    (plan.tasks.length > 0 || plan.spend.includes("box"))
+    !(plan.spend.includes("box") && plan.spend.includes("box-all")) &&
+    (plan.tasks.length > 0 || plan.spend.length > 0)
   );
 }
 
@@ -170,7 +295,14 @@ export function scheduledToday(plan, now) {
     plan.tasks.some((id) => !weeklyIds.includes(id))
   );
 }
-export const weeklyIds = ["weekly-points", "deep-sea", "pass-weekly"];
+export const weeklyIds = [
+  "weekly-points",
+  "deep-sea",
+  "pass-weekly",
+  "weekly-rewards",
+  "nightmare-rewards",
+  "deep-fight",
+];
 export const eventIds = [
   "peach",
   "camp",
@@ -187,12 +319,17 @@ export const trackingIds = [
 ];
 // An explicit allowlist keeps new challenges, draws and purchases out of claim-only runs.
 export const groups = {
-  weekly: weeklyIds,
-  events: eventIds,
+  weekly: weeklyIds.filter((id) => id !== "deep-fight"),
+  events: [...eventIds, "pass-daily", "merge-rewards", "free-events"],
   rewards: [
     "points",
     "weekly-points",
     "pass-weekly",
+    "pass-daily",
+    "weekly-rewards",
+    "nightmare-rewards",
+    "merge-rewards",
+    "free-events",
     "gift",
     "cards",
     "collection",
@@ -224,6 +361,8 @@ export function allowed(plan, id) {
     return groups[id].some((t) => allowed(plan, t));
   if (id === "weekly-points" && !plan.weekdays && plan.tasks.includes("points"))
     return true;
-  if (id === "7") return plan.spend.includes("box");
+  if (id === "7")
+    return plan.spend.includes("box") || plan.spend.includes("box-all");
+  if (id === "12") return plan.spend.includes("market");
   return plan.tasks.includes(id);
 }

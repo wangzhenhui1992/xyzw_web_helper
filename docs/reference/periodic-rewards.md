@@ -1,21 +1,21 @@
 # 周期奖励协议与状态
 
-本页记录独立周期任务使用的真实命令、状态字段和验证边界。调用方式见[周期任务使用说明](../guides/periodic-tasks.md)，新增协议的开发流程见[游戏功能开发指导](../development/feature-protocol-dev-guide.md)。本轮取证没有向真实账号发送游戏命令。
+本页记录[后台托管](../guides/automation.md)和[独立周期任务](../guides/periodic-tasks.md)使用的命令、状态字段和验证边界。新增协议的开发流程见[游戏功能开发指导](../development/feature-protocol-dev-guide.md)。本轮以仓库代码、本地配置快照与合成回执核对，没有向真实账号发送游戏命令。
 
 ## 统一进度与领奖校验
 
 - `overview-sync` 只读角色、通行证周任务、活动和赛程。单独同步周任务和活动仍可用。过期时段的活动不再计入可领数。
 - `all` 和 `rewards` 按角色已有授权，在任务前后核对积分和宝箱。`task_claimdailypoint` 用配置任务 ID，不能用完成条件代替。日奖励使用 `task_claimdailyreward` 的 `rewardId: 0`，周奖励通过 `task_claimweekreward` 逐档领取。每次回读同一角色、当日状态和对应领取标记，跨周时不沿用旧档位。未确认的档位同轮不重复请求。
-- `rewards` 使用独立白名单，排除深海扫荡、竞技场、扭蛋、营地挑战、竞猜和消耗项。活动领取仍按各自的命令和回执判断，实际结果以本服为准。
+- `rewards` 使用[独立白名单](../../src/tasks/plan.js)，包含已开启的双塔章奖、活动通行证、合成进度奖、免费礼包等，排除深海扫荡、竞技场、扭蛋、双塔挑战、营地挑战、竞猜和消耗项。`all` 可执行额外授权的挑战和消耗项。
 - 2026-12-22 使用合成数据验证业务拒绝、真实连接生命周期的模拟中断、首场竞技达标、日周档位和只领奖范围。执行记录只留数字错误码和安全摘要。无回执不会标记为已到账。
 
 ## 证据来源
 
-核实日期：2026-12-06。客户端热更版本和配置版本分开记录，避免把 APK 版本等同于当前在线客户端版本。
+早期协议证据核实于 2026-12-06，见下表。新增托管项目对照[公开数据与客户端配置快照](game-action-reward-catalog.md#开放时间与本期配置核对)，数据版本为 `da6870e190`，Android 0.36.0 热更版本为 `game=0e890`、`config=71fa9`，样本战斗版本为 `240528`。[配置加载器](../../src/tasks/config.js)只在客户端配置版本匹配时补充黑市价格、免费次数等缺表信息。战斗版本从运行时清单取得，不能把样本值固定在请求里。
 
 | 来源 | 版本或位置 | 用途 |
 | --- | --- | --- |
-| 官方 [manifest](https://xxz-xyzw.hortorgames.com/login/manifest?platform=hortor&version=0.36.0-android) | 请求版本 `0.36.0-android`；返回 `COMMIT_ID=ab3862b3` | 确认当前远端代码版本 |
+| 官方 [manifest](https://xxz-xyzw.hortorgames.com/login/manifest?platform=hortor&version=0.36.0-android) | 请求版本 `0.36.0-android`，返回 `COMMIT_ID=ab3862b3` | 确认当时的远端代码版本 |
 | 官方[游戏代码包](https://xxz-xyzw-res.hortorgames.com/remote/game/index.325f3.jsc) | `game=325f3` | `DailyTaskModule`、`GenieModule`、`MergePlayModule`、`MPData`、`LegacyModule`、`LegacyMainPanel`、`LegacyTimeData`、`LegacyScheduleData`、`EvoTowerMissionData`、`FishingActivity`、`ArenaBattleActivity` |
 | 官方[生成协议包](https://xxz-xyzw-res.hortorgames.com/remote/TEST_REMOTE_MODULE/index.4a0ef.jsc) | `TEST_REMOTE_MODULE=4a0ef` | `data-index` 中的服务、响应和字段定义 |
 | 官方[完整配置](https://xxz-xyzw-res.hortorgames.com/data/da6870e190/config.json) | `da6870e190` | `WeekLimitConf`、`EvoTowerTaskConf`、`EvoTowerScheduleConf`、`ActMergeConstant`、`LegacyConstant`、`LegacyDreamDustConf`、`LegacyScheduleConf`、`ConstantConf` |
@@ -28,7 +28,7 @@
 
 按官方 [配置版本](https://xxz-xyzw-res.hortorgames.com/data/version.json) 对应的 [`da6870e190` 数据表](https://xxz-xyzw-res.hortorgames.com/data/da6870e190/config.json)核对。游戏配置决定何时可参与，助手在开放范围内安排检查。下列提前量与复查间隔属于[后台排程策略](../guides/automation.md#自动排程)。图鉴快照用于查看赛程，写操作仍需按游戏配置和角色状态校验。
 
-- 周活跃、通行证和深海灯神按北京时间周一 00:00 划分周次。深海周内可补。扭蛋按 `GachaConstant.gachaFreeDay` 和 `gachaFreeNum` 判断，当前为周二、四、六各一次。
+- 周活跃、通行证周任务和深海灯神按北京时间周一 00:00 划分周次。深海周内可补。扭蛋按 `GachaConstant.gachaFreeDay` 和 `gachaFreeNum` 判断，当前为周二、四、六各一次。
 - 功法用 `LegacyScheduleConf` 的赛季，寻宝与怪异塔分别用 `EvoTowerScheduleConf` 的 `evoGachaStart / evoGachaEnd` 和 `evoTowerStart / evoTowerEnd`。三项各自截止前 30 分钟补查。寻宝每 3 小时积累、上限 10 点，后台每 6 小时核对时仅收实际可领数量。
 - 蟠桃比赛日取 `PayLoadScheduleConf.serverDate`，`PayLoadConstant.matchStartTime` 为 20 时，`totalTime` 为 1,800 秒。赛后 10 分钟查奖，晚间仍查角色任务和积分状态。比赛结束时间不能推算领奖截止时间。
 - 营地挑战和领奖分别校验。挑战限赛季周二至四 10:00～22:00，赛季内每天 22:10 的任务和声望核对只查奖。盐山按每场 `fightTime` 提前 60 和 15 分钟检查，实际提交前还要核对当场开始和截止时间。
@@ -36,11 +36,27 @@
 ## 共同约定
 
 - 本页响应路径均从已拆出的 `body` 开始；`role_getroleinfo` 中角色数据为 `role`。
-- `now()` 为毫秒，来自本轮新关联响应的服务器时间和接收后的经过时长。首次角色查询不能只沿用旧会话的缓存时间；时间未知或客户端／socket 变更时暂停该轮写入。日期和周界按 GMT+8；周一 00:00 开始新周。
+- `now()` 为毫秒，日期和周界按 GMT+8。独立周期执行器用新关联响应的服务器时间加上接收后的经过时长。后台执行器使用调度时钟，核对 `role.dailyTask.dailyTime` 与执行日，发包前检查角色、连接、停止状态和任务截止时间。
 - 配置表为以 ID 为键的 JSON 对象，常量配置为直接对象。缺表、缺必要字段、无效数值不能当作零进度。
 - 有效计数映射中的缺失键，只有在官方客户端明确按零处理时才使用零值；缺少整个映射时暂缓。
-- 写命令成功响应只是发送成功的依据。需要重新查询并观察对应领取状态，才返回 `completed`；没有可领内容返回 `skipped`，状态不完整或回读未确认返回 `deferred`。`claimed` 统计确认的领取操作次数。
+- 有领取标记的项目按回读确认。没有标记时按下文列明的奖励、库存或进度证据判断。`completed` 表示本项操作达到对应确认条件，`checked` 表示已核对状态，`claimable` 表示仍有可领内容，`skipped` 表示跳过，`deferred` 表示需要再核实。独立周期任务的 `claimed` 统计已确认的领取操作次数。
 - 写命令不自动重试。停止与账号互斥由任务执行器处理，已经发送的领取允许完成必要的回读。
+
+## 后台日常操作与额度
+
+[执行器](../../src/tasks/run.js)只补当日任务缺口。[后台队列](../../automation/scheduler.js)按游戏角色 ID、北京时间日期和额度名称记录使用量。手动补做与定时任务共用额度，发送前登记，响应丢失不返还。单独的「游戏功能」工具有自己的设置。
+
+| 项目 | 授权、请求和确认条件 |
+| --- | --- |
+| 招募 | 先查 `statistics["recruit:one:free"]`，免费招募后回读进度。仍有缺口且已授权 `recruit`，才可使用 1 枚招募令，每日最多 1 枚。 |
+| 开箱 | `box` 和 `box-all` 互斥，共用每日 3 个的 `box` 额度。前者只用木质箱，库存足够才一次补足。后者按 `2001→2002→2003→2004→2005` 逐个发 `item_openbox`，每次要求开箱计数增加 1，否则停止。 |
+| 黑市 | 只在条件 12 未达标且有 `market` 授权时查 `store_goodslist { storeId: 1 }`。按数组首项或唯一位置 1 取首格，核对商品、库存、`GoodsConf` 和金砖余额。仅允许限购 1 件、金砖标价 1～2,500、无道具成本的首格。每天最多发一次 `store_buy { goodsId }`，不刷新或换格。回读只确认购物目标达标，标价不能证明实际扣款金额。 |
+| 挂机和盐罐 | 免费加钟后核对可用助力槽减少，持续收取要求 `hangUp.lastTime` 推进。自动占罐另授权，仅在 `bottleHelpers.helperStopTime` 已到时启动。收取按奖励回执或当日首次收罐进度确认。 |
+| 咸王、俱乐部首领 | 每日咸王按 `BossLoopConfig` 选目标，检查战果或奖励，每日最多尝试 3 场。俱乐部首领需在 23:30 前核对会籍、`legion:boss` 当日计数和免费成本，只补前两次，每次回读计数加 1。 |
+| 免费捕获 | `newFree: true` 单独不足以排除耗竿。仅在本日尚无普通捕获记录、普通竿 `1011` 库存明确为 0 时开始，最多 3 次。逐次核对时间、库存、同一期 `myMonthInfo[2].num` 增加 1。 |
+| 大冲关、梦境 | 大冲关只尝试当日首场，逐题匹配当期题库，按本周最佳成绩增量领取新档并检查奖励。梦境要求本期已选阵容，按战斗结果和 `dungeon.levelId` 回读，每轮最多推进 8 层，遇整十层或战败停止。 |
+
+具体判断见[开箱与黑市](../../src/tasks/dailySpend.js)和[免费日常](../../src/tasks/freeDaily.js)。四阵营和深海灯神的挑战项只核对通关层数与免费扫荡记录。扫荡记录无法证明剩余挑战次数，不会据此发起战斗。
 
 ## 周积分奖励
 
@@ -60,11 +76,13 @@
 
 2026-12-21 对照[配置与奖励来源](game-action-reward-catalog.md#周常和限时活动的补充核对)、仓库已有消息映射和游戏功能调用，整理以下核对路径。配置表和界面展示可离线复核。响应字段是当前实现的预期结构，测试采用合成数据，尚需在本服核实对应活动、字段类型、开服条件和到账结果。
 
-- `weekly-sync` 和 `events-sync` 只读。按组补领 `weekly` 或 `events` 时，`src/tasks/run.js` 只调度该组已启用的免费任务，重新读取角色身份、游戏日和进度。周活跃校验 `dailyTask.weekTime` 在北京时间本周一零点至当前时间内。过期或未知周状态不用于发奖。
+- `weekly-sync` 和 `events-sync` 只读。按组补领 `weekly` 或 `events` 时，只调度该组已启用的免费任务，重新读取角色身份、游戏日和进度。`weekly` 可执行已授权的深海免费扫荡，`events` 包含通行证日任务、寻宝合成进度奖和活动免费礼包。周活跃校验 `dailyTask.weekTime` 在北京时间本周一零点至当前时间内。过期或未知周状态不用于发奖。
 - `src/tasks/cycles.js` 的通行证周任务先取 `activity_get` 的 `activity.warOrderActivityInfo`，与 `BattlePassMissionConf` 的周任务活动 ID 取交集，再用 `activity_warorderget { actId }` 查询 `activity.warOrderActivityInfo[actId]`。仅在 `weekTime` 属于本周、`complete[missionId]` 已达 `completeValue` 且尚未领取时发送 `activity_warordertaskclaim { actId, missionId }`。再读同一活动，同一周标记下 `taskClaimed[missionId] === true` 才计入已领。周任务明细展示最后一次查询的计数和领取标记。任务名按本次核对的条件编号显示，未知条件保留任务 ID。经验数取配置值，不代做消耗任务或购买通行证。
 - 蟠桃大会查询 `legion_getpayloadtask` 的 `payloadTask`。按 `taskMap` 各项的 `typ` 匹配 `PayLoadTasks.payLoadTaskType`，满足 `claimedProgress < taskPara <= progress` 才发送 `legion_claimpayloadtask { taskId }`。积分按 `legionPoint`（组 1）和 `selfPoint`（组 2）对照 `PayLoadTaskProgress.taskPointRequire`，超过 `progressMap[组号]` 的达标档可发送 `legion_claimpayloadtaskprogress { taskGroup }`。每次发出后重读状态，检查同类任务的已领进度或对应积分组的标记。跨周、俱乐部标记改变或回读不明确时停止该项。批量工具和工作台共用这段逻辑。
 - 篝火营地只读同步核对 `club_getinfo` 的 `siege`，声望看 `level` 与 `levelReward`，当日任务看 `taskResetTime`、`taskProgress` 和 `taskClaimedMap`。补领只调用营地领奖，挑战必须单独开启。怪异寻宝、怪异塔和功法探索用下文对应玩法的时间窗和领取条件，只读时在发送领取命令前返回可领状态。
-- 轮换周与十殿的手动核对标记独立保存在个人数据库。调度器不读取这些标记，也不根据赛程快照判断角色已达标。
+- [通行证日任务与本期任务](../../src/tasks/moreEvents.js)匹配当期 `ActFestivalConf` 的 `actType=9`、`battlePassType=1` 和角色活动列表。按 `periodType=1` 或 `0` 选任务，要求 `dailyTime` 属于当日，逐项回读同一时间标记下的 `taskClaimed`。只在本轮已确认的新经验达到 `BattlePassConf` 某个免费档阈值时尝试一次 `activity_warorderrewardclaim { actId }`，核验配置物品、奖励回执与背包增量。未确认历史等级领取标记，不循环试领。
+- `free-events` 只对 `CardConf` 中已有的周卡 4001、月卡 4002 核对 `cardTime[cardId].endTime` 与 `lastClaimTime`，`card_claimreward` 后要求当日领取时间更新。免费商品要在当前角色的 `commonActivityInfo` 内，匹配开放商店和限购 1 件的零价、零道具成本商品。每个商品每天最多尝试一次 `activity_commonbuygoods { goodsId }`，奖励回执和库存增加均要符合配置。点卯补签可能付费，不发送补签命令。
+- `weekly-rewards` 仅在当期消耗活动中，用 `commonActivityInfo[actId].task` 和 `MissionConf` 对照招募、宝箱达标档数。该计数无法证明宝箱周、招募周的轮次奖可领。十殿 `nightmare-rewards` 核对 `role.season`、`NightMareMonster.unlockSeason` 和枕头库存，只统计可见且配置了周奖的首领。未核实十殿周通关记录或领奖协议，不自动组队、使用枕头或领周奖。轮换周与十殿的手动标记单独保存，不参与调度。
 
 ## 营地挑战和竞猜
 
@@ -112,7 +130,11 @@
 
 `MPData.canClaimFreeRewards` 直接判断 `freeEnergy > 0`，`MergePlayModule.sendClaimFreeEnergy` 用响应的 `mergeBox` 更新状态。当前 `ActMergeConstant` 的免费积累间隔为 `freeConsumeItemValue=10800` 秒，上限为 `freeConsumeItemMaxValue=10`；客户端以 `freeEnergyRTime` 秒字段显示下一次积累时间。本任务使用查询返回的可领数量，不按本地经过时间推算额外免费次数。
 
-回读数量未降低时保留为 `deferred`；即使这可能是领取和补充恰好同时发生，也不凭推测标记成功。任务不执行开箱、合成或消耗寻宝道具。
+回读数量未降低时保留为 `deferred`。即使领取和补充恰好同时发生，也不凭推测标记成功。只读查询返回寻宝结束时间 `until`，过期后清除待领状态。
+
+### 已合成进度奖励
+
+`merge-rewards` 与累计免费能量分开。两项都不执行开箱、合成或消耗寻宝道具。只在当前寻宝期内核对同一个 `mergeBox.actId`，匹配 `ActMergeBoardConf.actMergeFestivalType` 和 `ActMergeProgressConf` 的配置 ID。只有 `taskMap[taskId]` 显示已完成、`taskClaimMap` 存在且对应键未标记，才发送 `mergebox_claimmergeprogress { actType: 1, taskId }`。回读同一棋盘已领标记后才确认。缺少整个领奖映射、赛期冲突或游戏日变化时停止。
 
 ## 功法探索挂机残卷
 
@@ -144,13 +166,18 @@
 
 ## 两塔章节奖和普通塔挑战
 
-配置依据为上文的 `da6870e190` 与客户端配置包 `71fa9`。普通塔和怪异塔的鱼干自然恢复上限均为 10，每 1,800 秒恢复 1 份。通章补给可超过上限。余额不标明来源，普通塔出战需另行授权。两塔都不发送购买或换阵命令。[操作与时间](../guides/automation.md#咸将塔和变异咸将塔)
+配置依据为上文的 `da6870e190` 与客户端配置包 `71fa9`。普通塔和怪异塔的鱼干自然恢复上限均为 10，每 1,800 秒恢复 1 份。余额不区分来源，挑战可用完现有库存及本轮确认的补给。两塔分别授权挑战和领奖，均不购买鱼干、不换阵、不跳关。遇到待领章奖，未授权领奖或回读未确认时停止挑战。[操作与时间](../guides/automation.md#咸将塔和变异咸将塔)
 
 - **普通塔 B18**。读取 `ModuleConf[10003]`、`role.levelId` 和同角色当天的 `role.tower.{id,energy,reward}`。已过层数从 0 起算，章节号为已过层数除以 10 向下取整，上限来自连续的 `TowerReward`，当前有 450 章。已通章节的领奖标记可为已发生的 Unix 秒级时间戳，兼容布尔或 0/1 标志。未来时间、毫秒值及越界章号都需重新核对。实服高层角色只返回少量领奖记录。参照游戏错误 1500040 和原爬塔工具，未领上座塔奖励时不能继续。仅在已过层数为 10 的正整数倍且本章无已领标记时发 `tower_claimreward({rewardId})`，章号等于已过层数除以 10。回读必须保持层数且该章已领，允许更早的记录移出映射。
 - **普通塔挑战**。单独勾选 `tower` 才允许开战，`tower-rewards` 控制章奖。后台每小时第 12 分安排一轮，有效 55 分钟且不跨午夜。手动和自动均逐场发 `fight_starttower({battleVersion})`，发包前核验身份、游戏日、取消状态和适用的时段。每场后重新读取同角色进度。`battleData.result.sponsor.ext.curHP` 为正且通关层数恰好加 1 确认胜利，为 0 且层数不变确认战败。每场须确认鱼干减少 1 条，确认战败也会继续。
-- **补给和轮转**。每章可补 10 条，允许刚通过整章时战后净增 9 条，或领取章奖后增加 10 条。同一章不允许两次补给。仅使用实际回读余额，余额归零不等待恢复。每五场若有其他排队角色则先让出执行机会，恢复前核对身份、层数、章奖和余额。回执异常、停止或时段结束时不再发起挑战。轮转不创建新执行记录，已开始的时段重启不重放。
-- **变异塔 A07**。官方名为怪异咸将塔。按 `ModuleConf[10137]` 校验主线门槛，在唯一有效的 `[evoTowerStart, evoTowerEnd)` 窗口内调用 `evotower_getinfo`。对照 `EvoTowerReward` 的 100 章，使用 `evoTower.towerId`、`energy`、`rewardTowerId` 分别确定已通过层数、怪异鱼干和已领章数。每次 `evotower_claimreward({})` 后复查已领章数恰好加 1、层数不变，逐笔检查截止时间。旧工具固定填写胜场，没有可信战果依据，托管不会调用准备战斗或结算命令。
-- **验证范围**。命令和字段参照仓库的塔功能、事件监听及批量任务。新增测试用合成角色和回执验证授权、跨期、重复领取、写后进度和异常停止。后台只读核验观察到普通塔已领奖映射中的秒级时间戳。复用角色核验时，仅补齐同一角色当日快照中缺失的普通塔进度或修正旧版多章待领数，保存前再次核对角色、连接、计划和原快照。真实战斗回执、变异塔奖励标记和到账时序仍需对应角色验证。缺字段、赛程冲突或状态不一致时保留待核对结果。
+- **变异塔章奖 A07** 由 `evo-tower-rewards` 控制。官方名为怪异咸将塔。按 `ModuleConf[10137]` 校验主线门槛，在唯一有效的 `[evoTowerStart, evoTowerEnd)` 窗口内调用 `evotower_getinfo`。对照 `EvoTowerReward` 的 100 章，使用 `evoTower.towerId`、`energy`、`rewardTowerId` 分别确定已通过层数、怪异鱼干和已领章数。每次 `evotower_claimreward({})` 后复查已领章数恰好加 1、层数不变，逐笔检查截止时间。
+
+### 变异塔挑战与双塔轮转
+
+- [变异塔挑战](../../src/tasks/evoFight.js)需单独开启 `evo-fight`。定时轮次在爬塔期每小时第 20 分开始，最长 55 分钟，遇爬塔期结束或午夜提前截止。战前和通章后按领奖授权复用[章奖校验](../../src/tasks/evoTower.js)，不重复补发未确认的领奖命令。
+- 先发 `evotower_readyfight {}`。只有 `battleData.result.isWin` 是明确布尔值，且回执所带的角色、赛程及版本没有冲突，才发 `evotower_fight { battleNum: 1, winNum }`。胜负分别填 1、0。回读要求胜利恰好增加一层、战败层数不变，另核对实际鱼干扣减。**真实准备回执是否含该胜负字段仍待实测。** 缺少结果时不提交结算，也不按旧工具的固定胜场继续。
+- [普通塔](../../src/tasks/tower.js)和变异塔通常每战扣 1 条鱼干。刚通过整章时允许战后净增 9 条，或领取章奖后增加 10 条。同一章不接受两次补给，不预先计入补给。余额归零不等待恢复。每五场若还有角色排队，则保留同一执行记录，先让出执行机会，恢复前再核对进度。回执异常、停止或时段结束时不再追加，服务重启不重放已开始的轮次。
+- 普通塔有过只读核验记录，已领章奖映射中可见秒级时间戳。复用角色核验时，仅补齐同一角色当日快照中缺失的普通塔进度或修正旧版多章待领数，保存前再次核对角色、连接、计划和原快照。真实战斗结果、变异塔奖励标记和到账时序仍需对应角色验证。
 
 ## 怪异塔日任务与军团协作任务
 
@@ -158,10 +185,12 @@
 
 | 任务 | 进度 | 已领取 | 写命令 |
 | --- | --- | --- | --- |
-| 日任务，`EvoTowerTaskConf.taskType === 1` | `evoTower.taskMap[YYMMDD][taskId]` | `evoTower.taskClaimMap[YYMMDD][taskId]` | `evotower_claimtask { taskId }` |
-| 军团协作，`taskType === 2` | `evoTower.legionTaskMap[taskId]` | `evoTower.legionTaskClaimMap[taskId]` | `evotower_claimlegiontask { taskId }` |
+| 日任务，`EvoTowerTaskConf.evoTowerTaskType === 1` | `evoTower.taskMap[YYMMDD][taskId]` | `evoTower.taskClaimMap[YYMMDD][taskId]` | `evotower_claimtask { taskId }` |
+| 军团协作，`evoTowerTaskType === 2` | `evoTower.legionTaskMap[taskId]` | `evoTower.legionTaskClaimMap[taskId]` | `evotower_claimlegiontask { taskId }` |
 
-`EvoTowerMissionData` 对每项使用配置的 `Id` 和 `taskPara`：进度至少达到 `taskPara`、且对应领取映射值未标记时才能领取。映射中的值为数字，非零领取值表示已经领取；此处不同于周积分的布尔映射。日键来自客户端 `DateUtil.getFormatBySecond(serverTime, 11)` 的 `YYMMDD` 格式，助手按 GMT+8 生成。
+`EvoTowerMissionData` 对每项使用配置的 `Id` 和 `taskPara`。进度至少达到 `taskPara` 且对应领取映射未标记时才能领取。正数或布尔值 `true` 表示已经领取。日键来自客户端 `DateUtil.getFormatBySecond(serverTime, 11)` 的 `YYMMDD` 格式，助手按 GMT+8 生成。
+
+怪异塔任务与寻宝能量的只读结果分别携带各自活动的截止时间 `until`。跨日、越过截止时间或回执与当前角色不符时停止。遇到 `200400` 等限流错误，保留原错误码交给后台中止本轮，避免在同一角色上继续发请求。
 
 当前日任务 ID `1 / 2 / 3` 的目标分别为 `3 / 6 / 10`，军团协作任务为 ID `4–9`。这些 ID 和目标从官方配置获取，不能用全局战斗次数替代各任务映射。领取后重新读取对应领取映射确认。军团协作的 `claimLegionTask` 是独立服务方法，不能混用日任务的 `claimTask`。
 
@@ -187,11 +216,13 @@
 
 任务 ID：`boss-tower-rewards`。
 
-当前官方完整配置 `ConstantConf.bossTowerCloseTime=1771171199` 秒，即 GMT+8 的 **2026-02-15 23:59:59**。核实日期已经超过关闭时间，当前热更 `game=325f3` 也已移除旧 `BossTowerData` 模块；任务据关闭配置返回 `skipped`。
+公开快照的 `ConstantConf.bossTowerCloseTime=1771171199` 秒，即 GMT+8 的 **2026-02-15 23:59:59**。早期核对的热更 `game=325f3` 已移除旧 `BossTowerData` 模块。任务据关闭配置返回 `skipped`。
 
 APK 对应旧代码 `game=1f870` 的 `BossTowerData.sendClaimReward` 曾调用 `BossTowerService.claimReward({ idx })`，响应含 `bossTower`。这只能证明历史上存在独立领奖步骤，不能证明当前可领、更不能把挑战完成直接等同于领奖完成。若未来配置重新开放，在奖励槽位 `idx` 和可领状态未得到确认前返回 `deferred`，不猜测索引发送领取。
 
 ## 已覆盖与待验证
+
+新增[活动与变异塔测试](../../test/moreEvents.test.js)和[免费日常测试](../../test/freeDaily.test.js)使用合成数据。通行证经验、零价商品、合成奖励、章奖状态和战斗胜负均按预期响应结构检查。黑市货架排序和标价、限时卡到期字段、活动物品到账、变异塔准备与结算流程仍需在对应游戏版本和角色上验证。
 
 合成数据回归覆盖深海周中补领、跨周和重复调用；免费能量零积累、活动结束、棋盘变化与回读不变；功法秒/毫秒区别、冷却、尚无产出、赛季变化、缺配置与回读失败。周期执行器另验证账号互斥、停止、批量连接及逐项结果。
 

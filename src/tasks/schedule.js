@@ -7,9 +7,32 @@ const midnight = (ms) => Math.floor((ms + 28800000) / DAY) * DAY - 28800000;
 // Times here are queue targets in Beijing time. They never override a game window.
 const rounds = [
   ["00:10", "signin", "club", "gift", "cards", "collection", "mail"],
-  ["00:25", "2", "3", "4", "6", "7", "points", "weekly-points"],
+  ["00:25", "2", "3", "4", "6", "7", "12", "points", "weekly-points"],
   ["01:10", "tickets", "sweeps", "deep-sea"],
-  ["09:10", "pass-weekly", "weekly-points"],
+  ["00:16", "pass-daily", "free-events"],
+  ["08:15", "free-fish"],
+  ["08:45", "study"],
+  [
+    "09:10",
+    "pass-weekly",
+    "weekly-points",
+    "weekly-rewards",
+    "nightmare-rewards",
+  ],
+  ["09:30", "daily-boss"],
+  ["10:30", "genie-fight"],
+  ["10:40", "deep-fight"],
+  ["12:10", "pass-daily", "free-events"],
+  [
+    "23:45",
+    "points",
+    "weekly-points",
+    "pass-daily",
+    "pass-weekly",
+    "weekly-rewards",
+    "nightmare-rewards",
+    "free-events",
+  ],
   [
     "17:10",
     "2",
@@ -17,6 +40,7 @@ const rounds = [
     "4",
     "6",
     "7",
+    "12",
     "tickets",
     "sweeps",
     "deep-sea",
@@ -31,6 +55,9 @@ const rounds = [
     "mail",
     "peach",
     "monthly-progress",
+    "pass-daily",
+    "weekly-rewards",
+    "free-events",
     "5",
     "14",
   ],
@@ -42,6 +69,13 @@ const events = [
     "LegacyScheduleConf",
     "legacyStart",
     "legacyEnd",
+    resourceTimes,
+  ],
+  [
+    "merge-rewards",
+    "EvoTowerScheduleConf",
+    "evoGachaStart",
+    "evoGachaEnd",
     resourceTimes,
   ],
   [
@@ -96,11 +130,40 @@ export function buildCalendar(raw, now) {
     }
     for (const [t, ...ids] of rounds) for (const id of ids) add(id, time(t));
     for (let t = time("00:35"); t < tomorrow; t += 4 * 60 * MINUTE) {
+      add("hangup-help", t - 3 * MINUTE);
+      add("hangup-income", t);
+      add("bottle-auto", t);
       add("5", t);
       add("14", t);
     }
     for (let t = time("00:42"); t < tomorrow; t += 4 * 60 * MINUTE)
       add("tower-rewards", t);
+    add("club-boss", time("09:35"), time("23:30"));
+    if (
+      arena?.dreamTime === 172800 &&
+      Array.isArray(arena.dreamUnlock) &&
+      arena.dreamUnlock.some(
+        (d) =>
+          Number.isInteger(d) && d >= 1 && d <= 7 && (weekday - d + 7) % 7 < 2,
+      )
+    )
+      for (let t = time("00:48"); t < tomorrow; t += 60 * MINUTE)
+        add("dream-team", t, t + 55 * MINUTE);
+    if (arena?.evoTowerEnergyMax === 10 && arena.evoTowerEnergyUp === 1800) {
+      for (const row of Object.values(raw.EvoTowerScheduleConf ?? {})) {
+        if (
+          !valid(row?.id) ||
+          !valid(row.evoTowerStart) ||
+          !valid(row.evoTowerEnd)
+        )
+          continue;
+        const start = row.evoTowerStart * 1000;
+        const end = row.evoTowerEnd * 1000;
+        if (start >= tomorrow || end <= day) continue;
+        for (let t = time("00:20"); t < tomorrow; t += 60 * MINUTE)
+          if (t >= start) add("evo-fight", t, Math.min(t + 55 * MINUTE, end));
+      }
+    }
     // One round per hour, even though a fish regenerates every 30 minutes.
     // Leave five minutes between rounds. add() also clips at game midnight.
     if (arena?.towerEnergyMax === 10 && arena.towerEnergyUp === 1800) {
@@ -203,5 +266,6 @@ export function selectSchedule(calendar, plan, now, marks = {}) {
   }
   follow("camp", upcoming["camp-attack"]);
   follow("tower-rewards", upcoming.tower);
+  follow("evo-tower-rewards", upcoming["evo-fight"]);
   return { due: [...due.values()], upcoming };
 }

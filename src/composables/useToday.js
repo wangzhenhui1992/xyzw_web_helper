@@ -5,7 +5,7 @@ import { appStorage } from "@/persistence/store";
 import { useTokenStore } from "@/stores/tokenStore";
 import { api, authorizeRole, knownRole, session } from "@/tasks/api";
 import { gameConfig } from "@/tasks/config.js";
-import { canRunCycle } from "@/tasks/cycleProgress";
+import { canRunCycle, taskReview } from "@/tasks/cycleProgress";
 import {
   allowed,
   clock,
@@ -23,14 +23,6 @@ import { runWithDailyTaskLock } from "@/utils/dailyTaskState.js";
 
 const cacheKey = "xyzw:local-task-report:v1";
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const labels = {
-  running: "执行中",
-  queued: "排队中",
-  failed: "异常",
-  partial: "待确认",
-  stopped: "已停止",
-  done: "已核对",
-};
 const localCache = () => {
   try {
     return JSON.parse(appStorage.getItem(cacheKey)) || [];
@@ -90,10 +82,10 @@ function roleStatus(
   if (busy) return last?.status === "running" ? "执行中" : "排队中";
   if (blocked) return "请连接后台";
   if (row.held) return "前台使用中";
-  if (issue) return labels[last.status];
+  if (issue) return "待确认";
   if (unclaimed) return "待领取";
   if (view && !total) return "待解锁";
-  if (total && done === total) return "已达标";
+  if (total && done === total) return "日常达标";
   return view ? "未完成" : "未同步";
 }
 export const goalState = (row, goal) =>
@@ -161,41 +153,23 @@ export function useToday() {
       ).length;
       const freshWeek =
         weekView?.updated >= weekStart(now.value) ? weekView : null;
-      const eventData = eventIds
-        .filter((id) => !locks[id])
-        .map((id) => view?.passes?.[id])
-        .filter((item) => item && (!item.until || now.value < item.until));
-      const eventReady = eventData.filter(
-        (t) => t.status === "claimable",
-      ).length;
-      const pass = !locks["pass-weekly"] && freshWeek?.passes?.["pass-weekly"];
-      const weekReady =
-        (locks["weekly-points"]
-          ? 0
-          : (freshWeek?.weekly?.unclaimed?.length ?? 0)) +
-        Number(
-          pass?.status === "claimable" &&
-            (!pass.until || now.value < pass.until),
-        );
+      const busy = row.busy || pending.value.has(id);
+      const review = taskReview(
+        { history, view, weekView: freshWeek, locks, busy },
+        now.value,
+      );
+      const issue = Object.keys(review.issues).length > 0;
       const unclaimed =
         (locks.points
           ? 0
           : states.filter((status) => status === "claimable").length +
             (view?.daily?.unclaimed?.length ?? 0)) +
-        weekReady +
-        Number(
-          !locks["tower-rewards"] &&
-            view?.passes?.["tower-rewards"]?.status === "claimable",
-        ) +
-        eventReady;
-      const busy = row.busy || pending.value.has(id);
-      const unresolved = Object.entries(last?.results ?? {}).filter(
-        ([, task]) => ["deferred", "sent"].includes(task.status),
-      );
-      const issue =
-        last?.status === "failed" ||
-        (last?.status === "partial" &&
-          (!unresolved.length || unresolved.some(([task]) => !locks[task])));
+        (locks["weekly-points"]
+          ? 0
+          : (freshWeek?.weekly?.unclaimed?.length ?? 0)) +
+        ["tower-rewards", "pass-weekly", ...eventIds].filter(
+          (id) => review.passes[id]?.status === "claimable",
+        ).length;
       const connection = online.connection(id);
       const waiting = Boolean(connection.retryAt);
       const blocked =
@@ -229,7 +203,7 @@ export function useToday() {
         total,
         locks,
         unclaimed,
-        history,
+        ...review,
         last,
         busy,
         blocked,
@@ -295,10 +269,9 @@ export function useToday() {
         runPlan({
           roleId: token.roleId,
           // An explicit, confirmed local action never changes scheduled permissions.
-          plan:
-            mode !== "tower" && participation.includes(mode)
-              ? { ...defaults(), tasks: [mode] }
-              : defaults(),
+          plan: ["camp-attack", "apex-guess"].includes(mode)
+            ? { ...defaults(), tasks: [mode] }
+            : defaults(),
           mode,
           config: raw,
           previous: row.weekView,
@@ -356,7 +329,7 @@ export function useToday() {
     const sameConsent = (old, row) =>
       isSync(mode) ||
       (JSON.stringify(old.plan) === JSON.stringify(row.plan) &&
-        ![...participation, "4", "7"].some(
+        ![...participation, "4", "7", "12"].some(
           (id) =>
             (mode === "all" || mode === id) &&
             old.locks[id] &&

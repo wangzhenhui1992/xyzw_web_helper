@@ -21,16 +21,21 @@ import {
   saltCupStatus,
 } from "./contests.js";
 import { peachRewards, summarizeCamp, weeklyPass } from "./cycles.js";
+import { boxSequence, firstMarketOffer } from "./dailySpend.js";
 import { runEvoTower } from "./evoTower.js";
+import { runFreeDaily } from "./freeDaily.js";
+import { runMoreEvents } from "./moreEvents.js";
 import {
   allowed,
   clock,
   costs,
   extras,
+  freeDailyIds,
   gameDay,
   gameWeekday,
   goals,
   groups,
+  hostedIds,
   inWeek,
   isSync,
   trackingIds,
@@ -142,6 +147,7 @@ export async function runPlan({
   plan,
   mode = "all",
   scheduled = false,
+  hosted = scheduled,
   slots,
   onStart = () => {},
   yieldTurn,
@@ -175,10 +181,11 @@ export async function runPlan({
   const hasDaily = () =>
     goals.some(
       (t) =>
-        selected.get(t.id) > now() && !view.locks[t.id] && allowed(plan, t.id),
+        slots.some((slot) => slot.id === t.id && slot.until > now()) &&
+        allowed(plan, t.id),
     );
   function active(id) {
-    if (view.locks[id]) return false;
+    if (view.locks[id] || (!hosted && hostedIds.includes(id))) return false;
     if (mode === "overview-sync")
       return trackingIds.includes(id) || id === "pass-weekly";
     if (mode === "events-sync")
@@ -191,7 +198,7 @@ export async function runPlan({
       if (!allowed(plan, id)) return false;
       if ((id === "points" || id === "weekly-points") && hasDaily())
         return true;
-      if (id === "camp" && selected.has("camp-attack")) return true;
+      if (id === "camp" && selected.get("camp-attack") > now()) return true;
       return selected.get(id) > now();
     }
     return (
@@ -221,6 +228,8 @@ export async function runPlan({
     assertLive();
     if (cmd !== "role_getroleinfo" && view?.locks[currentTask])
       throw new StepDeferred(view.locks[currentTask]);
+    if (cmd !== "role_getroleinfo" && selected?.get(currentTask) <= now())
+      throw new StepDeferred("本轮任务时段已结束");
     guard?.();
     lastSent = now();
     if (cmd === "role_getroleinfo") lastRead = lastSent;
@@ -252,6 +261,7 @@ export async function runPlan({
         if (
           !view.locks[id] &&
           entry?.at &&
+          (!entry.until || entry.until > now()) &&
           (id === "pass-weekly"
             ? inWeek(Math.floor(entry.at / 1000), now())
             : gameDay(entry.at) === started)
@@ -263,10 +273,22 @@ export async function runPlan({
     return role;
   }
   const state = (id) => view.states.find((t) => t.condition === id);
+  const freeDrawUsed = () =>
+    [role.statistics?.["gacha:free"], role.statisticsTime?.["gacha:free"]].some(
+      (stamp) =>
+        Number.isSafeInteger(stamp) &&
+        stamp >= serverDay &&
+        stamp < serverDay + 86400,
+    );
   function result(id, status, note, details = {}) {
     results[id] = { status, note };
     // Both ordinary tower actions update the same column.
-    const column = id === "tower" ? "tower-rewards" : id;
+    const column =
+      id === "tower"
+        ? "tower-rewards"
+        : id === "evo-fight"
+          ? "evo-tower-rewards"
+          : id;
     if (trackingIds.includes(column) || id === "pass-weekly") {
       if (status === "running" && !details.tower) delete view.passes[column];
       else
@@ -296,7 +318,11 @@ export async function runPlan({
       await execute();
     } catch (error) {
       const latest =
-        id === "tower" ? view.passes["tower-rewards"]?.tower : undefined;
+        id === "tower"
+          ? view.passes["tower-rewards"]?.tower
+          : id === "evo-fight"
+            ? view.passes["evo-tower-rewards"]?.tower
+            : undefined;
       const note = latest
         ? `${results[id].note} · ${taskFailure(error)}`
         : taskFailure(error);
@@ -318,6 +344,24 @@ export async function runPlan({
         throw error;
       // A business rejection can be isolated only after a fresh same-role, same-day read.
       await read();
+      if (
+        error.gameCode === 200020 &&
+        ["14", "bottle-auto", "gacha"].includes(id)
+      ) {
+        if (
+          (id === "14" && state(14)?.remaining === 0) ||
+          (id === "gacha" && freeDrawUsed())
+        )
+          return result(id, "completed", "游戏回读确认今日已完成");
+        const stop = role.bottleHelpers?.helperStopTime;
+        const reason =
+          id === "gacha"
+            ? "未确认免费单抽"
+            : Number.isSafeInteger(stop) && stop >= 0 && stop * 1000 <= now()
+              ? "盐罐机器人已停机，未确认收获"
+              : "尚未确认盐罐收获";
+        result(id, "deferred", `${reason}（游戏返回 200020），本轮不再尝试`);
+      }
     } finally {
       currentTask = parent;
     }
@@ -334,7 +378,8 @@ export async function runPlan({
       selected.delete(id);
     }
     if (Object.keys(results).length) report(view, results);
-    if (!selected.size) return { view, results };
+    if (!selected.size && !active("points") && !active("weekly-points"))
+      return { view, results };
   } else if (view.locks[mode]) {
     results[mode] = { status: "skipped", note: view.locks[mode] };
     report(view, results);
@@ -416,6 +461,53 @@ export async function runPlan({
         await read();
         if (state(condition).progress <= current.progress) break;
       }
+    }
+    if (condition === 7 && plan.spend.includes("box-all")) {
+      const sequence = boxSequence(role.items, before.remaining);
+      if (!sequence) return result(id, "deferred", "宝箱库存待核对，未开箱");
+      if (!sequence.length) return result(id, "skipped", "可用宝箱不足");
+      for (const itemId of sequence) {
+        const current = state(7);
+        if (!current?.remaining) break;
+        const available = quantity(role, itemId);
+        if (!Number.isSafeInteger(available) || available <= 0)
+          return result(id, "deferred", "宝箱库存变化，停止开箱");
+        await send("item_openbox", { itemId, number: 1 }, () => {
+          if (!reserve(started, "box", 1, 3))
+            throw new StepDeferred("今日开箱额度已用完或上次结果待核对");
+        });
+        await read();
+        if (state(7)?.progress !== current.progress + 1)
+          return result(id, "deferred", "开箱未确认，停止后续开箱");
+      }
+      const rest = state(7).remaining;
+      return result(
+        id,
+        rest ? "deferred" : "completed",
+        rest ? `可用宝箱不足，尚缺 ${rest} 次` : "已核实当日开箱 3 次",
+      );
+    }
+    if (condition === 12 && plan.spend.includes("market")) {
+      const shelf = await send("store_goodslist", { storeId: 1 });
+      const offer = firstMarketOffer(shelf, raw, role);
+      if (!offer)
+        return result(
+          id,
+          "deferred",
+          "黑市首格不可买、价格待核实或金砖不足，未购买",
+        );
+      await send("store_buy", { goodsId: offer.id }, () => {
+        if (!reserve(started, "market", 1, 1))
+          throw new StepDeferred("今日黑市购买已尝试，等待确认");
+      });
+      await read();
+      return state(12)?.remaining === 0
+        ? result(
+            id,
+            "completed",
+            `黑市购物已达标 · 提交首格标价 ${offer.price} 金砖`,
+          )
+        : result(id, "deferred", "购买未确认，今日不再购买");
     }
     if (
       condition === 7 &&
@@ -587,6 +679,7 @@ export async function runPlan({
   await collectProgress();
   for (const goal of goals) {
     if (!active(goal.id)) continue;
+    if (goal.id === "14" && active("bottle-auto")) continue;
     await step(goal.id, () => runGoal(goal));
     await collectProgress();
   }
@@ -614,8 +707,39 @@ export async function runPlan({
     // An authorized challenge checks chapter rewards before and after the
     // battle. A second pass could repeat a write with an uncertain receipt.
     if (id === "tower-rewards" && results.tower) continue;
+    if (id === "evo-tower-rewards" && results["evo-fight"]) continue;
     if (!active(id) || id === "points" || id === "weekly-points") continue;
     await step(id, async () => {
+      if (hostedIds.includes(id)) {
+        if (
+          id === "hangup-income" &&
+          results["5"] &&
+          results["5"].status !== "skipped"
+        )
+          return result(id, "skipped", "本轮已检查挂机收取，避免重复领取");
+        if (id === "bottle-auto" && active("14")) onStart("14");
+        if (
+          id === "evo-fight" &&
+          selected?.has("evo-tower-rewards") &&
+          allowed(plan, "evo-tower-rewards")
+        )
+          onStart("evo-tower-rewards");
+        const run = freeDailyIds.includes(id) ? runFreeDaily : runMoreEvents;
+        const outcome = await run(id, {
+          ...contest,
+          role,
+          plan,
+          yieldTurn,
+          readRole: read,
+          battleVersion: session.battleVersion,
+          reserve: (key, amount, max) => {
+            assertLive();
+            return reserve(started, key, amount, max);
+          },
+          onProgress: (tower, note) => result(id, "running", note, { tower }),
+        });
+        return result(id, outcome.status, outcome.reason, outcome);
+      }
       if (id === "tower" || id === "tower-rewards") {
         const challenge = id === "tower" && !inspectOnly;
         const claim = !inspectOnly && allowed(plan, "tower-rewards");
@@ -682,6 +806,7 @@ export async function runPlan({
       if (task) {
         const outcome = await task.run({
           read: send,
+          roleId: identity,
           write,
           inspectOnly,
           now,
@@ -763,13 +888,17 @@ export async function runPlan({
       }
       if (id === "gacha") {
         await read();
+        if (freeDrawUsed())
+          return result(id, "skipped", "今天的免费次数已使用");
+        if (!Number.isSafeInteger(role.statistics?.["gacha:free"]))
+          return result(id, "deferred", "免费单抽记录缺失，未抽取");
         const reason = freeGachaSkipReason(role, config);
         if (reason === null || config.gacha?.gachaFreeNum !== 1)
           return result(id, "deferred", "无法核实当日免费单抽");
         if (reason) return result(id, "skipped", reason);
         await send("gacha_drawreward", { num: 1, isGroup: false });
         await read();
-        const confirmed = role.statistics?.["gacha:free"] >= serverDay;
+        const confirmed = freeDrawUsed();
         return result(
           id,
           confirmed ? "completed" : "deferred",

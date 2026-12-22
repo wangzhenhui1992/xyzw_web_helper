@@ -17,7 +17,7 @@
             授权会断开此角色的本机连接。{{
               renew
                 ? "更新后计划和常驻均暂停。"
-                : "开启后全天在线，后台按玩法开放时间自动做免费任务并领奖。默认不消耗库存，不爬塔，不参加营地挑战或竞猜。"
+                : "开启后全天在线，后台按玩法开放时间自动做免费任务并领奖。默认不消耗库存道具或金砖，不开启单独授权的项目。"
             }}
           </p>
           <label class="tools"
@@ -51,7 +51,7 @@
         <NSwitch v-model:value="draft.enabled" aria-label="启用自动执行" />
       </div>
       <p class="muted">
-        开启后后台按各玩法的开放时间分批执行。前台使用时顺延，暂停后仍可手动补做。
+        开启后按玩法分批执行已选项目。暂停后仍可手动补做，同样遵守下方的授权和限额。
       </p>
       <label class="extra-slot">
         <input type="checkbox" v-model="draft.keepOnline" />全天保持在线
@@ -75,11 +75,18 @@
               :value="t.id"
               :aria-label="t.name"
             />
-            <span>
+            <span :title="t.note">
               {{ t.name
               }}{{
-                t.id === "4" ? "（免费）" : t.id === "13" ? "（最多 3 场）" : ""
+                t.id === "4"
+                  ? "（优先免费）"
+                  : t.id === "13"
+                    ? "（最多 3 场）"
+                    : ""
               }}
+              <small v-if="hostedFreeIds.includes(t.id)" class="scope-note">{{
+                t.note
+              }}</small>
               <small v-if="row.locks[t.id]" class="lock-note"
                 >未解锁 · {{ row.locks[t.id] }}</small
               >
@@ -128,7 +135,9 @@
           >
         </label>
         <p class="muted">{{ towerRoundNotice }}</p>
-        <p class="muted">两塔的章节领奖均可单独开启。变异塔请在游戏内挑战。</p>
+        <p class="muted">
+          两塔的章节领奖与挑战分别授权，遇到未领章奖且未授权领奖时暂停挑战。
+        </p>
         <label class="extra-slot">
           <input
             type="checkbox"
@@ -177,37 +186,60 @@
         </p>
       </section>
       <section>
-        <h3>道具消耗 · 每日上限</h3>
-        <div v-for="t of costs" :key="t.id" class="between cost">
+        <h3>其他单独授权 · 仅后台</h3>
+        <template v-for="t in optIns" :key="t.id">
+          <label class="extra-slot">
+            <input
+              type="checkbox"
+              v-model="draft.tasks"
+              :value="t.id"
+              :aria-label="t.name"
+            />
+            {{ t.name }}
+            <small v-if="row.locks[t.id]" class="lock-note"
+              >未解锁 · {{ row.locks[t.id] }}</small
+            >
+            <small
+              v-if="draft.enabled && draft.tasks.includes(t.id)"
+              class="next"
+              >{{ nextTime(t.id) }}</small
+            >
+          </label>
+          <p class="muted">{{ t.note }}</p>
+        </template>
+      </section>
+      <section>
+        <h3>道具和金砖 · 每日上限</h3>
+        <p class="muted">
+          开箱范围二选一，切换后共用每日 3 个的上限。取消两项即不自动开箱。
+        </p>
+        <div v-for="t of spendOptions" :key="t.id" class="between cost">
           <div>
             <b>{{ t.name }}</b>
             <div class="muted">{{ t.note }}</div>
+            <small v-if="row.locks[spendTask[t.id]]" class="lock-note">
+              未解锁 · {{ row.locks[spendTask[t.id]] }}
+            </small>
             <small
-              v-if="row.locks[t.id === 'box' ? '7' : '4']"
-              class="lock-note"
-              >未解锁 · {{ row.locks[t.id === "box" ? "7" : "4"] }}</small
-            >
-            <small
-              v-if="
-                draft.enabled &&
-                draft.spend.includes(t.id) &&
-                (t.id === 'box' || row.locks['4'])
-              "
+              v-if="draft.enabled && draft.spend.includes(t.id)"
               class="next"
-              >{{ t.id === "box" && !row.locks["7"] ? "下次开箱 · " : ""
-              }}{{ nextTime(t.id === "box" ? "7" : "4") }}</small
             >
+              {{
+                spendTask[t.id] === "7" && !row.locks["7"] ? "下次开箱 · " : ""
+              }}{{ nextTime(spendTask[t.id]) }}
+            </small>
           </div>
           <input
-            v-model="draft.spend"
+            :checked="draft.spend.includes(t.id)"
             type="checkbox"
             :aria-label="`授权消耗${t.name}`"
             :value="t.id"
             :disabled="t.id === 'recruit' && !draft.tasks.includes('4')"
+            @change="toggleSpend(t.id, $event.target.checked)"
           />
         </div>
         <p class="server-warning warn">
-          勾选后，定时和手动补做共用限额。结果不明也计入额度。不会自动消费金砖。
+          定时和手动补做共用限额。已发送但结果不明也计入额度。仅授权黑市后才会消费金砖。
         </p>
       </section>
       <div v-if="row.busy" class="muted">执行中，请停止后再修改计划。</div>
@@ -246,11 +278,14 @@ import { computed, ref, watch } from "vue";
 import CampSettingsFields from "@/components/Club/CampSettingsFields.vue";
 import { api, loginAvailable, session } from "@/tasks/api";
 import { towerRoundNotice } from "@/tasks/catalog";
+import { spendTask } from "@/tasks/cycleProgress";
 import {
   allowed,
   costs,
   defaults,
   eventIds,
+  extraOptIns,
+  hostedFreeIds,
   options,
   participation,
   validPlan,
@@ -264,24 +299,30 @@ const props = defineProps({
 });
 const emit = defineEmits(["saved"]);
 const message = useMessage();
+const activities = [...eventIds, "pass-daily", "merge-rewards", "free-events"];
 const daily = options.filter(
   (t) =>
     !weeklyIds.includes(t.id) &&
-    !eventIds.includes(t.id) &&
+    !activities.includes(t.id) &&
     !participation.includes(t.id),
 );
-const weekly = options.filter((t) => weeklyIds.includes(t.id));
-const events = options.filter((t) => eventIds.includes(t.id));
+const weekly = options.filter(
+  (t) => weeklyIds.includes(t.id) && !participation.includes(t.id),
+);
+const events = options.filter(
+  (t) => activities.includes(t.id) && !participation.includes(t.id),
+);
+const optIns = extraOptIns.map((id) => options.find((t) => t.id === id));
 const taskGroups = [
   {
-    title: "每日免费任务与领奖",
+    title: "免费任务与进度核对",
     items: daily,
-    note: "登录随连接完成。竞技场在 06:00–22:00 内补免费场次，黑市购买保留手动操作。日周活跃奖励随任务领取，23:15 再核对。",
+    note: "登录随连接完成。竞技场在 06:00–22:00 内补免费场次。开箱、黑市和额外招募需在下方单独授权。日周活跃奖励随任务领取，23:15 和 23:45 再核对。",
   },
   {
     title: "本周任务",
     items: weekly,
-    note: "周一重置后每天核对深海灯神的免费次数，通行证按本周达标情况领奖。",
+    note: "周一重置后每天核对深海灯神的免费次数，通行证按本周达标情况领奖。宝箱周、招募周只查当期消耗进度，十殿只查枕头，周奖请在游戏内确认。",
   },
   {
     title: "活动奖励",
@@ -289,6 +330,9 @@ const taskGroups = [
     note: "怪异塔和寻宝按各自赛程核对，蟠桃大会赛后领奖。功法探索需先在游戏中开启，当季约每 6 小时收取残卷。领奖不会自动参赛。",
   },
 ];
+const spendOptions = ["recruit", "box", "box-all", "market"].map((id) =>
+  costs.find((t) => t.id === id),
+);
 const copyPlan = () => {
   const old = JSON.parse(JSON.stringify(props.row.plan));
   if (
@@ -312,6 +356,14 @@ watch(
       draft.value.spend = draft.value.spend.filter((id) => id !== "recruit");
   },
 );
+function toggleSpend(id, checked) {
+  draft.value.spend = draft.value.spend.filter(
+    (key) =>
+      key !== id &&
+      !(checked && spendTask[id] === "7" && spendTask[key] === "7"),
+  );
+  if (checked) draft.value.spend.push(id);
+}
 const selectedDays = computed(() =>
   draft.value.weekdays.map((d) => `周${"一二三四五六日"[d - 1]}`).join("、"),
 );
@@ -398,6 +450,7 @@ async function submit(action) {
   gap: 8px;
   font-size: 13px;
 }
+.scope-note,
 .lock-note {
   display: block;
   color: var(--sub);

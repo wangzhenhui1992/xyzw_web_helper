@@ -34,21 +34,16 @@
     </p>
     <template v-if="column.tower && !cell.locked">
       <p v-if="challengeLock" class="muted">挑战未解锁 · {{ challengeLock }}</p>
-      <p v-else-if="!column.tower.challenge" class="muted">
-        变异塔（怪异咸将塔）请在游戏内挑战。托管可领取已通关的章节奖励，个人和军团任务奖励见「塔任务」。
-      </p>
       <p v-else-if="!row.managed" class="muted">
         挑战仅限后台托管角色。本机可同步进度和领取章节奖励。
       </p>
-      <p v-else-if="challengeEnabled" class="muted">
-        {{ towerRoundNotice }}
+      <p v-else-if="column.tower.challenge === 'evo-fight'" class="muted">
+        {{ evoNotice }} 章节领奖与挑战分别授权，个人和军团任务奖励见「塔任务」。
       </p>
+      <p v-else-if="challengeEnabled" class="muted">{{ towerRoundNotice }}</p>
     </template>
     <p v-else-if="!cell.locked" class="muted">{{ column.note }}</p>
     <p v-if="!cell.locked && stamp" class="muted">上次核对 {{ stamp }}</p>
-    <p v-if="!cell.locked && row.last?.status === 'failed'" class="bad">
-      {{ row.last.note }}
-    </p>
     <div class="tools">
       <button v-if="row.busy" class="btn" @click="emit('stop', row)">
         停止
@@ -211,13 +206,14 @@ import { useWorkspaceRef } from "@/persistence/store";
 import { catalog, cycleWindow, towerRoundNotice } from "@/tasks/catalog";
 import { shortTime } from "@/tasks/contestTimes";
 import { canRunCycle, cycleCell } from "@/tasks/cycleProgress";
-import { allowed, gameTime, weekStart } from "@/tasks/plan";
+import { allowed, extras, gameTime, weekStart } from "@/tasks/plan";
 const props = defineProps({
   row: { type: Object, required: true },
   column: { type: Object, required: true },
   now: Number,
 });
 const emit = defineEmits(["run", "sync", "plan", "play", "stop", "catalog"]);
+const evoNotice = extras.find((t) => t.id === "evo-fight")?.note;
 const weekly = computed(() => props.column.weekly);
 const cell = computed(() => cycleCell(props.row, props.column, props.now));
 const challengeLock = computed(
@@ -243,10 +239,14 @@ const action = computed(
     })[props.column.id] ?? "核对并补领",
 );
 const stamp = computed(() => {
-  const at = weekly.value
-    ? props.row.weekView?.updated
-    : props.row.view?.passes?.[props.column.id]?.at;
-  return at ? gameTime(at).slice(5, 16) : "";
+  const { id } = props.column;
+  const { view, weekView, passes } = props.row;
+  if (id === "dream") return view?.dream != null ? shortTime(view.updated) : "";
+  if (id === "weekly-points")
+    return weekView?.weekly ? shortTime(weekView.updated) : "";
+  if (id === "deep-sea")
+    return weekView?.deepSea ? shortTime(weekView.updated) : "";
+  return passes[id]?.at ? shortTime(passes[id].at) : "";
 });
 const agenda = computed(() =>
   [
@@ -281,7 +281,7 @@ const weekLoot = Object.fromEntries(
   catalog.find((r) => r.code === "P03").tiers.map((r) => [r[5], r[3]]),
 );
 function fullTime(row) {
-  const item = row.view?.passes?.["legacy-hangup"];
+  const item = row.passes["legacy-hangup"];
   const p = item?.production;
   if (!p || props.now >= item.until) return "";
   if (p.fullAt >= item.until) return `本季 ${shortTime(item.until)} 截止`;
@@ -305,10 +305,9 @@ const passNames = {
   14: "收获盐罐",
   13: "竞技场战斗",
 };
-const missions = computed(() => {
-  const pass = props.row.weekView?.passes?.["pass-weekly"];
-  return pass?.until && props.now >= pass.until ? [] : (pass?.missions ?? []);
-});
+const missions = computed(
+  () => props.row.passes["pass-weekly"]?.missions ?? [],
+);
 function missionState(m) {
   if (m.claimed) return "已领";
   if (m.claimed === null || m.progress === null) return "待核实";

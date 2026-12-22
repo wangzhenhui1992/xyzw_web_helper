@@ -252,7 +252,7 @@ export function createScheduler({
           .get(gameId, id),
         "此游戏角色已授权，请勿重复绑定",
       );
-      const plan = previous ? JSON.parse(previous.plan) : defaults();
+      const plan = previous ? JSON.parse(previous.plan) : defaults(true);
       // Quick setup is only available for new roles. Never accept a plan or a
       // spending permission from an import form.
       plan.enabled = startFree;
@@ -331,6 +331,13 @@ export function createScheduler({
     toConnect.delete(id);
   }
   function reserve(gameId, day, kind, count, max) {
+    if (
+      !Number.isSafeInteger(count) ||
+      !Number.isSafeInteger(max) ||
+      count < 1 ||
+      count > max
+    )
+      return false;
     return (
       db
         .prepare(
@@ -429,6 +436,7 @@ export function createScheduler({
         session: job.session,
         mode,
         scheduled: Boolean(job.slot),
+        hosted: true,
         slots: job.slot,
         yieldTurn: async () => {
           check();
@@ -639,7 +647,7 @@ export function createScheduler({
         };
       });
     const runs = db
-      .prepare("SELECT * FROM runs WHERE day=? ORDER BY n DESC LIMIT 500")
+      .prepare("SELECT * FROM runs WHERE day=? ORDER BY n DESC")
       .all(day)
       .map((r) => ({ ...r, results: JSON.parse(r.results) }));
     return { day, roles, runs };

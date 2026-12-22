@@ -74,11 +74,10 @@ function activeSchedule(table, startField, endField, now) {
     )
   )
     return undefined;
-  return (
-    entries.find(
-      (row) => now >= row[startField] * 1000 && now < row[endField] * 1000,
-    ) ?? null
+  const matches = entries.filter(
+    (row) => now >= row[startField] * 1000 && now < row[endField] * 1000,
   );
+  return matches.length > 1 ? undefined : (matches[0] ?? null);
 }
 
 function mergeBoxState(body) {
@@ -93,36 +92,59 @@ function mergeBoxState(body) {
 
 async function claimWeirdTowerFree(ctx) {
   const config = await ctx.loadConfig();
+  const now = ctx.now();
   const schedule = activeSchedule(
     config?.EvoTowerScheduleConf,
     "evoGachaStart",
     "evoGachaEnd",
-    ctx.now(),
+    now,
   );
   if (schedule === undefined)
     return result("deferred", "怪异寻宝活动时间配置不完整");
   if (!schedule) return result("skipped", "怪异寻宝尚未开放或已经结束");
-  const before = mergeBoxState(
-    await ctx.read("mergebox_getinfo", { actType: 1 }),
-  );
+  const until = schedule.evoGachaEnd * 1000;
+  const day = Math.floor((now + GMT8_MS) / DAY_MS);
+  const current = () => {
+    const at = ctx.now();
+    return (
+      at >= schedule.evoGachaStart * 1000 &&
+      at < until &&
+      Math.floor((at + GMT8_MS) / DAY_MS) === day
+    );
+  };
+  const guard = () => {
+    if (!current()) throw new Error("怪异寻宝已结束");
+  };
+  const lookup = async () => {
+    const state = mergeBoxState(
+      await ctx.read("mergebox_getinfo", { actType: 1 }, guard),
+    );
+    if (
+      state?.roleId !== undefined &&
+      ctx.roleId !== undefined &&
+      String(state.roleId) !== String(ctx.roleId)
+    )
+      return null;
+    return state;
+  };
+  const before = await lookup();
+  if (!current()) return result("deferred", "怪异寻宝活动已变化");
   if (!before) return result("deferred", "怪异寻宝免费能量状态不完整");
   if (before.actType !== 1 || before.actId === 0)
     return result("skipped", "怪异寻宝未开放");
   if (before.freeEnergy === 0)
     return result("skipped", "怪异寻宝暂无累计免费能量");
   if (ctx.inspectOnly)
-    return result("claimable", `可领 ${before.freeEnergy} 点免费能量`);
-  await ctx.write("mergebox_claimfreeenergy", { actType: 1 }, () => {
-    if (ctx.now() >= schedule.evoGachaEnd * 1000)
-      throw new Error("怪异寻宝已结束");
-  });
-  const after = mergeBoxState(
-    await ctx.read("mergebox_getinfo", { actType: 1 }),
-  );
+    return {
+      ...result("claimable", `可领 ${before.freeEnergy} 点免费能量`),
+      until,
+    };
+  await ctx.write("mergebox_claimfreeenergy", { actType: 1 }, guard);
+  const after = await lookup();
   return after?.actType === 1 &&
     after.actId === before.actId &&
     after.freeEnergy < before.freeEnergy &&
-    ctx.now() < schedule.evoGachaEnd * 1000
+    current()
     ? result("completed", "已回读确认怪异寻宝免费能量领取", 1)
     : result("deferred", "怪异寻宝领取后未确认能量扣减，等待重新读取");
 }

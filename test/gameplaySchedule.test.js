@@ -212,3 +212,45 @@ test("咸将塔每小时只安排一轮，变异塔章奖排除白名单期和�
     ),
   );
 });
+
+test("新授权费用、免费资源、变异塔和周常按各自窗口排程", () => {
+  const raw = {
+    ...config,
+    ConstantConf: {
+      ...config.ConstantConf,
+      towerEnergyMax: 10,
+      towerEnergyUp: 1800,
+      dreamTime: 172800,
+      dreamUnlock: [3, 7],
+      evoTowerEnergyMax: 10,
+      evoTowerEnergyUp: 1800,
+    },
+  };
+  const cal = buildCalendar(raw, zero);
+  const free = defaults(true);
+  for (const id of [
+    "12",
+    "7",
+    "evo-fight",
+    "study",
+    "club-boss",
+    "bottle-auto",
+  ])
+    assert(!free.tasks.includes(id));
+  const full = { ...all, spend: ["market", "box-all"] };
+  assert(validPlan(full));
+  const pick = (t, plan = full) =>
+    selectSchedule(cal, plan, t).due.map((s) => s.id);
+  assert(pick(at("00:26")).includes("12"));
+  assert(!pick(at("00:26"), { ...free, enabled: true }).includes("12"));
+  assert(pick(at("07:21")).includes("evo-fight"));
+  assert(!pick(at("09:30")).includes("evo-fight"));
+  assert(!pick(at("23:30")).includes("club-boss"));
+  assert(!pick(at("12:00")).includes("dream-team"));
+  assert(pick(at("12:00", 23)).includes("dream-team"));
+  for (const id of options.map((t) => t.id))
+    assert(
+      cal.some((s) => s.id === id),
+      id,
+    );
+});

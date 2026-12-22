@@ -155,7 +155,9 @@ test("仅选未解锁项也显示下次检查，不计入进度或待领，手�
     drawer.locator("label").filter({ hasText: "珍宝阁免费礼包" }),
   ).toContainText(/下次检查.*15:03/);
   await expect(
-    drawer.locator("label").filter({ hasText: "咸将塔挑战" }),
+    drawer.locator("label").filter({
+      has: page.getByRole("checkbox", { name: "咸将塔挑战", exact: true }),
+    }),
   ).toContainText(/下次检查.*15:12/);
   await expect(
     drawer.locator(".cost").filter({ hasText: "木质宝箱" }),

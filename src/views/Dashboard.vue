@@ -44,7 +44,10 @@
       托管服务连接异常，当前为上次同步结果。请检查服务后再试。
     </div>
     <div v-if="rows.length" class="stats">
-      <section class="sheet metric">
+      <section
+        class="sheet metric"
+        title="仅统计游戏每日积分目标，不含额外任务、周常和活动"
+      >
         <div
           class="progress-ring"
           :style="{ '--score': `${(percent ?? 0) * 3.6}deg` }"
@@ -326,6 +329,7 @@
                   <td class="boundary">
                     <span
                       class="tag"
+                      :title="Object.keys(r.issues).map(taskName).join('、')"
                       :class="
                         r.issue || r.waiting
                           ? 'bad'
@@ -579,6 +583,12 @@
             <p v-if="current.last" class="muted recent">
               {{ clock(current.last.start) }} · {{ current.last.note }}
             </p>
+            <section v-if="current.issue" class="issues server-warning warn">
+              <b>仍待确认</b>
+              <p v-for="(item, key) in current.issues" :key="key">
+                {{ clock(item.at) }} · {{ taskName(key) }} · {{ item.note }}
+              </p>
+            </section>
             <p v-if="current.held" class="server-warning info">
               前台接管中。断开游戏连接后，后台将在 90 秒内恢复。
               <button
@@ -642,17 +652,13 @@
                 重做
               </button>
               <button
-                v-else-if="
-                  !current.locks[g.id] && ![1, 12].includes(g.condition)
-                "
+                v-else-if="!current.locks[g.id] && g.condition !== 1"
                 class="text-btn"
                 @click="planning = true"
               >
                 设置
               </button>
-              <span v-else-if="!current.locks[g.id]" class="muted">{{
-                g.id === "1" ? "自动" : "手动"
-              }}</span>
+              <span v-else-if="!current.locks[g.id]" class="muted">自动</span>
             </div>
             <div class="between">
               <h2>活跃奖励</h2>
@@ -718,13 +724,23 @@
                 :disabled="locked"
                 @click="confirmRun([current], g.id)"
               >
-                {{ g.id === "monthly-progress" ? "核对" : "重做" }}
+                {{
+                  [
+                    "monthly-progress",
+                    "genie-fight",
+                    "deep-fight",
+                    "weekly-rewards",
+                    "nightmare-rewards",
+                  ].includes(g.id)
+                    ? "核对"
+                    : "重做"
+                }}
               </button>
               <span v-else-if="current.locks[g.id]" class="tag locked"
                 >未解锁</span
               >
               <button v-else class="text-btn" @click="planning = true">
-                设置
+                {{ !current.managed ? "授权托管" : "设置" }}
               </button>
             </div>
             <button
@@ -767,7 +783,7 @@ import {
 } from "@vicons/ionicons5";
 import { useElementSize } from "@vueuse/core";
 import { useDialog, useMessage } from "naive-ui";
-import { computed, ref, watch } from "vue";
+import { computed, h, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import CycleBoard from "@/components/Today/CycleBoard.vue";
 import OnlineControls from "@/components/Today/OnlineControls.vue";
@@ -783,9 +799,10 @@ import {
   cycleColumns,
   dailyColumns,
   eventColumns,
+  spendTask,
   weekColumns,
 } from "@/tasks/cycleProgress";
-import { clock, extras, goals } from "@/tasks/plan";
+import { clock, costs, extraOptIns, extras, goals } from "@/tasks/plan";
 const { rows, runs, now, unreachable, run, stop, authorize, refresh, connect } =
   useToday();
 const store = useTokenStore();
@@ -812,9 +829,9 @@ const tips = {
   4: "共 2 次 · 优先免费招募",
   5: "领取 5 次 · 间隔 5 秒",
   6: "前 3 次免费",
-  7: "开启 3 个 · 消耗需授权",
+  7: "每日 3 个 · 可授权仅木质或按品质顺序开箱",
   13: "06:00–22:00 · 1 场达标，前 3 场免费",
-  12: "购买 1 次 · 手动消费",
+  12: "购买 1 次 · 仅单独授权后按当前售价购买黑市首格商品",
   14: "收获任意 1 个成熟盐罐",
 };
 const goalIcons = {
@@ -903,6 +920,7 @@ const batchGroups = [
       ["tower", "挑战咸将塔"],
       ["camp-attack", "挑战营地"],
       ["apex-guess", "盐山竞猜"],
+      ...extraOptIns.map((id) => [id, taskName(id)]),
     ],
   },
 ];
@@ -999,6 +1017,7 @@ function selectVisible(e) {
 }
 function tone(r, g) {
   if (r.locks[g.id]) return "locked";
+  if (r.issues[g.id]) return "bad";
   const s = goalState(r, g);
   return s?.status === "claimed"
     ? "good"
@@ -1010,6 +1029,7 @@ function tone(r, g) {
 }
 function caption(r, g) {
   if (r.locks[g.id]) return "未解锁";
+  if (r.issues[g.id]) return "待核";
   const s = goalState(r, g);
   return !s
     ? "—"
@@ -1049,10 +1069,8 @@ const locked = computed(
   () => current.value?.busy || current.value?.held || current.value?.blocked,
 );
 function latest(id) {
-  const h = current.value?.history.find((r) => r.results?.[id]);
-  return h
-    ? `${clock(h.start)} · ${h.results[id].status === "running" && !current.value.busy ? "结果待核对" : h.results[id].note}`
-    : "";
+  const item = current.value?.latest[id];
+  return item?.note ? `${clock(item.at)} · ${item.note}` : "";
 }
 function inspect(r, id = "") {
   currentId.value = r.id;
@@ -1079,36 +1097,53 @@ function confirmRun(list, mode) {
   const chosen = list.filter((r) => eligible(r, mode));
   if (!chosen.length)
     return message.warning("没有可执行的角色，请检查解锁条件、计划和连接");
-  const charges = chosen.filter((r) =>
-    r.plan.spend.some((k) => {
-      const id = k === "box" ? "7" : "4";
-      return (mode === "all" || mode === id) && canRunCycle(r, id);
-    }),
-  );
-  const doing = (id) =>
-    mode === id ||
-    (mode === "all" && chosen.some((r) => r.managed && canRunCycle(r, id)));
-  const climbers = chosen.filter(
-    (r) => (mode === "all" || mode === "tower") && canRunCycle(r, "tower"),
-  );
-  const notice =
-    (mode === "rewards"
-      ? "只领取已启用的积分、宝箱、礼包、邮件、塔章节和活动奖励，跳过战斗、抽奖和竞猜。"
-      : mode === "all"
-        ? "自动领取已启用的达标奖励。"
-        : "") +
-    (climbers.length
-      ? `咸将塔挑战（${climbers.map((r) => r.name).join("、")}）。${towerRoundNotice}`
-      : "") +
-    (doing("camp-attack")
-      ? "将按角色设置进行篝火挑战，最多 10 次或 3 胜，本机角色用阵容 1。"
-      : "") +
-    (doing("apex-guess")
-      ? "盐山竞猜会选助威数领先的一方，已提交的选择不能撤回。"
-      : "");
+  const roleNames = (rows) => rows.map((r) => r.name).join("、");
+  const participants = (id) =>
+    chosen.filter(
+      (r) =>
+        (mode === id || (mode === "all" && r.managed)) && canRunCycle(r, id),
+    );
+  const notice = [`将核对 ${chosen.length} 个角色（${roleNames(chosen)}）。`];
+  if (mode === "rewards")
+    notice.push(
+      "只领取已启用的积分、宝箱、礼包、邮件、塔章节和活动奖励，跳过战斗、抽奖和竞猜。不消耗金砖或库存道具。",
+    );
+  if (mode === "all")
+    notice.push("按各角色的计划补做和领奖，仅核对的项目不会代为完成。");
+  if (mode === "13") notice.push("竞技场按当天免费 3 场补差。");
+  const challenges = {
+    tower: towerRoundNotice,
+    "camp-attack":
+      "将按角色设置进行篝火挑战，最多 10 次或 3 胜，本机角色用阵容 1。",
+    "apex-guess": "盐山竞猜会选助威数领先的一方，已提交的选择不能撤回。",
+  };
+  for (const t of extras.filter(
+    (t) => Object.hasOwn(challenges, t.id) || extraOptIns.includes(t.id),
+  )) {
+    const rows = participants(t.id);
+    if (rows.length)
+      notice.push(
+        `${t.name}（${roleNames(rows)}）· ${challenges[t.id] ?? t.note}`,
+      );
+  }
+  for (const cost of costs) {
+    const rows = participants(spendTask[cost.id]).filter((r) =>
+      r.plan.spend.includes(cost.id),
+    );
+    if (rows.length)
+      notice.push(`已授权 · ${cost.name}（${roleNames(rows)}）· ${cost.note}`);
+  }
+  if (list.length > chosen.length)
+    notice.push("已跳过占用、等待连接、未解锁或未启用的角色。");
+  if (chosen.some((r) => !r.managed)) notice.push("本机角色请保持此页打开。");
   dialog.info({
     title: taskName(mode),
-    content: `将核对 ${chosen.length} 个角色（${chosen.map((r) => r.name).join("、")}），仅补未完成的次数或奖励。${notice}${mode === "13" ? "竞技场按当天免费 3 场补差。" : ""}${charges.length ? `包含已授权的道具消耗：${charges.map((r) => r.name).join("、")}。` : climbers.length ? "" : "不使用库存道具。"}${list.length > chosen.length ? "已跳过占用、等待连接、未解锁或未启用的角色。" : ""}${chosen.some((r) => !r.managed) ? "本机角色请保持此页打开。" : ""}`,
+    content: () =>
+      h(
+        "div",
+        { style: { maxHeight: "55vh", overflowY: "auto" } },
+        notice.map((text) => h("p", { style: { margin: "0 0 8px" } }, text)),
+      ),
     positiveText: "确认执行",
     negativeText: "取消",
     onPositiveClick: () => {
@@ -1631,6 +1666,9 @@ footer {
 .drawer > .btn {
   margin: 20px 0;
   width: 100%;
+}
+.issues p {
+  margin-top: 5px;
 }
 .recent {
   margin-bottom: 8px;
