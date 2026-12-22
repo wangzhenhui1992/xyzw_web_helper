@@ -1,24 +1,40 @@
 import { Buffer } from "node:buffer";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import process from "node:process";
 import { createApp } from "./http.js";
-import { createScheduler } from "./scheduler.js";
+import { createUserSchedulers, initialDigest } from "./users.js";
 
 process.umask(0o077);
-const port = Number(process.env.XYZW_PORT || 3100);
+const port = Number(process.env.XYZW_PORT || 3000);
 const dir = resolve(
   process.env.XYZW_STATE || join(homedir(), ".local/state/xyzw"),
 );
 const keys = resolve(process.env.XYZW_KEYS || join(homedir(), ".config/xyzw"));
 const origin = process.env.XYZW_ORIGIN;
+// Public HTTP is opt-in, tied to one explicit IP and port, and must be
+// restricted by an upstream IP allowlist. HTTPS proxy mode stays on loopback.
+const publicHttp = origin?.startsWith("http://");
 if (
   origin &&
-  (!origin.startsWith("https://") || new URL(origin).origin !== origin)
+  (new URL(origin).origin !== origin ||
+    !(
+      origin.startsWith("https://") ||
+      (publicHttp &&
+        process.env.XYZW_HTTP_ALLOWLIST === "1" &&
+        /^http:\/\/\d+\.\d+\.\d+\.\d+:3000$/.test(origin) &&
+        port === 3000)
+    ))
 )
-  throw new Error("XYZW_ORIGIN 必须为 HTTPS 源地址");
+  throw new Error("请配置有效 HTTPS 来源或显式启用 IP 白名单 HTTP 3000");
 const dist = resolve("dist");
 if (!existsSync(join(dist, "index.html"))) throw new Error("请先构建前端");
 for (const folder of [dir, keys]) {
@@ -42,20 +58,33 @@ function secret(name) {
 }
 const access = secret("admin.key");
 const key = Buffer.from(secret("vault.key"), "base64url");
-// Acquire the loopback listener before recovering any interrupted jobs.
-let scheduler;
+function bootstrap() {
+  // Do not assign existing personal databases to newly initialized accounts.
+  if (readdirSync(dir).some((file) => /^user-\d+\.sqlite$/.test(file)))
+    throw new Error("用户目录缺失，请恢复 devices.sqlite");
+  const seed = join(keys, "admin.seed");
+  if (existsSync(seed)) return readFileSync(seed, "utf8").trim();
+  const password = randomBytes(15).toString("base64url");
+  writeFileSync(join(keys, "admin.initial"), `${password}\n`, {
+    flag: "wx",
+    mode: 0o600,
+  });
+  return initialDigest(password);
+}
+const schedulers = createUserSchedulers(dir, key);
 const server = createApp({
   dist,
   devicesPath: join(dir, "devices.sqlite"),
   access,
   origin,
-  scheduler: new Proxy({}, { get: (_, prop) => scheduler[prop] }),
+  schedulers,
+  forceInitialChange: true,
+  bootstrap,
 });
-server.listen(port, "127.0.0.1", () => {
-  scheduler = createScheduler({ path, key });
-  scheduler.tick();
-  setInterval(() => scheduler.tick(), 15000);
-  console.log(
-    `托管服务已启动 http://127.0.0.1:${port} ，管理密钥文件 ${join(keys, "admin.key")}`,
-  );
+// Acquire the listener before starting jobs. A second process must not
+// recover in-progress work belonging to the live instance.
+server.listen(port, publicHttp ? "0.0.0.0" : "127.0.0.1", () => {
+  server.startSchedulers();
+  setInterval(schedulers.tick, 15000);
+  console.log(`咸鱼助手已启动 ${origin || `http://127.0.0.1:${port}`}`);
 });

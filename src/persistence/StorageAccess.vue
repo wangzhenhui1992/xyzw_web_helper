@@ -1,38 +1,96 @@
 <template>
   <main class="access">
     <section>
-      <div class="logo">
-        <img src="/icons/xiaoyugan.png" alt="" width="28" /> 咸鱼助手
+      <div class="brand">
+        <svg width="40" height="40" viewBox="0 0 44 44" aria-hidden="true">
+          <rect width="44" height="44" rx="14" fill="#117967" />
+          <path
+            d="M5 16Q11 16 14 20Q27 6 39 22Q27 37 14 25Q10 29 5 29Q9 22 5 16Z"
+            fill="#fff7df"
+          />
+          <path d="M15 21Q23 12 31 16Q18 18 24 29Q17 30 15 21" fill="#ffac61" />
+          <circle cx="32" cy="21" r="2" fill="#163a34" />
+          <circle cx="34" cy="10" r="2" fill="#9de1c8" />
+        </svg>
+        咸鱼助手
       </div>
-      <h1>{{ databasePage ? "连接个人数据库" : "页面加载失败" }}</h1>
+      <h1>
+        {{ !databasePage ? "页面加载失败" : setup ? "设置新密码" : "账号登录" }}
+      </h1>
       <p v-if="databasePage">
-        验证后即可扫码添加角色，或查看已保存的进度和设置。登录资料加密保存，自动执行需逐个角色授权。
+        {{
+          setup
+            ? `首次登录，请为 ${username} 设置独立密码。临时密码将立即失效。`
+            : "登录后可扫码添加角色、查看进度和管理托管计划。"
+        }}
       </p>
-      <form v-if="secure && databasePage" @submit.prevent="submit(true)">
-        <label
-          >管理密钥<input
+      <form v-if="loginAvailable" @submit.prevent="submit(true)">
+        <label v-if="!setup"
+          >用户名<input
+            type="text"
+            v-model.trim="username"
+            autocomplete="username"
             required
-            autocomplete="off"
-            type="password"
-            v-model="key"
-            placeholder="输入服务器 admin.key 中的密钥"
+            maxlength="32"
+            :readonly="!!account"
         /></label>
-        <label class="choice"
-          ><input type="checkbox" v-model="remember" />信任此设备 30
-          天，重新打开自动连接</label
+        <label v-if="!setup"
+          >密码<input
+            v-model="password"
+            type="password"
+            placeholder="首次登录请输入临时密码"
+            maxlength="256"
+            required
+            autocomplete="current-password"
+        /></label>
+        <template v-else>
+          <label
+            >新密码<input
+              v-model="next"
+              type="password"
+              placeholder="10 至 128 个字符"
+              autocomplete="new-password"
+              required
+              minlength="10"
+              maxlength="128"
+          /></label>
+          <label
+            >确认新密码<input
+              v-model="repeat"
+              type="password"
+              placeholder="再次输入新密码"
+              autocomplete="new-password"
+              required
+              maxlength="128"
+          /></label>
+        </template>
+        <p v-if="httpSite" class="warning">
+          当前使用 HTTP，传输未加密。请在可信网络使用专用密码。
+        </p>
+        <label v-else class="choice"
+          ><input type="checkbox" v-model="remember" />信任此设备 30 天</label
         >
+        <p v-if="notice" role="alert">{{ notice }}</p>
         <button :disabled="pending">
-          {{ pending ? "正在验证…" : "连接托管服务" }}
+          {{ pending ? "正在验证…" : setup ? "保存并登录" : "登录" }}
+        </button>
+        <button
+          v-if="setup"
+          type="button"
+          class="link"
+          @click="reset"
+          :disabled="pending"
+        >
+          返回登录
         </button>
       </form>
-      <p v-else-if="databasePage">
-        当前连接不安全，请从 HTTPS 或 SSH 隧道进入。
+      <p v-else role="alert">
+        {{ notice || "当前地址未启用账号登录，请使用正式服务入口。" }}
       </p>
-      <p v-if="notice" role="alert">{{ notice }}</p>
       <button
-        v-if="notice"
+        v-if="canRetry"
+        class="link"
         type="button"
-        class="retry"
         :disabled="pending"
         @click="submit(false)"
       >
@@ -43,25 +101,53 @@
 </template>
 <script setup>
 import { ref } from "vue";
-import { secure } from "../tasks/api";
+import { account, httpSite, loginAvailable } from "../tasks/api";
 import { databasePage } from "./store";
 const props = defineProps({ retry: Function, error: String });
+const username = ref(account.value?.username ?? "admin");
+const password = ref("");
+const next = ref("");
+const repeat = ref("");
+const setup = ref(false);
 const notice = ref(props.error);
-const key = ref("");
-const remember = ref(false);
+const canRetry = ref(!!props.error);
 const pending = ref(false);
+const remember = ref(false);
+function reset() {
+  setup.value = false;
+  password.value = next.value = repeat.value = notice.value = "";
+}
 async function submit(login) {
   if (pending.value) return;
+  if (!databasePage) return window.location.reload();
+  if (setup.value && next.value !== repeat.value) {
+    notice.value = "两次输入的密码不一致";
+    return;
+  }
   pending.value = true;
+  notice.value = "";
   try {
-    if (!databasePage) return window.location.reload();
-    await props.retry(
-      login ? { key: key.value.trim(), remember: remember.value } : null,
+    const result = await props.retry(
+      login
+        ? {
+            username: username.value,
+            password: password.value,
+            remember: remember.value,
+            ...(setup.value ? { newPassword: next.value } : {}),
+          }
+        : null,
     );
+    if (result?.requireChange) {
+      setup.value = true;
+      canRetry.value = false;
+      return;
+    }
+    reset();
   } catch (e) {
+    if (e.status === 401) reset();
+    canRetry.value = !e.status || e.status >= 500;
     notice.value = e.message;
   } finally {
-    key.value = "";
     pending.value = false;
   }
 }
@@ -70,79 +156,119 @@ async function submit(login) {
 .access {
   position: fixed;
   inset: 0;
-  z-index: 2147483647;
   display: grid;
   place-items: center;
-  background: #f2f7f6;
-  color: #183337;
-  font:
-    14px/1.7 system-ui,
-    sans-serif;
+  z-index: 2147483647;
   overflow: auto;
-  padding: 16px;
+  background:
+    radial-gradient(circle at 25% 0, #e1f3ec, transparent 55%), #f2f7f6;
+  color: #17313b;
+  font:
+    14px/1.65 system-ui,
+    sans-serif;
+  padding: 20px;
 }
 section {
-  background: white;
+  box-sizing: border-box;
+  width: min(100%, 420px);
+  padding: clamp(24px, 6vw, 38px);
+  border: 1px solid #d9e7e5;
+  background: #fff;
   border-radius: 20px;
-  box-shadow: 0 14px 60px #193f3914;
-  border: 1px solid #d5e5e2;
-  max-width: 408px;
-  padding: 30px;
+  box-shadow: 0 14px 50px #16342c0d;
 }
-.logo,
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 700;
+  font-size: 19px;
+}
+h1 {
+  font-size: 25px;
+  line-height: 1.4;
+  margin: 26px 0 7px;
+}
+p {
+  margin: 0;
+  color: #5e7279;
+}
+form {
+  display: grid;
+  gap: 16px;
+  margin-top: 22px;
+}
+label {
+  display: grid;
+  gap: 6px;
+  color: #2c454a;
+  font-weight: 550;
+}
+input:not([type="checkbox"]),
+button {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 9px;
+  font: inherit;
+  min-height: 44px;
+  padding: 10px 13px;
+}
+input:not([type="checkbox"]) {
+  border: 1px solid #cddbd8;
+  background: white;
+  color: #163330;
+  font-weight: 400;
+  font-size: 16px;
+}
+input:focus-visible {
+  outline: 2px solid #178976;
+  outline-offset: 1px;
+}
+input::placeholder {
+  font-size: 14px;
+  color: #829390;
+}
 .choice {
   display: flex;
   align-items: center;
-  gap: 8px;
+  font-weight: 400;
+  color: #4b605e;
 }
-.logo {
-  color: #087960;
-  font-size: 16px;
-  font-weight: 650;
+input[type="checkbox"] {
+  accent-color: #087960;
 }
-h1 {
-  margin: 18px 0 10px;
-  font-size: 24px;
-}
-p {
-  color: #5c6f74;
-  margin: 0 0 20px;
-}
-input[type="password"],
 button {
-  display: block;
-  box-sizing: border-box;
-  width: 100%;
-  padding: 12px;
-  border-radius: 9px;
-  font-size: 14px;
+  background: #087960;
+  color: white;
+  font-weight: 650;
+  border: none;
+  cursor: pointer;
+  font-size: 15px;
 }
-input[type="password"] {
-  margin: 6px 0 15px;
-  border: 1px solid #b7cbc7;
-  background: white;
-  color: #15312a;
+button:hover {
+  background: #086b57;
 }
-.choice {
+button:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+.link,
+.link:hover {
+  color: #087960;
+  background: transparent;
+}
+.warning {
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #fff6e7;
+  color: #88581c;
   font-size: 13px;
 }
-button {
-  margin: 18px 0 0;
-  border: none;
-  color: #fff;
-  background: #087960;
-  cursor: pointer;
-}
-.retry {
-  background: #e7f6ef;
-  color: #116956;
-}
 [role="alert"] {
-  margin: 12px 0;
-  color: #b54438;
+  color: #b33241;
 }
 </style>
-
 <style>
 body.workspace-locked > :not(.access-host) {
   display: none !important;

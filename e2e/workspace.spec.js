@@ -27,10 +27,10 @@ test("未登录不加载旧数据，数据库导入后换浏览器可用，保�
     scheduler.workspace.read().find((r) => r.key === key)?.value;
   const login = async (p) => {
     await p.goto(url);
-    await expect(p.getByText("连接个人数据库")).toBeVisible();
+    await expect(p.getByRole("heading", { name: "账号登录" })).toBeVisible();
     await expect(p.locator(".matrix")).toHaveCount(0);
-    await p.getByLabel("管理密钥").fill("test-owner");
-    await p.getByRole("button", { name: "连接托管服务" }).click();
+    await p.getByLabel("密码", { exact: true }).fill("test-owner");
+    await p.getByRole("button", { name: "登录", exact: true }).click();
     await expect(p.getByRole("button", { name: "个人数据库" })).toBeVisible();
   };
   try {
@@ -111,9 +111,11 @@ test("未登录不加载旧数据，数据库导入后换浏览器可用，保�
     await expect(page.getByRole("button", { name: "个人数据库" })).toHaveText(
       "个人数据库",
     );
-    await other.getByRole("button", { name: "后台已连接" }).click();
-    await other.getByRole("button", { name: "退出管理会话" }).click();
-    await expect(other.getByText("连接个人数据库")).toBeVisible();
+    await other.getByRole("button", { name: "用户管理" }).click();
+    await other.getByRole("button", { name: "退出登录" }).click();
+    await expect(
+      other.getByRole("heading", { name: "账号登录" }),
+    ).toBeVisible();
     await expect(other.getByText("测试主号")).toHaveCount(0);
   } finally {
     await second.close();

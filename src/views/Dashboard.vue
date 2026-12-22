@@ -553,7 +553,7 @@
               {{
                 current.connection.state === "connecting"
                   ? "正在建立连接，请稍候。"
-                  : "请先连接后台核对托管状态。"
+                  : "请先登录账号核对托管状态。"
               }}
             </p>
             <div

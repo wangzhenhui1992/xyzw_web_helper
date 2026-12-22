@@ -124,7 +124,7 @@ async function drain(closing) {
   persistence.saving = true;
   try {
     while (dirty.size) {
-      if (persistence.locked) throw new Error("请先验证设备");
+      if (persistence.locked) throw new Error("请先登录账号");
       const batch = [...dirty].map((key) => change(key, values.get(key)));
       await commit(batch, closing);
       for (const { key, value } of batch)

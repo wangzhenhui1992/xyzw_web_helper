@@ -1,0 +1,179 @@
+import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
+import { once } from "node:events";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { createApp } from "../automation/http.js";
+import { createUserSchedulers } from "../automation/users.js";
+
+const password = "example-initial-for-test";
+const login = { username: "admin", password };
+async function fixture(t, options = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "user-test-"));
+  const devicesPath = join(dir, "devices.sqlite");
+  let schedulers, app, url;
+  let calls = 0;
+  function close() {
+    app.close();
+    schedulers.close();
+  }
+  async function start() {
+    schedulers = createUserSchedulers(dir, Buffer.alloc(32, 9));
+    app = createApp({
+      schedulers,
+      access: password,
+      devicesPath,
+      dist: "dist",
+      loginRequest: async () => {
+        calls++;
+        return { status: 200, body: "mock" };
+      },
+      ...options,
+    });
+    app.listen(url ? Number(new URL(url).port) : 0, "127.0.0.1");
+    await once(app, "listening");
+    url = `http://127.0.0.1:${app.address().port}`;
+  }
+  await start();
+  t.after(() => {
+    close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const request = (op, data = {}, cookie = "", account = 1, opts = {}) =>
+    fetch(
+      url +
+        (opts.get
+          ? "/api/weixin/connect/app/qrconnect"
+          : `/api/automation/${op}`),
+      {
+        method: opts.get ? "GET" : "POST",
+        headers: {
+          Connection: "close",
+          Origin: url,
+          "Content-Type": "application/json",
+          "X-XYZW": "1",
+          "X-XYZW-Account": String(account),
+          Cookie: cookie,
+          ...opts.headers,
+        },
+        body: opts.get ? undefined : JSON.stringify(data),
+      },
+    );
+  return {
+    request,
+    devicesPath,
+    calls: () => calls,
+    restart: async () => {
+      close();
+      await once(app, "close");
+      await start();
+    },
+  };
+}
+const cookie = (r) => r.headers.get("set-cookie")?.split(";")[0];
+test("activation, admin-only list and creation, independent users after restart and stale tabs", async (t) => {
+  const { request, restart, devicesPath } = await fixture(t, {
+    forceInitialChange: true,
+  });
+  assert.equal((await request("login", { key: password })).status, 401);
+  const first = await request("login", login);
+  assert.equal(cookie(first), undefined);
+  assert.equal((await first.json()).requireChange, true);
+  const next = "synthetic-permanent-unique";
+  const admin = cookie(
+    await request("login", { ...login, newPassword: next, remember: true }),
+  );
+  assert(admin);
+  assert.equal((await request("login", login)).status, 401);
+  assert.equal((await request("users")).status, 401);
+  const created = await request(
+    "create-user",
+    { username: "member", role: "admin" },
+    admin,
+  );
+  assert.equal(created.status, 200);
+  const { temporaryPassword } = await created.json();
+  assert(temporaryPassword);
+  const member = cookie(
+    await request("login", {
+      username: "member",
+      password: temporaryPassword,
+      newPassword: "member-password-xyz",
+      remember: true,
+    }),
+  );
+  assert(member);
+  assert.equal((await request("users", {}, member, 2)).status, 403);
+  assert.equal(
+    (await request("create-user", { username: "rogue" }, member, 2)).status,
+    403,
+  );
+  const save = (token) => ({
+    userId: 1,
+    changes: [
+      {
+        key: "gameTokens",
+        value: JSON.stringify([{ id: "same", name: "role", token }]),
+        revision: 0,
+      },
+    ],
+  });
+  assert.equal(
+    (await request("workspace-save", save("admin-private"), admin)).status,
+    200,
+  );
+  assert.equal(
+    (await request("workspace-save", save("wrong-tab"), member, 1)).status,
+    401,
+  );
+  assert.equal(
+    (await request("workspace-save", save("member-private"), member, 2)).status,
+    200,
+  );
+  const list = await (await request("users", {}, admin)).json();
+  assert.deepEqual(
+    list.users.map((u) => [u.username, u.role, u.roles.length]),
+    [
+      ["admin", "admin", 1],
+      ["member", "user", 1],
+    ],
+  );
+  assert.doesNotMatch(
+    JSON.stringify(list),
+    /private|password|digest|salt|token/i,
+  );
+  await restart();
+  for (const [id, auth, name] of [
+    [1, admin, "admin"],
+    [2, member, "member"],
+  ]) {
+    const ws = await (await request("workspace", {}, auth, id)).json();
+    assert.equal(ws.user.username, name);
+    assert.equal(JSON.parse(ws.records[0].value)[0].token, `${name}-private`);
+  }
+  assert(!readFileSync(devicesPath).includes(next));
+  const change = await request(
+    "change-password",
+    { password: next, newPassword: "rotated-password-admin" },
+    admin,
+  );
+  assert.equal(change.status, 200);
+  assert.equal((await request("workspace", {}, admin)).status, 401);
+  assert.equal((await request("workspace", {}, member, 2)).status, 200);
+});
+test("QR requires a session and same-site request marker even without HTTP fetch metadata", async (t) => {
+  const { request, calls } = await fixture(t);
+  const qr = (auth, headers) =>
+    request("", {}, auth, 1, { get: true, headers });
+  assert.equal((await qr("")).status, 401);
+  const admin = cookie(await request("login", login));
+  assert.equal((await qr(admin, { "X-XYZW": "0" })).status, 403);
+  assert.equal(
+    (await qr(admin, { "Sec-Fetch-Site": "cross-site" })).status,
+    403,
+  );
+  assert.equal((await qr(admin)).status, 200);
+  assert.equal(calls(), 1);
+});

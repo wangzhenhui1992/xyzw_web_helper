@@ -119,8 +119,8 @@ test("真实后台配合模拟游戏，逐个角色授权，关闭页面后定�
     await p.goto(url);
     await p.locator('input[type="password"]').fill("demo-key");
     await p.getByLabel(/信任此设备/).check();
-    await p.getByRole("button", { name: "连接托管服务" }).click();
-    await expect(p.getByRole("button", { name: "后台已连接" })).toBeVisible();
+    await p.getByRole("button", { name: "登录", exact: true }).click();
+    await expect(p.getByRole("button", { name: "用户管理" })).toBeVisible();
   }
   try {
     scheduler.workspace.write([
@@ -162,7 +162,7 @@ test("真实后台配合模拟游戏，逐个角色授权，关闭页面后定�
     const reopened = await context.newPage();
     await reopened.goto(url);
     await expect(
-      reopened.getByRole("button", { name: "后台已连接" }),
+      reopened.getByRole("button", { name: "用户管理" }),
     ).toBeVisible();
     await expect(
       reopened.getByRole("button", { name: "测试主号 分享 已领取" }),

@@ -873,7 +873,7 @@ export const useTokenStore = defineStore("tokens", () => {
     customWsUrl = null,
     retryOf?: WebCtx[string],
   ) => {
-    if (persistence.locked) throw new Error("请先验证设备");
+    if (persistence.locked) throw new Error("请先登录账号");
     const pinned = isKeptOnline(tokenId);
     if (!retryOf) cancelReconnect(tokenId);
     wsLogger.info(`开始创建连接: ${tokenId}`);

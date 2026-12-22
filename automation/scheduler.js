@@ -476,9 +476,37 @@ export function createScheduler({
       .map((r) => ({ ...r, results: JSON.parse(r.results) }));
     return { day, roles, runs };
   }
+  const workspace = createWorkspace(db, key);
+  function roleSummaries() {
+    const roles = new Map(
+      workspace.roleSummaries().map((r) => [r.id, { ...r, managed: false }]),
+    );
+    for (const { id, name, server, plan } of db
+      .prepare("SELECT id,name,server,plan FROM roles")
+      .all()) {
+      roles.set(id, {
+        id,
+        name,
+        server,
+        managed: true,
+        enabled: !!JSON.parse(plan).enabled,
+        online: links.status(id).state === "online",
+      });
+    }
+    return [...roles.values()].map(
+      ({ name, server, managed, enabled, online }) => ({
+        name,
+        server,
+        managed,
+        enabled,
+        online,
+      }),
+    );
+  }
   return {
     status,
-    workspace: createWorkspace(db, key),
+    roleSummaries,
+    workspace,
     authorize,
     configure,
     presence,

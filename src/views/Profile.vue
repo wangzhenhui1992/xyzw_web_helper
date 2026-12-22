@@ -34,41 +34,7 @@
         </template>
       </a-card>
 
-      <h2>密码修改</h2>
-      <a-card>
-        <a-form
-          :model="passwordForm"
-          ref="passwordFormRef"
-          label-placement="left"
-          label-width="100px"
-        >
-          <a-form-item label="当前密码" prop="currentPassword">
-            <a-input
-              v-model:value="passwordForm.currentPassword"
-              type="password"
-              placeholder="请输入当前密码"
-            />
-          </a-form-item>
-          <a-form-item label="新密码" prop="newPassword">
-            <a-input
-              v-model:value="passwordForm.newPassword"
-              type="password"
-              placeholder="请输入新密码"
-            />
-          </a-form-item>
-          <a-form-item label="确认新密码" prop="confirmPassword">
-            <a-input
-              v-model:value="passwordForm.confirmPassword"
-              type="password"
-              placeholder="请再次输入新密码"
-            />
-          </a-form-item>
-        </a-form>
-        <template #actions>
-          <a-button type="primary" @click="changePassword"> 修改密码 </a-button>
-        </template>
-      </a-card>
-
+      <a-card v-if="account" title="修改密码"><PasswordForm /></a-card>
       <h2>系统偏好</h2>
       <a-card>
         <a-form>
@@ -143,17 +109,18 @@
 
 <script setup>
 import { useDialog, useMessage } from "naive-ui";
-import { onMounted, reactive, ref, watch } from "vue";
+import { onMounted, reactive, watch } from "vue";
 import { useRouter } from "vue-router";
+import PasswordForm from "@/persistence/PasswordForm.vue";
 import { appStorage, flushWorkspace } from "@/persistence/store";
 import { useAuthStore } from "@/stores/auth";
+import { account } from "@/tasks/api";
 import { collectFullBackup, downloadBackupFile } from "@/utils/fullBackup";
 
 useRouter();
 const message = useMessage();
 const dialog = useDialog();
 const authStore = useAuthStore();
-const passwordFormRef = ref(null);
 
 // 用户信息
 const userInfo = reactive({
@@ -165,12 +132,6 @@ const userInfo = reactive({
 });
 
 // 密码表单
-const passwordForm = reactive({
-  currentPassword: "",
-  newPassword: "",
-  confirmPassword: "",
-});
-
 // 系统偏好
 const preferences = reactive({
   theme: "auto",
@@ -203,24 +164,6 @@ const saveProfile = async () => {
     message.success("个人信息保存成功");
   } catch (error) {
     message.error("保存失败，请稍后重试");
-  }
-};
-
-const changePassword = async () => {
-  if (!passwordFormRef.value) return;
-
-  try {
-    await passwordFormRef.value.validate();
-
-    // 这里应该调用API修改密码
-    message.success("密码修改成功");
-
-    // 清空表单
-    Object.keys(passwordForm).forEach((key) => {
-      passwordForm[key] = "";
-    });
-  } catch (error) {
-    // 验证失败
   }
 };
 
@@ -286,6 +229,7 @@ onMounted(() => {
     Object.assign(userInfo, authStore.userInfo);
   }
 
+  if (account.value) userInfo.username = account.value.username;
   // 加载用户偏好
   const savedPreferences = appStorage.getItem("userPreferences");
   if (savedPreferences) {

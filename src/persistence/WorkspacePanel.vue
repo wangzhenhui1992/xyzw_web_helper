@@ -1,8 +1,7 @@
 <template>
   <div class="today-ui storage-panel">
     <div v-if="!databasePage" class="notice">
-      静态预览 · 本页改动刷新后丢失。请通过 HTTPS 或本机 SSH
-      隧道登录个人数据库后扫码。
+      静态预览 · 本页改动刷新后丢失。请到正式服务登录后扫码。
     </div>
     <div
       v-else-if="persistence.error || persistence.stale"
@@ -40,7 +39,7 @@
     >
       <div class="today-ui workspace-modal">
         <p class="muted">
-          已验证的设备共享角色和设置。保存角色不会自动授权后台执行。
+          同一账号在不同设备共享角色和设置。保存角色不会自动授权后台执行。
         </p>
         <div class="totals">
           <div v-for="(amount, label) of counts" :key="label">

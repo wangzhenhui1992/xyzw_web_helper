@@ -8,12 +8,9 @@
           将「{{ row.name }}」的游戏 Token 单独授权给调度服务，核验角色 ID
           后加密保存。调度服务不读取个人数据库中的 BIN、其他角色或备份。
         </p>
-        <p v-if="!secure">
-          当前为 HTTP 本机页，无法上传托管凭据。请在 HTTPS 或 SSH
-          隧道的托管页操作。
-        </p>
+        <p v-if="!loginAvailable">请从正式登录入口进入后再授权托管。</p>
         <button v-else-if="!session" class="btn primary" @click="connect">
-          首次验证设备
+          登录账号
         </button>
         <template v-else>
           <p>
@@ -237,7 +234,7 @@ import { ShieldCheckmarkOutline } from "@vicons/ionicons5";
 import { useMessage } from "naive-ui";
 import { ref, watch } from "vue";
 import CampSettingsFields from "@/components/Club/CampSettingsFields.vue";
-import { api, secure, session } from "@/tasks/api";
+import { api, loginAvailable, session } from "@/tasks/api";
 import {
   costs,
   defaults,

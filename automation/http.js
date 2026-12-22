@@ -1,11 +1,11 @@
 import { Buffer } from "node:buffer";
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createReadStream, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { extname, resolve, sep } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { TaskError } from "../src/tasks/run.js";
+
 import { forwardLogin, loginRoute } from "./login.js";
+import { createUsers } from "./users.js";
 import { WorkspaceConflict } from "./workspace.js";
 
 const mime = {
@@ -42,7 +42,10 @@ async function body(req, limit) {
 }
 
 export function createApp({
-  scheduler,
+  scheduler: owner,
+  schedulers,
+  bootstrap,
+  forceInitialChange = false,
   access,
   dist,
   origin,
@@ -50,20 +53,29 @@ export function createApp({
   devicesPath = ":memory:",
   now: clock = Date.now,
 }) {
-  const flags = `Path=/api/; HttpOnly; SameSite=Strict${origin ? "; Secure" : ""}`;
-  const sessions = new Map();
-  const lifetime = 30 * 86400;
-  const devices = new DatabaseSync(devicesPath);
-  devices.exec(
-    "PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, expires INTEGER NOT NULL)",
-  );
-  const lookup = devices.prepare("SELECT expires FROM devices WHERE id=?");
-  const forget = devices.prepare("DELETE FROM devices WHERE id=?");
-  const remember = devices.prepare("INSERT INTO devices VALUES (?,?)");
-  // Bind the cookie to this deployment and invalidate it on admin-key rotation.
-  const deviceId = (token, site) =>
-    createHmac("sha256", access).update(`${site}\n${token}`).digest("hex");
+  const httpSite = origin?.startsWith("http://");
+  const flags = `Path=/api/; HttpOnly; SameSite=Strict${origin?.startsWith("https://") ? "; Secure" : ""}`;
+  const users = createUsers({
+    devicesPath,
+    access,
+    bootstrap,
+    forceInitialChange,
+    clock,
+  });
+  const forUser = (id) =>
+    schedulers ? schedulers.forUser(id) : id === 1 ? owner : null;
+  // Bound the password hashing work as well as the login rate.
   let attempts = [];
+  let hashing = 0;
+  const busy = () => hashing >= 2;
+  async function hashJob(action) {
+    hashing++;
+    try {
+      return await action();
+    } finally {
+      hashing--;
+    }
+  }
   const root = resolve(dist);
   const server = createServer(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -82,6 +94,14 @@ export function createApp({
         return json(400, {});
       const url = new URL(req.url, "http://localhost");
       const path = url.pathname;
+      if (httpSite && req.headers.host !== new URL(origin).host)
+        return json(403, {});
+      if (
+        origin?.startsWith("https://") &&
+        req.headers.host !== new URL(origin).host &&
+        !/^(?:localhost|127\.0\.0\.1):\d+$/.test(req.headers.host)
+      )
+        return json(403, {});
       if (path.startsWith("/api/")) {
         const allowed = origin || `http://${req.headers.host}`;
         if (
@@ -89,30 +109,34 @@ export function createApp({
           !/^(?:localhost|127\.0\.0\.1):\d+$/.test(req.headers.host)
         )
           return json(403, {});
-        const now = clock();
-        for (const [id, end] of sessions) if (now >= end) sessions.delete(id);
         const token = req.headers.cookie?.match(
           /(?:^|;\s*)xyzw_admin=([\w-]{43})(?:;|$)/,
         )?.[1];
-        const digest = token && deviceId(token, allowed);
-        const authenticated =
-          token && (sessions.has(token) || lookup.get(digest)?.expires > now);
-        function revoke() {
-          sessions.delete(token);
-          if (digest) forget.run(digest);
-        }
+        const digest = users.identify(token, allowed);
+        const current = () => users.current(digest);
+        const user = current();
+        const sameUser = () => user && current()?.id === user.id;
+        const tabOwner = req.headers["x-xyzw-account"];
+        const wrongUser = () => tabOwner !== String(user.id);
+        const expired = () => json(401, { error: "请先登录账号" });
         if (!path.startsWith("/api/automation/")) {
           const route = loginRoute(req.method, url);
           if (!route) return json(404, {});
+          // HTTP browsers may omit Sec-Fetch-Site. Require an explicit
+          // application header, reject cross-site requests and never enable CORS.
           if (
-            req.method === "GET"
-              ? req.headers["sec-fetch-site"] !== "same-origin"
-              : req.headers.origin !== allowed
+            req.headers["x-xyzw"] !== "1" ||
+            (req.headers["sec-fetch-site"] &&
+              req.headers["sec-fetch-site"] !== "same-origin") ||
+            ((req.method === "POST" || req.headers.origin) &&
+              req.headers.origin !== allowed)
           )
             return json(403, {});
-          if (!authenticated) return json(401, { error: "请先连接托管服务" });
+          if (!user || wrongUser()) return expired();
           const data = req.method === "POST" ? await readBytes(req) : undefined;
+          if (!sameUser()) return expired();
           const response = await loginRequest(route, data);
+          if (!sameUser()) return expired();
           res.writeHead(response.status, {
             "Content-Type": "text/plain; charset=utf-8",
           });
@@ -126,55 +150,78 @@ export function createApp({
           req.headers["x-xyzw"] !== "1"
         )
           return json(403, {
-            error: "需要通过本地隧道或已配置的 HTTPS 入口访问",
+            error: "请使用本站登录入口",
           });
         const action = path.slice(16);
         if (action === "login") {
+          const data = await body(req, 4096);
+          const now = clock();
           attempts = attempts.filter((t) => now - t < 60000);
-          if (attempts.length >= 8)
-            return json(429, { error: "请一分钟后再试" });
-          const data = await body(req);
-          const provided = Buffer.from(String(data?.key ?? ""));
-          const secret = Buffer.from(access);
-          if (
-            !secret.length ||
-            secret.length !== provided.length ||
-            !timingSafeEqual(secret, provided)
-          ) {
+          if (attempts.length >= 8 || busy())
+            return json(429, { error: "登录过于频繁，请稍后再试" });
+          const row = await hashJob(() => users.authenticate(data));
+          if (!row) {
             attempts.push(now);
-            return json(401, { error: "管理密钥错误" });
+            return json(401, { error: "用户名或密码不正确" });
           }
-          const session = randomBytes(32).toString("base64url");
-          revoke();
-          const trusted = data.remember === true;
-          if (trusted) {
-            devices.prepare("DELETE FROM devices WHERE expires<=?").run(now);
-            remember.run(deviceId(session, allowed), now + lifetime * 1000);
-          } else sessions.set(session, now + 12 * 3600000);
+          if (row.requireChange) return json(200, { requireChange: true });
+          const trusted = !httpSite && data.remember === true;
+          const session = users.issue(row, allowed, trusted);
+          users.revoke(digest);
           res.setHeader(
             "Set-Cookie",
-            `xyzw_admin=${session}; ${flags}${trusted ? `; Max-Age=${lifetime}` : ""}`,
+            `xyzw_admin=${session.token}; ${flags}${trusted ? `; Max-Age=${session.lifetime}` : ""}`,
           );
           return json(200, { ok: true });
         }
-        if (!authenticated) return json(401, { error: "请先连接托管服务" });
+        if (
+          !user ||
+          ((action !== "workspace" || tabOwner !== undefined) && wrongUser())
+        )
+          return expired();
         const data = await body(
           req,
           action === "workspace-save" ? 32 * 1024 * 1024 : undefined,
         );
-        // The session can expire or be revoked while a large import is uploading.
+        if (!sameUser()) return expired();
+        const logout = () => {
+          users.revoke(digest);
+          res.setHeader("Set-Cookie", `xyzw_admin=; Max-Age=0; ${flags}`);
+          return json(200, { ok: true });
+        };
+        if (action === "logout") return logout();
+        if (action === "change-password") {
+          if (busy()) return json(429, { error: "请稍后再试" });
+          await hashJob(() => users.change(user, data));
+          return logout();
+        }
+        if (action === "users" || action === "create-user") {
+          if (user.role !== "admin")
+            return json(403, { error: "仅管理员可管理用户" });
+          if (action === "users")
+            return json(200, {
+              users: users.list().map((row) => ({
+                ...row,
+                roles: row.pending ? [] : forUser(row.id).roleSummaries(),
+              })),
+            });
+          if (!schedulers) return json(403, { error: "未启用多用户存储" });
+          if (busy()) return json(429, { error: "请稍后再试" });
+          return json(
+            200,
+            await hashJob(() =>
+              users.create(data?.username, () => current()?.role === "admin"),
+            ),
+          );
+        }
+        const scheduler = forUser(user.id);
         if (
           ["workspace", "workspace-save", "workspace-claim"].includes(action)
         ) {
-          if (!(
-            (sessions.get(token) ?? 0) > clock() ||
-            lookup.get(digest)?.expires > clock()
-          ))
-            return json(401, { error: "请重新验证设备" });
           if (action === "workspace-claim")
             return json(200, scheduler.workspace.claim(data, clock()));
           if (action === "workspace")
-            return json(200, { records: scheduler.workspace.read() });
+            return json(200, { user, records: scheduler.workspace.read() });
           return json(200, {
             versions: scheduler.workspace.write(data?.changes),
           });
@@ -194,10 +241,6 @@ export function createApp({
         )
           throw new TaskError("缺少角色");
         switch (action) {
-          case "logout":
-            revoke();
-            res.setHeader("Set-Cookie", `xyzw_admin=; Max-Age=0; ${flags}`);
-            break;
           case "status":
             return json(200, scheduler.status());
           case "authorize":
@@ -252,7 +295,9 @@ export function createApp({
         return res.end(
           readFileSync(file, "utf8").replace(
             "<head>",
-            '<head><meta name="xyzw-storage" content="database">',
+            httpSite
+              ? '<head><meta name="xyzw-storage" content="database"><meta name="xyzw-http" content="allowlist">'
+              : '<head><meta name="xyzw-storage" content="database">',
           ),
         );
       }
@@ -273,6 +318,11 @@ export function createApp({
         );
     }
   });
-  server.once("close", () => devices.close());
+  server.startSchedulers = () => {
+    for (const user of users.list())
+      if (user.id === 1 || !user.pending) forUser(user.id);
+    schedulers.tick();
+  };
+  server.once("close", () => users.close());
   return server;
 }

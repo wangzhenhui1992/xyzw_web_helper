@@ -143,8 +143,7 @@
           </div>
           <p class="plan-copy">
             在角色列表中选择「托管计划」可逐个授权。移除本机 Token
-            不会撤销后台授权。使用托管服务的 HTTPS
-            入口时，扫码或手机号导入前请先连接后台。
+            不会撤销后台授权。登录账号后即可扫码或用手机号导入。
           </p>
           <TokenImport
             ref="tokenManager"

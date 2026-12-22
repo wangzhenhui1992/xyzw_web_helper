@@ -125,7 +125,17 @@ export function createWorkspace(db, key) {
     const [result] = write([entry], scheduleRevision);
     return { acquired: true, value: entry.value, ...result };
   }
+  function roleSummaries() {
+    const stored = find.get("gameTokens");
+    if (!stored?.payload) return [];
+    return JSON.parse(decode(stored).value).map(({ id, name, server }) => ({
+      id,
+      name: typeof name === "string" ? name : "未命名角色",
+      server: typeof server === "string" ? server : "",
+    }));
+  }
   return {
+    roleSummaries,
     read: () => data.all().map(decode),
     write: (changes) => write(changes),
     claim,

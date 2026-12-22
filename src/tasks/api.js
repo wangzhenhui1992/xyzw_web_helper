@@ -2,10 +2,19 @@ import { ref } from "vue";
 
 import { databasePage, persistence } from "../persistence/store.js";
 const remembered = new Set();
-export const secure =
-  window.isSecureContext &&
-  (location.protocol === "https:" ||
-    ["127.0.0.1", "localhost"].includes(location.hostname));
+export const httpSite =
+  databasePage &&
+  location.protocol === "http:" &&
+  !!document.querySelector('meta[name="xyzw-http"][content="allowlist"]');
+export const loginAvailable =
+  databasePage && (httpSite || window.isSecureContext);
+export const account = ref(null);
+export function accountHeaders() {
+  return {
+    "X-XYZW": "1",
+    ...(account.value ? { "X-XYZW-Account": String(account.value.id) } : {}),
+  };
+}
 // The database service checks its HttpOnly cookie on every page load.
 export const session = ref(false);
 export function disconnect() {
@@ -14,13 +23,13 @@ export function disconnect() {
     window.dispatchEvent(new Event("workspace-lock"));
 }
 export async function api(action, data = {}, closing = false) {
-  if (!secure) throw new Error("请通过 HTTPS 或本机 SSH 隧道连接");
+  if (!loginAvailable) throw new Error("请打开已配置的登录入口");
   const body = JSON.stringify(data);
   const res = await fetch(`/api/automation/${action}`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "X-XYZW": "1",
+      ...accountHeaders(),
     },
     body,
     keepalive: closing && new Blob([body]).size <= 60000,
@@ -32,12 +41,19 @@ export async function api(action, data = {}, closing = false) {
     throw new Error("未检测到托管服务，请使用托管服务提供的页面");
   const payload = await res.json();
   if (!res.ok) {
-    if (res.status === 401) disconnect();
+    if (res.status === 401 && action !== "login") disconnect();
     throw Object.assign(new Error(payload.error || "服务请求失败"), {
       status: res.status,
     });
   }
-  if (action === "login" || action === "workspace") session.value = true;
+  if (action === "workspace") {
+    if (!payload.user?.id || !Array.isArray(payload.records))
+      throw new Error("未能获取当前用户资料");
+    if (account.value && payload.user.id !== account.value.id)
+      throw new Error("账号已切换，请刷新页面");
+    account.value = payload.user;
+    session.value = true;
+  }
   if (action === "status") {
     remembered.clear();
     for (const row of payload.roles) remembered.add(row.id);
@@ -49,13 +65,13 @@ export function knownRole(id) {
 }
 export async function foreground(id) {
   if (!session.value && !knownRole(id)) return;
-  if (!session.value) throw new Error("该角色有托管记录，请先连接后台");
+  if (!session.value) throw new Error("该角色有托管记录，请先登录账号");
   await api("hold", { id });
 }
 
 // Use an explicit allowlist. QR records include credentials the scheduler does not need.
 export async function authorizeRole(store, token, startFree = false) {
-  if (!secure || !session.value) throw new Error("请先在安全入口验证设备");
+  if (!loginAvailable || !session.value) throw new Error("请先登录账号");
   if (!token) throw new Error("请先导入本机角色");
   if (token.wsUrl)
     throw new Error("托管仅支持官方游戏连接，请先核对自定义地址");

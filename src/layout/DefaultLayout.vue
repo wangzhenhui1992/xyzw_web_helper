@@ -46,9 +46,14 @@
                   : "个人数据库"
             }}
           </button>
-          <button class="server-link" @click="show = true">
+          <button
+            v-if="account"
+            class="server-link"
+            @click="show = true"
+            :title="unreachable ? '后台连接异常' : account.username"
+          >
             <span class="lamp" :class="{ online: session && !unreachable }" />{{
-              session ? (unreachable ? "连接异常" : "后台已连接") : "连接后台"
+              account.role === "admin" ? "用户管理" : "我的账号"
             }}
           </button>
           <button class="icon-btn" aria-label="切换主题" @click="toggleTheme">
@@ -62,56 +67,13 @@
     <WorkspacePanel ref="panel" />
     <RouterView />
     <NModal
+      v-if="account"
       v-model:show="show"
       preset="card"
-      title="托管服务"
-      style="width: min(440px, 92vw)"
-      @after-leave="password = ''"
+      :title="account.role === 'admin' ? '用户管理' : '我的账号'"
+      style="width: min(600px, 94vw); max-height: 92vh; overflow: auto"
     >
-      <div class="today-ui pairing">
-        <template v-if="session">
-          <p>
-            已登录单用户后台。退出管理会话后，已开启的计划仍继续运行。要停止托管，请同时关闭定时执行和全天在线，或撤销授权。
-          </p>
-          <button class="btn" @click="logout">退出管理会话</button>
-        </template>
-        <template v-else>
-          <p>
-            首次使用托管需要验证这台设备。验证后可在扫码导入时逐个角色开启免费托管。
-          </p>
-          <form v-if="secure" @submit.prevent="login">
-            <label
-              >管理密钥<input
-                v-model="password"
-                class="field"
-                type="password"
-                required
-                autocomplete="off"
-                placeholder="输入 admin.key 中的密钥"
-            /></label>
-            <label class="tools"
-              ><input type="checkbox" v-model="remember" />信任此设备 30
-              天，重新打开自动连接</label
-            >
-            <small class="muted"
-              >仅在私人设备上勾选。退出管理会话后需重新验证。</small
-            >
-            <button class="btn primary" :disabled="sending">
-              连接托管服务
-            </button>
-          </form>
-          <p v-else>
-            当前 HTTP 入口仅支持本机操作。请从 HTTPS 或 SSH
-            隧道进入托管版，勿在此输入管理密钥。
-          </p>
-          <details>
-            <summary>如何连接</summary>
-            使用已配置的 HTTPS 地址，或通过 SSH 隧道访问本机 3100
-            端口。密钥在服务器 XYZW_KEYS 目录的 admin.key，默认目录为
-            ~/.config/xyzw。
-          </details>
-        </template>
-      </div>
+      <AccountPanel v-if="show" />
     </NModal>
   </div>
 </template>
@@ -127,15 +89,11 @@ import { useMessage } from "naive-ui";
 import { computed, onMounted, onUnmounted, provide, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { useTheme } from "@/composables/useTheme";
-import {
-  databasePage,
-  flushWorkspace,
-  notifyLogout,
-  persistence,
-} from "@/persistence/store";
+import AccountPanel from "@/persistence/AccountPanel.vue";
+import { databasePage, persistence } from "@/persistence/store";
 import WorkspacePanel from "@/persistence/WorkspacePanel.vue";
 import { useTokenStore } from "@/stores/tokenStore";
-import { api, disconnect, foreground, secure, session } from "@/tasks/api";
+import { account, api, foreground, session } from "@/tasks/api";
 import "@/assets/styles/today.scss";
 const panel = ref();
 const route = useRoute();
@@ -164,9 +122,6 @@ const active = computed(() =>
       : 1,
 );
 const show = ref(false);
-const password = ref("");
-const sending = ref(false);
-const remember = ref(false);
 const unreachable = ref(false);
 const state = ref({ roles: [], runs: [] });
 let timer;
@@ -187,40 +142,6 @@ async function refresh() {
     }
   } catch {
     if (id === poll) unreachable.value = true;
-  }
-}
-async function login() {
-  sending.value = true;
-  try {
-    await api("login", {
-      key: password.value.trim(),
-      remember: remember.value,
-    });
-    remember.value = false;
-    show.value = false;
-    await renew();
-  } catch (e) {
-    message.error(e.message);
-  } finally {
-    sending.value = false;
-    password.value = "";
-  }
-}
-async function logout() {
-  try {
-    await flushWorkspace();
-  } catch {
-    return message.error("仍有未保存的数据，请导出或重试后退出");
-  }
-  try {
-    await api("logout");
-    show.value = false;
-    if (databasePage) {
-      notifyLogout();
-      window.location.reload();
-    } else disconnect();
-  } catch {
-    message.error("未能确认退出，请恢复连接后重试");
   }
 }
 async function renew() {
@@ -250,7 +171,8 @@ provide("automation", {
   refresh,
   unreachable,
   connect: () => {
-    show.value = true;
+    if (account.value) show.value = true;
+    else message.info("请先进入账号登录页");
   },
 });
 </script>
@@ -339,21 +261,6 @@ nav a:hover {
 .lamp.online {
   background: #18b788;
   box-shadow: 0 0 0 4px #1bbc880f;
-}
-.pairing {
-  background: none;
-  line-height: 1.8;
-}
-.pairing .btn,
-.pairing .field,
-.pairing details {
-  margin-top: 14px;
-}
-.pairing .field {
-  width: 100%;
-}
-.pairing form {
-  margin-top: 18px;
 }
 @media (max-width: 840px) {
   .bar-inner {

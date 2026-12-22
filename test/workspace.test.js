@@ -93,13 +93,17 @@ test("工作台接口校验来源、会话和大小，状态接口隔离工作�
         Origin: origin,
         Cookie: cookie,
         "X-XYZW": "1",
+        "X-XYZW-Account": "1",
         "Content-Type": "application/json",
       },
       body: JSON.stringify(data),
     });
   assert.equal((await send("workspace")).status, 401);
   assert.equal((await send("workspace-save")).status, 401);
-  const login = await send("login", { key: "synthetic-admin" });
+  const login = await send("login", {
+    username: "admin",
+    password: "synthetic-admin",
+  });
   cookie = login.headers.get("set-cookie").split(";")[0];
   const changes = [
     change("gameTokens", roles),

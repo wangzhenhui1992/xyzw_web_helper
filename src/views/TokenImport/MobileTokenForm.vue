@@ -143,6 +143,7 @@ import {
 import { onUnmounted, reactive, ref } from "vue";
 import { useCredentialImport } from "@/persistence/importCredentials";
 import { appStorage } from "@/persistence/store";
+import { accountHeaders } from "@/tasks/api";
 import {
   buildRoleBin,
   downloadBinFile,
@@ -273,6 +274,7 @@ const sendVerificationCode = async () => {
       {
         method: "POST",
         headers: {
+          ...accountHeaders(),
           "Content-Type": "application/json; charset=utf-8",
           Accept: "application/json",
         },
@@ -386,6 +388,7 @@ const loginWithVerificationCode = async () => {
       {
         method: "POST",
         headers: {
+          ...accountHeaders(),
           "Content-Type": "text/plain; charset=utf-8",
           Accept: "application/json",
         },

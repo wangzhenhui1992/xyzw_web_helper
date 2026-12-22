@@ -34,7 +34,12 @@ export async function seedGameRoles(page, settings = {}) {
       return route.fulfill({ response, body: html });
     }
     if (path === "/api/automation/workspace")
-      return route.fulfill({ json: { records: [...records.values()] } });
+      return route.fulfill({
+        json: {
+          user: { id: 1, username: "admin", role: "admin" },
+          records: [...records.values()],
+        },
+      });
     if (path === "/api/automation/workspace-save") {
       const versions = request.postDataJSON().changes.map((row) => {
         const revision = row.revision + 1;

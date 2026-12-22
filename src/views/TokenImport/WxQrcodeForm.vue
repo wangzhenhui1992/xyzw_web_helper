@@ -14,14 +14,11 @@
     </div>
 
     <p class="hosting-tip" v-if="!databasePage">
-      请从个人数据库入口登录后扫码。静态预览页无法保存新角色。
+      扫码需要登录账号，请打开正式服务首页。
     </p>
-    <div class="hosting-tip" v-else-if="!session">
-      第一次使用托管需要验证设备，可选择记住 30 天。
-      <NButton size="small" @click="backend?.connect()">验证设备</NButton>
-    </div>
+    <p class="hosting-tip" v-else-if="!session">请先登录账号。</p>
     <!-- 二维码显示区域 -->
-    <div v-if="databasePage" class="qrcode-container">
+    <div v-if="loginAvailable && session" class="qrcode-container">
       <div
         v-if="!qrcodeUrl"
         id="qr-placeholder"
@@ -54,7 +51,7 @@
     </div>
 
     <!-- 操作按钮 -->
-    <div v-if="databasePage" class="form-actions">
+    <div v-if="loginAvailable && session" class="form-actions">
       <NButton
         type="primary"
         block
@@ -98,7 +95,7 @@
     />
 
     <div v-if="roleList.length" class="enrollment">
-      <p v-if="secure">
+      <p v-if="loginAvailable && session">
         勾选后授权该角色由后台自动登录，开启全天在线，每天 08:00、20:30
         免费补做和领奖。错过时段会补一次。不消耗库存，不参加营地挑战或竞猜。
       </p>
@@ -120,7 +117,7 @@
         <small v-if="alreadyHosted(role)"
           >已托管，保留原计划。请在托管计划中更新凭据。</small
         >
-        <label v-else-if="secure">
+        <label v-else-if="loginAvailable && session">
           <input
             type="checkbox"
             v-model="enrollIds"
@@ -190,7 +187,13 @@ import { inject, onMounted, onUnmounted, reactive, ref } from "vue";
 import { useCredentialImport } from "@/persistence/importCredentials";
 import { databasePage } from "@/persistence/store";
 import { useTokenStore } from "@/stores/tokenStore";
-import { authorizeRole, disconnect, secure, session } from "@/tasks/api";
+import {
+  accountHeaders,
+  authorizeRole,
+  disconnect,
+  loginAvailable,
+  session,
+} from "@/tasks/api";
 import {
   buildRoleBin,
   downloadBinFile,
@@ -390,6 +393,8 @@ const tryGetWeixinQR = async () => {
       const xhr = new XMLHttpRequest();
       xhr.open("GET", qrPageUrl, true);
       xhr.timeout = 15000;
+      for (const [name, value] of Object.entries(accountHeaders()))
+        xhr.setRequestHeader(name, value);
       xhr.setRequestHeader("Accept", "text/html");
       xhr.onload = () => resolve(xhr);
       xhr.onerror = () => reject(new Error("网络错误"));
@@ -397,10 +402,10 @@ const tryGetWeixinQR = async () => {
       xhr.send();
     });
 
-    if (response.status === 401 && secure) {
+    if (response.status === 401 && loginAvailable) {
       disconnect();
       backend?.connect();
-      updateStatus("请验证设备后再获取二维码", "info");
+      updateStatus("请重新登录后再获取二维码", "info");
       return true;
     }
     if (response.status !== 200) {
@@ -475,6 +480,8 @@ const checkScanStatus = async () => {
       const xhr = new XMLHttpRequest();
       xhr.open("GET", url, true);
       xhr.timeout = 5000;
+      for (const [name, value] of Object.entries(accountHeaders()))
+        xhr.setRequestHeader(name, value);
       xhr.setRequestHeader("Accept", "*/*");
       xhr.onload = () => resolve(xhr);
       xhr.onerror = () => resolve({ status: 0 });
@@ -595,6 +602,8 @@ const getEncryptedData = async (code) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", loginUrl, true);
     xhr.timeout = 15000;
+    for (const [name, value] of Object.entries(accountHeaders()))
+      xhr.setRequestHeader(name, value);
     xhr.setRequestHeader("Accept", "*/*");
     xhr.setRequestHeader("Content-Type", "text/plain; charset=utf-8");
     xhr.onload = () => resolve(xhr);

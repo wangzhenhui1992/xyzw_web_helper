@@ -342,6 +342,7 @@ test("托管 HTTP API 拒绝无身份、外部来源与退出后的请求", asyn
       headers: {
         "Content-Type": "application/json",
         "X-XYZW": "1",
+        "X-XYZW-Account": "1",
         Origin: src,
         Cookie: auth,
       },
@@ -352,15 +353,21 @@ test("托管 HTTP API 拒绝无身份、外部来源与退出后的请求", asyn
     (
       await request(
         "login",
-        { key: "demo-access" },
+        { username: "admin", password: "demo-access" },
         "",
         "https://untrusted.invalid",
       )
     ).status,
     403,
   );
-  assert.equal((await request("login", { key: "bad" })).status, 401);
-  const login = await request("login", { key: "demo-access" });
+  assert.equal(
+    (await request("login", { username: "admin", password: "bad" })).status,
+    401,
+  );
+  const login = await request("login", {
+    username: "admin",
+    password: "demo-access",
+  });
   assert.deepEqual(await login.json(), { ok: true });
   assert.match(login.headers.get("set-cookie"), /HttpOnly; SameSite=Strict/);
   const session = login.headers.get("set-cookie").split(";")[0];
@@ -545,13 +552,17 @@ test("私有 HTTPS 登录代理只接收已登录的导入请求，管理会话�
         Origin: origin,
         "Content-Type": "application/json",
         "X-XYZW": "1",
+        "X-XYZW-Account": "1",
         Cookie: cookie,
         Authorization: "Bearer should-never-leave",
       },
       body: JSON.stringify(data),
     });
   assert.equal((await post(path, {})).status, 401);
-  const login = await post("/api/automation/login", { key: "demo" });
+  const login = await post("/api/automation/login", {
+    username: "admin",
+    password: "demo",
+  });
   assert.match(login.headers.get("set-cookie"), /Secure/);
   const auth = login.headers.get("set-cookie").split(";")[0];
   assert.equal((await post(`${path}/invalid`, {}, auth)).status, 404);
@@ -1714,13 +1725,15 @@ test("托管设备自动恢复，重启后可用，退出、到期或换密钥�
         "Content-Type": "application/json",
         Origin: "https://private.invalid",
         "X-XYZW": "1",
+        "X-XYZW-Account": "1",
         Cookie: cookie,
       },
       body: JSON.stringify(data),
     });
   const login = async () => {
     const response = await send("login", "", {
-      key: "synthetic-key",
+      username: "admin",
+      password: "synthetic-key",
       remember: true,
     });
     const header = response.headers.get("set-cookie");

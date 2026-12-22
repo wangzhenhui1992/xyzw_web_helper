@@ -2972,6 +2972,10 @@ onUnmounted(() => {
       flex: none;
     }
   }
+  .card-header:has(.import-method-tabs) {
+    height: auto;
+    margin-bottom: 12px;
+  }
   .card-header .import-method-tabs {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));

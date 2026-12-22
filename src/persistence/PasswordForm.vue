@@ -1,0 +1,86 @@
+<template>
+  <form class="today-ui password-form" @submit.prevent="save">
+    <label
+      >当前密码<input
+        type="password"
+        required
+        v-model="password"
+        autocomplete="current-password"
+        maxlength="256"
+    /></label>
+    <label
+      >新密码<input
+        type="password"
+        required
+        v-model="next"
+        autocomplete="new-password"
+        placeholder="10 至 128 个字符"
+        minlength="10"
+        maxlength="128"
+    /></label>
+    <label
+      >确认新密码<input
+        type="password"
+        required
+        v-model="repeat"
+        autocomplete="new-password"
+        maxlength="128"
+    /></label>
+    <p v-if="error" role="alert">{{ error }}</p>
+    <button type="submit" class="btn primary" :disabled="busy">
+      保存密码并退出所有设备
+    </button>
+  </form>
+</template>
+<script setup>
+import { ref } from "vue";
+import { api } from "../tasks/api";
+import { flushWorkspace, notifyLogout } from "./store";
+const password = ref("");
+const next = ref("");
+const repeat = ref("");
+const busy = ref(false);
+const error = ref("");
+async function save() {
+  if (busy.value) return;
+  if (next.value !== repeat.value) {
+    error.value = "两次输入的密码不一致";
+    return;
+  }
+  busy.value = true;
+  try {
+    await flushWorkspace();
+    await api("change-password", {
+      password: password.value,
+      newPassword: next.value,
+    });
+    notifyLogout();
+    window.location.reload();
+  } catch (e) {
+    error.value = e.message;
+  } finally {
+    busy.value = false;
+  }
+}
+</script>
+<style scoped>
+.password-form {
+  display: grid;
+  gap: 12px;
+}
+label {
+  display: grid;
+  gap: 6px;
+  font-size: 14px;
+}
+input {
+  background: var(--canvas);
+  color: var(--ink);
+  border: 1px solid var(--stroke);
+  padding: 10px;
+  border-radius: 8px;
+}
+[role="alert"] {
+  color: var(--rose);
+}
+</style>

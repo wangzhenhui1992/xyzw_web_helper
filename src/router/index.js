@@ -181,6 +181,8 @@ autoRoutes.handleHotUpdate?.(router);
 router.beforeEach((to, from, next) => {
   const tokenStore = useTokenStore();
 
+  if (/^\/admin\/(?:login|register)\/?$/i.test(to.path)) return next("/tokens");
+
   // 设置页面标题
   document.title =
     to.query.manage === "true"

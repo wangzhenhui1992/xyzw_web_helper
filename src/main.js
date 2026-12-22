@@ -9,7 +9,7 @@ import {
   persistence,
 } from "./persistence/store";
 import { launchStorage, memory } from "./persistence/temporary";
-import { api, secure } from "./tasks/api";
+import { api } from "./tasks/api";
 
 let mounted = false;
 let gate;
@@ -25,8 +25,10 @@ function lock(error) {
   gate = createApp(StorageAccess, {
     error,
     retry: async (credentials) => {
-      if (!secure) throw new Error("请通过 HTTPS 或本机隧道使用数据库");
-      if (credentials) await api("login", credentials);
+      if (credentials) {
+        const result = await api("login", credentials);
+        if (result.requireChange) return result;
+      }
       await load();
       gate.unmount();
       host.remove();
@@ -55,7 +57,7 @@ async function load() {
           window.location.reload();
           return;
         }
-        lock("管理会话已结束，请重新验证设备以保存改动");
+        lock("登录已失效，请用原账号重新登录以保存改动");
       });
     } else {
       persistence.locked = false;
