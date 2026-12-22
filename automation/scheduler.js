@@ -29,6 +29,54 @@ const requireValue = (ok, reason) => {
 const clean = (s, max = 60) =>
   typeof s === "string" ? s.trim().slice(0, max) : "";
 const encode = JSON.stringify;
+// One-time upgrade for the previous complete free preset only. Freeze the
+// old list so later additions cannot expand whom the migration affects.
+function addTowerRewards(db) {
+  if (db.prepare("PRAGMA user_version").get().user_version !== 0) return;
+  const free = [
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "13",
+    "14",
+    "points",
+    "weekly-points",
+    "signin",
+    "club",
+    "camp",
+    "gift",
+    "cards",
+    "collection",
+    "gacha",
+    "mail",
+    "tickets",
+    "sweeps",
+    "pass-weekly",
+    "peach",
+    "deep-sea",
+    "weird-tower-free",
+    "weird-tower-tasks",
+    "legacy-hangup",
+    "monthly-progress",
+  ];
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.prepare(
+      `UPDATE roles SET plan=json_insert(plan,'$.tasks[#]','tower-rewards','$.tasks[#]','evo-tower-rewards')
+      WHERE json_extract(plan,'$.enabled')=1
+        AND json_extract(plan,'$.spend')='[]'
+        AND json_extract(plan,'$.weekdays')='[1,2,3,4,5,6,7]'
+        AND coalesce(json_extract(plan,'$.legacyExtra'),0)=0
+        AND json_extract(plan,'$.tasks')=?`,
+    ).run(encode(free));
+    db.exec("PRAGMA user_version=1; COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
+}
 export function createScheduler({
   path,
   key,
@@ -50,6 +98,7 @@ export function createScheduler({
  start INTEGER, end INTEGER,status TEXT, note TEXT, results TEXT);
  CREATE INDEX IF NOT EXISTS history ON runs(id,n DESC);
  UPDATE runs SET status='failed',note='服务重启，请重新同步' WHERE status IN ('running','queued');`);
+  addTowerRewards(db);
   const dial = (account, signal) =>
     transport(
       open(key, `${account.id}:${account.gameId}`, account.secret),

@@ -142,6 +142,15 @@
 
 **待实测边界：**客户端包含领取前条件和状态字段，不包含服务端执行 `claimHangUp` 后的具体转换逻辑。上述确认要求可观察的持久状态变化；仅有奖励弹窗数据、只有成功响应、状态保持不变或跨赛季，都不会记为完成。实际服务端采用哪种转换，以及是否还存在其他有效转换，需真实账号验证后再扩展。
 
+## 两塔章节奖和普通塔挑战
+
+配置依据为上文的 `da6870e190` 与客户端配置包 `71fa9`。普通塔和怪异塔的鱼干自然恢复上限均为 10，每 1,800 秒恢复 1 份。通章补给可超过上限。余额不标明来源，普通塔出战需另行授权。两塔都不发送购买或换阵命令。[操作与时间](../guides/automation.md#咸将塔和变异咸将塔)
+
+- **普通塔 B18**。读取 `ModuleConf[10003]`、`role.levelId` 和同角色当天的 `role.tower.{id,energy,reward}`。已过层数从 0 起算，章节号为已过层数除以 10 向下取整，上限来自连续的 `TowerReward`，当前有 450 章。已领奖记录只接受布尔或 0/1 标志。按最早待领章号发 `tower_claimreward({rewardId})`，回读必须保持层数并仅移除目标缺口。每轮先补领至多一章，仍有旧奖时暂不挑战。
+- **挑战**。只有 `tower` 开关允许普通塔单场挑战。`tower-rewards` 控制战前及过章后的领奖。读取当前战斗版本、鱼干余额和 `ConstantConf.towerEnergyMax / towerEnergyUp`，发送 `fight_starttower({battleVersion})` 前复核同角色、游戏日与本轮时段。只有战斗回执中 `battleData.result.sponsor.ext.curHP` 为正且回读层数恰好增加 1 才确认。未确认时本轮不补发。已达上限仍可领最后的章奖。
+- **变异塔 A07**。官方名为怪异咸将塔。按 `ModuleConf[10137]` 校验主线门槛，在唯一有效的 `[evoTowerStart, evoTowerEnd)` 窗口内调用 `evotower_getinfo`。对照 `EvoTowerReward` 的 100 章，使用 `evoTower.towerId`、`energy`、`rewardTowerId` 分别确定已通过层数、怪异鱼干和已领章数。每次 `evotower_claimreward({})` 后复查已领章数恰好加 1、层数不变，逐笔检查截止时间。旧工具固定填写胜场，没有可信战果依据，托管不会调用准备战斗或结算命令。
+- **验证范围**。命令和字段参照仓库的塔功能、事件监听及批量任务。新增测试用合成角色和回执验证授权、跨期、重复领取、写后进度和异常停止。真实战斗回执、奖励标记和到账时序仍需对应角色验证。缺字段、赛程冲突或状态不一致时保留待核对结果。
+
 ## 怪异塔日任务与军团协作任务
 
 任务 ID：`weird-tower-tasks`。查询 `evotower_getinfo {}` → `evoTower`，开放窗口是 `EvoTowerScheduleConf.evoTowerStart / evoTowerEnd` 秒字段。

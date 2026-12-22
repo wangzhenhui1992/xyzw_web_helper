@@ -17,7 +17,7 @@
             授权会断开此角色的本机连接。{{
               renew
                 ? "更新后计划和常驻均暂停。"
-                : "开启后全天在线，后台按玩法开放时间自动做免费任务并领奖。默认不消耗库存，不参加营地挑战或竞猜。"
+                : "开启后全天在线，后台按玩法开放时间自动做免费任务并领奖。默认不消耗库存，不爬塔，不参加营地挑战或竞猜。"
             }}
           </p>
           <label class="tools"
@@ -105,6 +105,24 @@
       </section>
       <section>
         <h3>挑战与竞猜 · 单独开启</h3>
+        <label class="extra-slot">
+          <input
+            type="checkbox"
+            v-model="draft.tasks"
+            value="tower"
+            aria-label="咸将塔挑战"
+          />咸将塔挑战
+          <small
+            v-if="draft.enabled && draft.tasks.includes('tower')"
+            class="next"
+            >{{ nextTime("tower") }}</small
+          >
+        </label>
+        <p class="muted">
+          每半小时最多挑战 1 次，卡关或结果未确认时本轮停止。每次消耗 1
+          份小鱼干，含已有补给，无法区分来源。不购买，不换阵。
+        </p>
+        <p class="muted">两塔的章节领奖均可单独开启。变异塔请在游戏内挑战。</p>
         <label class="extra-slot">
           <input
             type="checkbox"

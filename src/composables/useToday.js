@@ -168,6 +168,7 @@ export function useToday() {
         (view?.states.filter((t) => t.status === "claimable").length ?? 0) +
         (view?.daily?.unclaimed.length ?? 0) +
         weekReady +
+        Number(view?.passes?.["tower-rewards"]?.status === "claimable") +
         eventReady;
       const busy = row.busy || pending.value.has(id);
       const issue = ["failed", "partial"].includes(last?.status);
@@ -265,9 +266,10 @@ export function useToday() {
         runPlan({
           roleId: token.roleId,
           // An explicit, confirmed local action never changes scheduled permissions.
-          plan: participation.includes(mode)
-            ? { ...defaults(), tasks: [mode] }
-            : defaults(),
+          plan:
+            mode !== "tower" && participation.includes(mode)
+              ? { ...defaults(), tasks: [mode] }
+              : defaults(),
           mode,
           config: raw,
           previous: row.weekView,

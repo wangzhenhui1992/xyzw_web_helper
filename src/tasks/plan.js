@@ -1,6 +1,7 @@
 import { LINEUP_RULES } from "../utils/HeroList.js";
 
-export const participation = ["camp-attack", "apex-guess"];
+const contenders = ["camp-attack", "apex-guess"];
+export const participation = [...contenders, "tower"];
 export const campDefaults = () => ({
   campGroup: 0,
   campSlotType: 0,
@@ -74,6 +75,24 @@ export const extras = [
   ],
   ["peach", "蟠桃大会领奖", "C13", "核对个人和俱乐部任务及双方积分奖励"],
   ["deep-sea", "深海灯神", "B23", "周一刷新，核对本周首次免费扫荡"],
+  [
+    "tower",
+    "咸将塔挑战",
+    "B18",
+    "每半小时最多挑战一层，消耗 1 小鱼干，不购买或换阵",
+  ],
+  [
+    "tower-rewards",
+    "咸将塔章节奖",
+    "B18",
+    "每 10 层一章，核实通关和已领奖记录后领取",
+  ],
+  [
+    "evo-tower-rewards",
+    "变异咸将塔章节奖",
+    "A07",
+    "活动期内领取怪异咸将塔已通关章节奖励，挑战请在游戏内进行",
+  ],
   ["weird-tower-free", "怪异寻宝", "A09", "当期累计的免费能量"],
   ["weird-tower-tasks", "怪异塔任务", "A08", "当期个人与军团达标奖"],
   ["legacy-hangup", "功法探索", "A14", "当季挂机残卷"],
@@ -155,11 +174,17 @@ export const weeklyIds = ["weekly-points", "deep-sea", "pass-weekly"];
 export const eventIds = [
   "peach",
   "camp",
+  "evo-tower-rewards",
   "weird-tower-free",
   "weird-tower-tasks",
   "legacy-hangup",
 ];
-export const trackingIds = [...eventIds, ...participation, "salt-cup"];
+export const trackingIds = [
+  "tower-rewards",
+  ...eventIds,
+  ...contenders,
+  "salt-cup",
+];
 // An explicit allowlist keeps new challenges, draws and purchases out of claim-only runs.
 export const groups = {
   weekly: weeklyIds,
@@ -173,6 +198,7 @@ export const groups = {
     "collection",
     "mail",
     "tickets",
+    "tower-rewards",
     ...eventIds,
   ],
 };

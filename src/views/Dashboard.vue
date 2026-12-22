@@ -152,7 +152,7 @@
                     data-group="daily"
                     scope="colgroup"
                     class="group daily"
-                    :colspan="1 + goals.length"
+                    :colspan="1 + goals.length + dailyColumns.length"
                   >
                     日常任务
                   </th>
@@ -168,7 +168,7 @@
                     data-group="events"
                     scope="colgroup"
                     class="group events"
-                    :colspan="trackingIds.length"
+                    :colspan="eventColumns.length"
                   >
                     限时活动
                   </th>
@@ -640,10 +640,7 @@
                 <small v-if="latest(g.id)">{{ latest(g.id) }}</small>
               </div>
               <button
-                v-if="
-                  allowed(current.plan, g.id) ||
-                  (!current.managed && participation.includes(g.id))
-                "
+                v-if="canRunCycle(current, g.id)"
                 class="text-btn"
                 :disabled="locked"
                 @click="confirmRun([current], g.id)"
@@ -707,16 +704,11 @@ import {
   canRunCycle,
   cycleCell,
   cycleColumns,
+  dailyColumns,
+  eventColumns,
   weekColumns,
 } from "@/tasks/cycleProgress";
-import {
-  allowed,
-  clock,
-  extras,
-  goals,
-  participation,
-  trackingIds,
-} from "@/tasks/plan";
+import { allowed, clock, extras, goals } from "@/tasks/plan";
 const { rows, runs, now, unreachable, run, stop, authorize, refresh, connect } =
   useToday();
 const store = useTokenStore();
@@ -798,7 +790,7 @@ function jump(key) {
     box.getBoundingClientRect().left -
     fixed.offsetWidth;
 }
-const firstOfGroup = (id) => id === weekColumns[0] || id === trackingIds[0];
+const firstOfGroup = (id) => id === weekColumns[0] || id === eventColumns[0];
 const cycles = computed(() =>
   Object.fromEntries(
     rows.value.map((row) => [
@@ -831,6 +823,7 @@ const batchGroups = [
   {
     name: "单独确认",
     actions: [
+      ["tower", "挑战咸将塔"],
       ["camp-attack", "挑战营地"],
       ["apex-guess", "盐山竞猜"],
     ],
@@ -1004,6 +997,7 @@ function confirmRun(list, mode) {
       !r.busy &&
       !r.held &&
       !r.blocked &&
+      (mode !== "tower" || canRunCycle(r, mode)) &&
       (mode !== "rewards" || allowed(r.plan, mode)),
   );
   if (!chosen.length)
@@ -1015,12 +1009,18 @@ function confirmRun(list, mode) {
   );
   const doing = (id) =>
     mode === id || (mode === "all" && chosen.some((r) => allowed(r.plan, id)));
+  const climbers = chosen.filter(
+    (r) => (mode === "all" || mode === "tower") && canRunCycle(r, "tower"),
+  );
   const notice =
     (mode === "rewards"
-      ? "只领取已启用的积分、宝箱、礼包、邮件和活动奖励，跳过战斗、抽奖和竞猜。"
+      ? "只领取已启用的积分、宝箱、礼包、邮件、塔章节和活动奖励，跳过战斗、抽奖和竞猜。"
       : mode === "all"
         ? "自动领取已启用的达标奖励。"
         : "") +
+    (climbers.length
+      ? `咸将塔挑战（${climbers.map((r) => r.name).join("、")}）每人最多 1 次，每次消耗 1 份现有小鱼干，含已有补给，无法区分来源。不购买，不换阵。`
+      : "") +
     (doing("camp-attack")
       ? "将按角色设置进行篝火挑战，最多 10 次或 3 胜，本机角色用阵容 1。"
       : "") +
@@ -1029,7 +1029,7 @@ function confirmRun(list, mode) {
       : "");
   dialog.info({
     title: taskName(mode),
-    content: `将核对 ${chosen.length} 个角色（${chosen.map((r) => r.name).join("、")}），仅补未完成的次数或奖励。${notice}${mode === "13" ? "竞技场按当天免费 3 场补差。" : ""}${charges.length ? `包含已授权的道具消耗：${charges.map((r) => r.name).join("、")}。` : "不使用库存道具。"}${list.length > chosen.length ? "已跳过占用、等待连接或未启用的角色。" : ""}${chosen.some((r) => !r.managed) ? "本机角色请保持此页打开。" : ""}`,
+    content: `将核对 ${chosen.length} 个角色（${chosen.map((r) => r.name).join("、")}），仅补未完成的次数或奖励。${notice}${mode === "13" ? "竞技场按当天免费 3 场补差。" : ""}${charges.length ? `包含已授权的道具消耗：${charges.map((r) => r.name).join("、")}。` : climbers.length ? "" : "不使用库存道具。"}${list.length > chosen.length ? "已跳过占用、等待连接或未启用的角色。" : ""}${chosen.some((r) => !r.managed) ? "本机角色请保持此页打开。" : ""}`,
     positiveText: "确认执行",
     negativeText: "取消",
     onPositiveClick: () => {

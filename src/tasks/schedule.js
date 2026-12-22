@@ -52,6 +52,13 @@ const events = [
     resourceTimes,
   ],
   [
+    "evo-tower-rewards",
+    "EvoTowerScheduleConf",
+    "evoTowerStart",
+    "evoTowerEnd",
+    ["00:20", "04:20", "08:20", "12:20", "16:20", "20:20", "22:30"],
+  ],
+  [
     "weird-tower-tasks",
     "EvoTowerScheduleConf",
     "evoTowerStart",
@@ -91,6 +98,18 @@ export function buildCalendar(raw, now) {
     for (let t = time("00:35"); t < tomorrow; t += 4 * 60 * MINUTE) {
       add("5", t);
       add("14", t);
+    }
+    for (let t = time("00:42"); t < tomorrow; t += 4 * 60 * MINUTE)
+      add("tower-rewards", t);
+    // Reserve a gap before the next round. Never drain a backlog of fish.
+    if (arena?.towerEnergyMax === 10 && arena.towerEnergyUp === 1800) {
+      for (
+        let t = time("00:12");
+        t < tomorrow;
+        t += arena.towerEnergyUp * 1000
+      ) {
+        add("tower", t, t + 20 * MINUTE);
+      }
     }
     if (
       draw?.gachaFreeNum === 1 &&
@@ -187,5 +206,6 @@ export function selectSchedule(calendar, plan, now, marks = {}) {
       follow("weekly-points", at);
   }
   follow("camp", upcoming["camp-attack"]);
+  follow("tower-rewards", upcoming.tower);
   return { due: [...due.values()], upcoming };
 }

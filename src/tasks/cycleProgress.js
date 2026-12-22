@@ -14,7 +14,9 @@ const shortNames = {
   peach: "蟠桃",
   camp: "营地奖",
   "weird-tower-free": "寻宝",
-  "weird-tower-tasks": "怪异塔",
+  "weird-tower-tasks": "塔任务",
+  "tower-rewards": "咸将塔",
+  "evo-tower-rewards": "变异塔",
   "legacy-hangup": "功法",
   "camp-attack": "篝火",
   "apex-guess": "盐山",
@@ -32,17 +34,39 @@ const readOnly = {
     note: "仅核对赛程与已猜场次，不会提交竞猜。",
   },
 };
+// Towers are persistent progress, independent of the ten daily point goals.
+// One cell per tower combines the chapter rewards and optional challenge.
+const towers = {
+  "tower-rewards": { challenge: "tower", name: "咸将塔", energy: "小鱼干" },
+  "evo-tower-rewards": { name: "变异咸将塔", energy: "怪异鱼干" },
+};
+export const dailyColumns = trackingIds.filter((id) => id === "tower-rewards");
 export const weekColumns = [...weeklyIds, "dream"];
-export const cycleColumns = [...weekColumns, ...trackingIds].map((id) => ({
-  id,
-  short: shortNames[id],
-  weekly: weekColumns.includes(id),
-  readOnly: !!readOnly[id],
-  ...(readOnly[id] ?? extras.find((t) => t.id === id)),
-}));
-export const canRunCycle = (row, id) =>
-  allowed(row.plan, id) ||
-  (!row.managed && row.local && participation.includes(id));
+export const eventColumns = trackingIds.filter(
+  (id) => !dailyColumns.includes(id),
+);
+export const cycleColumns = [
+  ...dailyColumns,
+  ...weekColumns,
+  ...eventColumns,
+].map((id) => {
+  const tower = towers[id];
+  return {
+    id,
+    short: shortNames[id],
+    weekly: weekColumns.includes(id),
+    readOnly: !!readOnly[id],
+    ...(readOnly[id] ?? extras.find((t) => t.id === id)),
+    ...(tower && { tower, name: tower.name }),
+  };
+});
+export function canRunCycle(row, id) {
+  if (!row.managed && id === "tower") return false;
+  return (
+    allowed(row.plan, id) ||
+    (!row.managed && row.local && participation.includes(id))
+  );
+}
 function state(row, id, now) {
   const view = weekColumns.includes(id) ? row.weekView : row.view;
   if (id === "dream") {
@@ -134,21 +158,38 @@ export function cycleCell(row, column, now) {
       short = item.note?.match(/(?:挑战|已猜)\s*(\d+\/\d+)/)?.[1] ?? short;
   }
   const enabled = canRunCycle(row, id);
+  const tower =
+    column.tower && (!item?.until || now < item.until) ? item?.tower : null;
+  if (tower) {
+    short = `${tower.cleared}层`;
+    if (tower.pending && item.status !== "deferred") {
+      value.tone = "warn";
+      value.label = "可领取";
+    }
+  }
   const tip = [
     column.name,
+    tower &&
+      `已过 ${tower.cleared}/${tower.total} 层 · ${column.tower.energy} ${tower.energy} · 待领 ${tower.pending} 章`,
+    column.tower?.challenge &&
+      (canRunCycle(row, column.tower.challenge) ? "已启用挑战" : "未启用挑战"),
     value.label,
     value.note,
-    column.readOnly
-      ? "只读核对"
-      : !enabled
-        ? "未启用 · 设置"
-        : participation.includes(id)
-          ? row.managed
-            ? "已启用"
-            : "手动执行"
-          : "",
+    column.tower
+      ? enabled
+        ? "已启用领奖"
+        : "未启用领奖"
+      : column.readOnly
+        ? "只读核对"
+        : !enabled
+          ? "未启用 · 设置"
+          : participation.includes(id)
+            ? row.managed
+              ? "已启用"
+              : "手动执行"
+            : "",
   ]
     .filter(Boolean)
     .join(" · ");
-  return { ...value, enabled, short, tip };
+  return { ...value, enabled, short, tip, tower };
 }

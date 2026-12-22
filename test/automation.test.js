@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { createApp } from "../automation/http.js";
@@ -1896,4 +1897,159 @@ test("自动批次仅执行到期项目，截止后和未授权的项目都不�
     assert.equal(outcome.results[id], undefined);
   assert.equal(count("fight_startareaarena"), 0);
   assert.equal(count("item_openbox"), 0);
+});
+
+function addTowers(f) {
+  const { role, raw, session } = f;
+  role.levelId = 4001;
+  role.tower = { id: 10, energy: 1, reward: {} };
+  const evoTower = { towerId: 10, rewardTowerId: 0, energy: 2 };
+  raw.ModuleConf = {
+    10003: { condition: [{ type: 1, value: 51 }] },
+    10137: {
+      condition: [
+        { type: 1, value: 4001 },
+        { type: 32, value: 0 },
+      ],
+    },
+  };
+  raw.EvoTowerScheduleConf = [
+    { id: 1, evoTowerStart: dayStart, evoTowerEnd: dayStart + 86400 },
+  ];
+  raw.EvoTowerReward = raw.TowerReward = { 1: { id: 1 }, 2: { id: 2 } };
+  Object.assign(raw.ConstantConf, { towerEnergyUp: 1800, towerEnergyMax: 10 });
+  const send = session.send;
+  session.send = async (cmd, data) => {
+    const res = await send(cmd, data);
+    if (cmd === "tower_claimreward") role.tower.reward[data.rewardId] = true;
+    if (cmd === "fight_starttower") {
+      role.tower.id++;
+      role.tower.energy--;
+      return { battleData: { result: { sponsor: { ext: { curHP: 11 } } } } };
+    }
+    if (cmd === "evotower_getinfo")
+      return { evoTower: structuredClone(evoTower) };
+    if (cmd === "evotower_claimreward") evoTower.rewardTowerId++;
+    return res;
+  };
+  return f;
+}
+
+test("双塔同步与补领各自记录已通关、待领章节，不能连带开战", async () => {
+  const { run, count, calls } = addTowers(fixture());
+  const plan = {
+    ...defaults(),
+    tasks: ["tower", "tower-rewards", "evo-tower-rewards"],
+  };
+  assert(!defaults().tasks.includes("tower"));
+  for (const id of plan.tasks.slice(1)) assert(defaults().tasks.includes(id));
+  await assert.rejects(run({ mode: "tower" }), /启用/);
+  const { view } = await run({ plan, mode: "overview-sync" });
+  for (const id of plan.tasks.slice(1)) {
+    assert.equal(view.passes[id].tower.pending, 1);
+    assert.equal(view.passes[id].status, "claimable");
+  }
+  assert.equal(count("tower_claimreward") + count("evotower_claimreward"), 0);
+  const claimed = await run({ plan, mode: "rewards" });
+  for (const id of plan.tasks.slice(1))
+    assert.equal(claimed.view.passes[id].tower.pending, 0);
+  await run({ plan, mode: "events" });
+  assert.equal(count("tower_claimreward"), 1);
+  assert.equal(count("evotower_claimreward"), 1);
+  assert(!calls.some(({ cmd }) => /fight|buyenergy/.test(cmd)));
+});
+
+test("排程按项执行，普通塔独立挑战只用当前角色的一条鱼干，过章按授权回读领奖", async () => {
+  const { role, run, count, calls } = addTowers(fixture());
+  const plan = { ...defaults(), tasks: ["tower", "tower-rewards"] };
+  const slot = (id) => ({ id, at: morning - 60000, until: morning + 60000 });
+  await run({ plan, slots: [slot("tower-rewards")], scheduled: true });
+  assert.equal(count("fight_starttower"), 0);
+  role.tower.id = 19;
+  const seen = [];
+  const { view } = await run({
+    plan,
+    slots: plan.tasks.map(slot),
+    scheduled: true,
+    onStart: (id) => seen.push(id),
+  });
+  assert.deepEqual(seen.sort(), plan.tasks);
+  assert.equal(count("fight_starttower"), 1);
+  assert.deepEqual(calls.find((t) => t.cmd === "fight_starttower").data, {
+    battleVersion: 123,
+  });
+  assert.equal(count("tower_claimreward"), 2);
+  assert.deepEqual(view.passes["tower-rewards"].tower, {
+    cleared: 20,
+    total: 20,
+    pending: 0,
+    energy: 0,
+  });
+  role.tower = { id: 9, energy: 1, reward: {} };
+  const challenge = await run({
+    plan: { ...plan, tasks: ["tower"] },
+    mode: "tower",
+  });
+  assert.equal(challenge.view.passes["tower-rewards"].tower.pending, 1);
+  assert.equal(count("tower_claimreward"), 2);
+  assert.equal(count("fight_starttower"), 2);
+  assert(!calls.some(({ cmd }) => /buyenergy|evotower/.test(cmd)));
+});
+
+test("普通塔发送前错过挑战时段时不扣鱼干", async () => {
+  const { role, run, count } = addTowers(fixture());
+  role.tower.id = 9;
+  let now = morning;
+  await assert.rejects(
+    run({
+      plan: { ...defaults(), tasks: ["tower"] },
+      scheduled: true,
+      slots: [{ id: "tower", until: morning + 500 }],
+      now: () => now,
+      sleep: async (n) => {
+        now += n;
+      },
+    }),
+    /时段/,
+  );
+  assert.equal(count("fight_starttower"), 0);
+});
+
+test("完整的旧免费托管只升级一次两塔章奖，自定义、暂停和取消后的选择均保持", async (t) => {
+  const { path, service, restart } = backend(t);
+  await service.authorize(credentials);
+  const prior = defaults().tasks.filter((id) => !id.includes("tower-rewards"));
+  assert.equal(prior.length, 26);
+  const original = {
+    ...defaults(),
+    tasks: prior,
+    enabled: true,
+    keepOnline: true,
+  };
+  const db = new DatabaseSync(path);
+  try {
+    const setOld = (plan) => {
+      db.exec("PRAGMA user_version=0");
+      db.prepare("UPDATE roles SET plan=?").run(JSON.stringify(plan));
+    };
+    for (const plan of [
+      { ...original, enabled: false },
+      { ...original, tasks: prior.slice(1) },
+      { ...original, spend: ["box"] },
+      { ...original, weekdays: [1] },
+    ]) {
+      setOld(plan);
+      assert.deepEqual(restart().status().roles[0].plan, plan);
+    }
+    setOld(original);
+    const updated = restart();
+    const plan = updated.status().roles[0].plan;
+    assert.deepEqual([...plan.tasks].sort(), defaults().tasks.sort());
+    assert.deepEqual(plan.spend, []);
+    assert.equal(plan.keepOnline, true);
+    updated.configure(credentials.id, original);
+    assert.deepEqual(restart().status().roles[0].plan, original);
+  } finally {
+    db.close();
+  }
 });

@@ -4,15 +4,35 @@
       <h2>{{ column.name }}</h2>
       <span class="tag" :class="cell.tone">{{ cell.label }}</span>
     </div>
+    <div v-if="cell.tower" class="tower-info">
+      <b>已过 {{ cell.tower.cleared }} / {{ cell.tower.total }} 层</b>
+      <span>{{ column.tower.energy }} {{ cell.tower.energy }}</span>
+      <span>待领 {{ cell.tower.pending }} 章</span>
+    </div>
     <p v-if="cell.note">{{ cell.note }}</p>
     <p v-if="column.id === 'legacy-hangup' && fullTime(row)">
       {{ fullTime(row) }}
     </p>
     <p v-if="row.schedule && cell.enabled && !column.readOnly" class="muted">
-      下次自动执行 · 北京时间
+      {{ column.tower ? "下次领奖核对" : "下次自动执行" }} · 北京时间
       {{ row.schedule.byTask[column.id] || "待官方赛程或后台排程" }}
     </p>
-    <p class="muted">{{ column.note }}</p>
+    <template v-if="column.tower">
+      <p v-if="challengeEnabled && row.schedule" class="muted">
+        下次挑战 · 北京时间
+        {{ row.schedule.byTask[column.tower.challenge] || "等待排程" }}
+      </p>
+      <p v-if="!column.tower.challenge" class="muted">
+        变异塔（怪异咸将塔）请在游戏内挑战。托管可领取已通关的章节奖励，个人和军团任务奖励见「塔任务」。
+      </p>
+      <p v-else-if="!row.managed" class="muted">
+        挑战仅限后台托管角色。本机可同步进度和领取章节奖励。
+      </p>
+      <p v-else-if="challengeEnabled" class="muted">
+        每次挑战消耗 1 份小鱼干，包含已有补给。不购买，不换阵。
+      </p>
+    </template>
+    <p v-else class="muted">{{ column.note }}</p>
     <p v-if="stamp" class="muted">上次核对 {{ stamp }}</p>
     <p v-if="row.last?.status === 'failed'" class="bad">{{ row.last.note }}</p>
     <div class="tools">
@@ -23,9 +43,19 @@
         <button
           class="btn"
           :disabled="blocked"
-          @click="emit('sync', [row], weekly ? 'weekly-sync' : 'events-sync')"
+          @click="
+            emit(
+              'sync',
+              [row],
+              column.tower
+                ? 'overview-sync'
+                : weekly
+                  ? 'weekly-sync'
+                  : 'events-sync',
+            )
+          "
         >
-          {{ weekly ? "同步周任务" : "同步活动" }}
+          {{ column.tower ? "同步进度" : weekly ? "同步周任务" : "同步活动" }}
         </button>
         <template v-if="!column.readOnly">
           <button
@@ -37,8 +67,21 @@
             {{ action }}
           </button>
           <button v-else class="btn primary" @click="emit('plan')">
-            未启用 · 设置
+            {{ column.tower ? "设置领奖" : "未启用 · 设置" }}
           </button>
+          <template v-if="column.tower?.challenge && row.managed">
+            <button
+              v-if="challengeEnabled"
+              class="btn"
+              :disabled="blocked"
+              @click="emit('run', [row], column.tower.challenge)"
+            >
+              挑战一次
+            </button>
+            <button v-else class="text-btn" @click="emit('plan')">
+              设置挑战
+            </button>
+          </template>
         </template>
         <button
           v-if="row.local"
@@ -102,7 +145,7 @@
         </div>
       </div>
     </section>
-    <section v-else>
+    <section v-else-if="!column.tower">
       <h3>活动赛程</h3>
       <div class="schedule">
         <div v-for="slot in agenda" :key="slot.code">
@@ -119,7 +162,7 @@
         </div>
       </div>
     </section>
-    <section>
+    <section v-if="!column.tower">
       <h3>
         {{ weekly ? "周常手动核对" : "轮换活动核对" }} ·
         {{ markedCount(row.id) }}/{{ checklist.length }}
@@ -148,7 +191,7 @@ import { computed } from "vue";
 import { useWorkspaceRef } from "@/persistence/store";
 import { catalog, cycleWindow } from "@/tasks/catalog";
 import { shortTime } from "@/tasks/contestTimes";
-import { cycleCell } from "@/tasks/cycleProgress";
+import { canRunCycle, cycleCell } from "@/tasks/cycleProgress";
 import { gameTime, weekStart } from "@/tasks/plan";
 const props = defineProps({
   row: { type: Object, required: true },
@@ -158,12 +201,19 @@ const props = defineProps({
 const emit = defineEmits(["run", "sync", "plan", "play", "stop", "catalog"]);
 const weekly = computed(() => props.column.weekly);
 const cell = computed(() => cycleCell(props.row, props.column, props.now));
+const challengeEnabled = computed(
+  () =>
+    props.column.tower?.challenge &&
+    canRunCycle(props.row, props.column.tower.challenge),
+);
 const blocked = computed(
   () => props.row.busy || props.row.held || props.row.blocked,
 );
 const action = computed(
   () =>
     ({
+      "tower-rewards": "领取章节奖励",
+      "evo-tower-rewards": "领取章节奖励",
       "legacy-hangup": "收残卷",
       "camp-attack": "挑战营地",
       "apex-guess": "盐山竞猜",
@@ -278,6 +328,18 @@ function mark(code, done) {
 <style scoped>
 .cycles {
   font-size: 14px;
+}
+.tower-info {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 8px;
+  margin: 12px 0;
+  color: var(--teal);
+  background: var(--pond);
+  font-size: 13px;
 }
 .cycles p,
 .cycles h3 {

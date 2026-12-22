@@ -273,7 +273,7 @@ test("日常、周任务和活动每角色同一行，横向定位保留选择�
   await expect(page.getByRole("table")).toHaveCount(1);
   await expect(table.locator("tbody tr")).toHaveCount(2);
   const row = table.locator("tbody tr").filter({ hasText: "测试主号" });
-  await expect(row.locator("td")).toHaveCount(27);
+  await expect(row.locator("td")).toHaveCount(29);
   await expect(row.getByRole("button", { name: /测试主号 招募/ })).toHaveCount(
     1,
   );

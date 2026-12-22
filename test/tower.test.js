@@ -1,0 +1,243 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { runTower } from "../src/tasks/tower.js";
+
+function fixture() {
+  const config = {
+    ModuleConf: { 10003: { condition: [{ type: 1, value: 51 }] } },
+    ConstantConf: { towerEnergyMax: 10, towerEnergyUp: 1800 },
+    TowerReward: { 1: { id: 1 }, 2: { id: 2 } },
+  };
+  const role = { levelId: 51, tower: { id: 9, energy: 1, reward: {} } };
+  const calls = [];
+  const write = async (cmd, params) => {
+    calls.push([cmd, params]);
+    if (cmd === "tower_claimreward") {
+      role.tower.reward[params.rewardId] = true;
+      role.tower.energy += 10;
+      return {};
+    }
+    assert.equal(cmd, "fight_starttower");
+    role.tower.id++;
+    role.tower.energy--;
+    return { battleData: { result: { sponsor: { ext: { curHP: 100 } } } } };
+  };
+  const run = (opts) =>
+    runTower({
+      role: structuredClone(role),
+      readRole: async () => {
+        calls.push(["read"]);
+        return structuredClone(role);
+      },
+      write,
+      config,
+      battleVersion: 123,
+      challenge: true,
+      claim: true,
+      ...opts,
+    });
+  return { role, config, run, calls };
+}
+
+test("普通塔只读核对按十层一章计算进度，不触发领奖或战斗", async () => {
+  const { role, run, calls } = fixture();
+  role.tower = { id: 20, energy: 0, reward: { 1: true } };
+  const result = await run({ challenge: false, claim: false });
+  assert.deepEqual(result.tower, {
+    cleared: 20,
+    total: 20,
+    pending: 1,
+    energy: 0,
+  });
+  assert.deepEqual(calls, []);
+});
+
+test("普通塔每轮只打一次，通关后按角色回读领取正确章奖，最后一章也能领取", async () => {
+  const { role, run, calls } = fixture();
+  role.tower = { id: 19, energy: 1, reward: { 1: true } };
+  const result = await run();
+  assert.equal(result.status, "completed");
+  assert.deepEqual(result.tower, {
+    cleared: 20,
+    total: 20,
+    pending: 0,
+    energy: 10,
+  });
+  assert.deepEqual(calls, [
+    ["fight_starttower", { battleVersion: 123 }],
+    ["read"],
+    ["tower_claimreward", { rewardId: 2 }],
+    ["read"],
+  ]);
+  calls.length = 0;
+  assert.equal((await run()).status, "skipped");
+  assert.deepEqual(calls, []);
+});
+
+test("普通塔先领上座塔奖励，再按实有鱼干打一层，超过自然恢复上限也可用", async () => {
+  const { role, run, calls } = fixture();
+  role.tower = { id: 10, energy: 2, reward: {} };
+  const result = await run();
+  assert.equal(result.status, "completed");
+  assert.deepEqual(result.tower, {
+    cleared: 11,
+    total: 20,
+    pending: 0,
+    energy: 11,
+  });
+  assert.deepEqual(calls, [
+    ["tower_claimreward", { rewardId: 1 }],
+    ["read"],
+    ["fight_starttower", { battleVersion: 123 }],
+    ["read"],
+  ]);
+});
+
+test("普通塔挑战和领奖各自授权，未领上座塔奖不继续挑战，零鱼干也能只领奖", async () => {
+  const { run, calls } = fixture();
+  const result = await run({ claim: false });
+  assert.equal(result.tower.pending, 1);
+  assert.deepEqual(calls, [
+    ["fight_starttower", { battleVersion: 123 }],
+    ["read"],
+  ]);
+  calls.length = 0;
+  await run({ claim: false });
+  assert.deepEqual(calls, []);
+  assert.equal(
+    (await run({ challenge: false, battleVersion: undefined })).status,
+    "completed",
+  );
+  assert.deepEqual(calls, [["tower_claimreward", { rewardId: 1 }], ["read"]]);
+});
+
+test("普通塔从第 0 层开始不会领第 0 章，旧章奖每轮只补一章", async () => {
+  const { role, run, calls } = fixture();
+  role.tower.id = 0;
+  const first = await run();
+  assert.equal(first.tower.cleared, 1);
+  assert.deepEqual(calls, [
+    ["fight_starttower", { battleVersion: 123 }],
+    ["read"],
+  ]);
+  calls.length = 0;
+  role.tower.id = 20;
+  assert.equal((await run()).tower.pending, 1);
+  assert.deepEqual(calls, [["tower_claimreward", { rewardId: 1 }], ["read"]]);
+});
+
+test("普通塔未开启、无鱼干、状态或配置不可信时禁止战斗", async () => {
+  for (const change of [
+    ({ role }) => {
+      role.levelId = 50;
+    },
+    ({ role }) => {
+      delete role.levelId;
+    },
+    ({ role }) => {
+      role.tower.energy = 0;
+    },
+    ({ role }) => {
+      role.tower.energy = "2";
+    },
+    ({ role }) => {
+      role.tower.id = -1;
+    },
+    ({ role }) => {
+      role.tower.id = 21;
+    },
+    ({ role }) => {
+      delete role.tower.reward;
+    },
+    ({ role }) => {
+      role.tower.reward = { 1: true };
+    },
+    ({ role }) => {
+      role.tower = { id: 10, energy: 1, reward: { 1: "false" } };
+    },
+    ({ role }) => {
+      role.tower = { id: 10, energy: 1, reward: { 1: 1797900000 } };
+    },
+    ({ config }) => {
+      delete config.ModuleConf;
+    },
+    ({ config }) => {
+      delete config.TowerReward[1];
+    },
+    ({ config }) => {
+      config.ConstantConf.towerEnergyUp = 0;
+    },
+  ]) {
+    const f = fixture();
+    change(f);
+    assert.notEqual((await f.run()).status, "completed");
+    assert.deepEqual(f.calls, []);
+  }
+  const { run, calls } = fixture();
+  assert.equal((await run({ battleVersion: 0 })).status, "deferred");
+  assert.deepEqual(calls, []);
+});
+
+test("普通塔失败或战斗回读无法证实只前进一层时，停止且不补发战斗或领奖", async () => {
+  for (const [hp, id, status] of [
+    [0, 9, "skipped"],
+    [10, 9, "deferred"],
+    [10, 11, "deferred"],
+    [0, 10, "deferred"],
+    [undefined, 10, "deferred"],
+  ]) {
+    const { role, run, calls } = fixture();
+    const result = await run({
+      write: async (cmd) => {
+        calls.push([cmd]);
+        role.tower.id = id;
+        return { battleData: { result: { sponsor: { ext: { curHP: hp } } } } };
+      },
+    });
+    assert.equal(result.status, status);
+    assert.deepEqual(calls, [["fight_starttower"], ["read"]]);
+  }
+});
+
+test("普通塔回读未确认章奖时不再战斗，断线和游戏错误交给调度器处理", async () => {
+  const { role, run, calls } = fixture();
+  role.tower.id = 10;
+  const result = await run({
+    write: async (cmd) => {
+      calls.push([cmd]);
+      return { reward: [{}] };
+    },
+  });
+  assert.equal(result.status, "deferred");
+  assert.deepEqual(calls, [["tower_claimreward"], ["read"]]);
+  await assert.rejects(
+    run({
+      readRole: async () => {
+        throw new Error("连接中断");
+      },
+    }),
+    /连接中断/,
+  );
+  const error = Object.assign(new Error("游戏拒绝"), { gameCode: 200400 });
+  await assert.rejects(
+    run({
+      write: async () => {
+        throw error;
+      },
+    }),
+    error,
+  );
+});
+
+test("普通塔战后历史章奖标记丢失，不重复领取之前的奖励", async () => {
+  const { run, calls, role } = fixture();
+  role.tower = { id: 11, energy: 2, reward: { 1: true } };
+  const result = await run({
+    readRole: async () => {
+      role.tower.reward = {};
+      return structuredClone(role);
+    },
+  });
+  assert.equal(result.status, "deferred");
+  assert.deepEqual(calls, [["fight_starttower", { battleVersion: 123 }]]);
+});

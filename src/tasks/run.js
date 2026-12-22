@@ -21,6 +21,7 @@ import {
   saltCupStatus,
 } from "./contests.js";
 import { peachRewards, summarizeCamp, weeklyPass } from "./cycles.js";
+import { runEvoTower } from "./evoTower.js";
 import {
   allowed,
   clock,
@@ -36,6 +37,7 @@ import {
   validPlan,
   weeklyIds,
 } from "./plan.js";
+import { runTower } from "./tower.js";
 
 const periodic = [
   ...createPeriodicActivityTasks(),
@@ -58,6 +60,9 @@ export function taskFailure(error) {
     const reason =
       {
         200400: "操作过快，稍后再试",
+        1500010: "咸将塔已全部通关",
+        1500020: "小鱼干不足，请等待恢复",
+        1500040: "请先领取咸将塔章节奖",
         200760: "登录状态已变化，请重新登录",
         12400000: "挂机领取过于频繁，稍后再试",
       }[code] ||
@@ -162,7 +167,8 @@ export async function runPlan({
   function active(id) {
     if (mode === "overview-sync")
       return trackingIds.includes(id) || id === "pass-weekly";
-    if (mode === "events-sync") return trackingIds.includes(id);
+    if (mode === "events-sync")
+      return id !== "tower-rewards" && trackingIds.includes(id);
     if (!selected && mode === "camp-attack" && id === "camp")
       return allowed(plan, "camp");
     if (mode === "weekly-sync") return id === "pass-weekly";
@@ -241,11 +247,17 @@ export async function runPlan({
   const state = (id) => view.states.find((t) => t.condition === id);
   function result(id, status, note, details = {}) {
     results[id] = { status, note };
-    if (trackingIds.includes(id) || id === "pass-weekly") {
-      if (status === "running") delete view.passes[id];
+    // Both ordinary tower actions update the same column.
+    const column = id === "tower" ? "tower-rewards" : id;
+    if (trackingIds.includes(column) || id === "pass-weekly") {
+      if (status === "running") delete view.passes[column];
       else
-        view.passes[id] = {
-          status,
+        view.passes[column] = {
+          status:
+            details.tower?.pending && status !== "deferred"
+              ? "claimable"
+              : status,
+          ...(details.tower ? { tower: details.tower } : {}),
           note,
           at: now(),
           ...(details.missions?.length ? { missions: details.missions } : {}),
@@ -546,8 +558,43 @@ export async function runPlan({
       result("salt-cup", outcome.status, outcome.reason, outcome);
     });
   for (const { id } of extras) {
+    // An authorized challenge checks chapter rewards before and after the
+    // battle. A second pass could repeat a write with an uncertain receipt.
+    if (id === "tower-rewards" && results.tower) continue;
     if (!active(id) || id === "points" || id === "weekly-points") continue;
     await step(id, async () => {
+      if (id === "tower" || id === "tower-rewards") {
+        const challenge = id === "tower" && !inspectOnly;
+        const claim = !inspectOnly && allowed(plan, "tower-rewards");
+        if (challenge && claim && selected?.has("tower-rewards"))
+          onStart("tower-rewards");
+        const outcome = await runTower({
+          role,
+          readRole: read,
+          config: raw,
+          battleVersion: session.battleVersion,
+          challenge,
+          claim,
+          write: (cmd, args) =>
+            write(cmd, args, () => {
+              if (
+                cmd === "fight_starttower" &&
+                selected &&
+                !(selected.get("tower") > now())
+              )
+                throw new TaskError("咸将塔本轮挑战时段已结束");
+            }),
+        });
+        return result(id, outcome.status, outcome.reason, outcome);
+      }
+      if (id === "evo-tower-rewards") {
+        const outcome = await runEvoTower({
+          ...contest,
+          role,
+          claim: !inspectOnly,
+        });
+        return result(id, outcome.status, outcome.reason, outcome);
+      }
       if (id === "apex-guess") {
         const outcome = await apexGuess(contest);
         return result(id, outcome.status, outcome.reason, outcome);
