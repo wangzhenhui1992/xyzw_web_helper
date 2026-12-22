@@ -192,7 +192,7 @@
                   >
                     状态
                   </th>
-                  <th rowspan="2" scope="col">下次执行</th>
+                  <th rowspan="2" scope="col">下次检查</th>
                   <th rowspan="2" scope="col">操作</th>
                 </tr>
                 <tr>
@@ -611,7 +611,12 @@
                 <b>{{ names[g.id] }}</b>
                 <span class="muted">+{{ g.points }} 分</span>
                 <p class="muted">{{ current.locks[g.id] || tips[g.id] }}</p>
-                <small v-if="!current.locks[g.id] && latest(g.id)">{{
+                <small
+                  v-if="current.locks[g.id] && current.schedule?.byTask[g.id]"
+                  >下次检查 · 北京时间
+                  {{ current.schedule.byTask[g.id] }}</small
+                >
+                <small v-else-if="!current.locks[g.id] && latest(g.id)">{{
                   latest(g.id)
                 }}</small>
               </div>
@@ -698,7 +703,12 @@
               <div>
                 <b>{{ g.name }}</b>
                 <p class="muted">{{ current.locks[g.id] || g.note }}</p>
-                <small v-if="!current.locks[g.id] && latest(g.id)">{{
+                <small
+                  v-if="current.locks[g.id] && current.schedule?.byTask[g.id]"
+                  >下次检查 · 北京时间
+                  {{ current.schedule.byTask[g.id] }}</small
+                >
+                <small v-else-if="!current.locks[g.id] && latest(g.id)">{{
                   latest(g.id)
                 }}</small>
               </div>

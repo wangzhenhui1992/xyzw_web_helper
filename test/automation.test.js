@@ -2253,27 +2253,17 @@ test("主线不足 4001 时同步、补领和手动重做均不访问珍宝阁�
   assert.match(advanced.view.locks.peach, /主公.*4001/);
 });
 
-test("未解锁项目不占排程时段，前台升级后重连当日可正常执行", async (t) => {
-  const { service, role, count, advance } = backend(t);
+test("长连接托管按执行时关卡判断，无需升级后重连或手动同步", async (t) => {
+  const { service, role, count } = backend(t);
   role.levelId = 4000;
-  role.level = 6000;
-  const id = credentials.id;
-  await service.authorize(credentials);
-  service.configure(id, {
+  await service.authorize({ ...credentials, startFree: true });
+  service.configure(credentials.id, {
     ...defaults(),
     enabled: true,
     tasks: ["collection"],
   });
-  service.tick();
-  await idle(service);
-  const locked = service.status();
-  assert.equal(locked.runs.length, 0);
-  assert.deepEqual(locked.roles[0].upcoming, {});
-  assert.match(locked.roles[0].locks.collection, /4001/);
-  assert.deepEqual(locked.roles[0].plan.tasks, ["collection"]);
-  service.hold(id);
+  assert.match(service.status().roles[0].locks.collection, /4001/);
   role.levelId = 4001;
-  advance(91000);
   service.tick();
   await idle(service);
   assert.equal(count("collection_claimfreereward"), 1);
@@ -2281,4 +2271,115 @@ test("未解锁项目不占排程时段，前台升级后重连当日可正常�
   service.tick();
   await idle(service);
   assert.equal(count("collection_claimfreereward"), 1);
+});
+
+test("整批未解锁共用一次检查，重启不重复，下一时段达标自动执行", async (t) => {
+  const { service, role, count, advance, restart, calls } = addTowers(
+    backend(t),
+  );
+  role.levelId = 50;
+  await service.authorize({ ...credentials, startFree: true });
+  const tasks = ["collection", "tower-rewards"];
+  service.configure(credentials.id, { ...defaults(), enabled: true, tasks });
+  calls.length = 0;
+  service.tick();
+  await idle(service);
+  const {
+    runs,
+    roles: [row],
+  } = service.status();
+  assert.deepEqual(
+    calls.map(({ cmd }) => cmd),
+    ["role_getroleinfo"],
+  );
+  assert.equal(runs[0].status, "done");
+  assert.equal(runs[0].results.collection.status, "skipped");
+  assert.match(runs[0].results.collection.note, /4001/);
+  assert.equal(runs[0].results["tower-rewards"].status, "skipped");
+  assert.match(runs[0].results["tower-rewards"].note, /51/);
+  assert.deepEqual(row.plan.tasks, tasks);
+  assert.deepEqual(row.view.passes, {});
+  assert.equal(row.upcoming["tower-rewards"], morning + 27 * 60000);
+  assert.equal(row.upcoming.collection, (dayStart + 86400 + 600) * 1000);
+  advance(15000);
+  service.tick();
+  await idle(service);
+  assert.equal(count("role_getroleinfo"), 1);
+  const next = restart();
+  next.tick();
+  await idle(next);
+  assert.equal(next.status().runs.length, 1);
+  role.levelId = 51;
+  advance(27 * 60000);
+  next.tick();
+  await idle(next);
+  assert.equal(next.status().runs.length, 2);
+  assert.equal(count("tower_claimreward"), 1);
+  assert.equal(count("collection_goodslist"), 0);
+});
+
+test("同批按实时状态跳过尚未开放的玩法，继续处理其余项目", async (t) => {
+  const { service, role, count } = backend(t);
+  await service.authorize({ ...credentials, startFree: true });
+  service.configure(credentials.id, {
+    ...defaults(),
+    enabled: true,
+    tasks: ["2", "collection"],
+  });
+  role.levelId = 4000;
+  service.tick();
+  await idle(service);
+  const {
+    runs,
+    roles: [row],
+  } = service.status();
+  assert.equal(runs[0].results.collection.status, "skipped");
+  assert.equal(runs[0].results["2"].status, "completed");
+  assert.equal(count("system_mysharecallback"), 1);
+  assert.equal(count("collection_goodslist"), 0);
+  assert.equal(count("collection_claimfreereward"), 0);
+  assert.match(row.locks.collection, /4001/);
+  assert.equal(row.upcoming.collection, (dayStart + 86400 + 600) * 1000);
+});
+
+test("即使已授权消耗，未解锁也只检查角色，不预扣道具额度", async () => {
+  const { role, run, calls } = fixture();
+  role.levelId = 4;
+  const result = await run({
+    mode: "7",
+    scheduled: true,
+    slots: [{ id: "7", until: morning + 60000 }],
+    plan: { ...defaults(), enabled: true, tasks: [], spend: ["box"] },
+    reserve: () => assert.fail("不应预扣开箱额度"),
+  });
+  assert.match(result.results["7"].note, /本轮跳过/);
+  assert.deepEqual(
+    calls.map(({ cmd }) => cmd),
+    ["role_getroleinfo"],
+  );
+});
+
+test("同批其他任务失败不会重查已跳过的未解锁时段", async (t) => {
+  const { service, session, role, advance } = backend(t);
+  role.levelId = 4000;
+  await service.authorize({ ...credentials, startFree: true });
+  service.configure(credentials.id, {
+    ...defaults(),
+    enabled: true,
+    tasks: ["2", "collection"],
+  });
+  const send = session.send;
+  session.send = async (cmd, data) => {
+    if (cmd === "system_mysharecallback") throw new Error("timeout");
+    return send(cmd, data);
+  };
+  service.tick();
+  await idle(service);
+  const { runs } = service.status();
+  assert.equal(runs[0].status, "failed");
+  assert.equal(runs[0].results.collection.status, "skipped");
+  advance(301000);
+  service.tick();
+  await idle(service);
+  assert.equal(service.status().runs.length, 1);
 });

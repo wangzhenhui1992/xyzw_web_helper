@@ -7,6 +7,7 @@ import { api, authorizeRole, knownRole, session } from "@/tasks/api";
 import { gameConfig } from "@/tasks/config.js";
 import { canRunCycle } from "@/tasks/cycleProgress";
 import {
+  allowed,
   clock,
   defaults,
   eventIds,
@@ -46,18 +47,12 @@ function roleSchedule(row, now) {
     .filter(
       ([id, at]) =>
         taskNames.has(id) &&
-        canRunCycle(row, id) &&
+        allowed(row.plan, id) &&
         Number.isSafeInteger(at) &&
         at > 0 &&
         at <= now + 8 * 86400000,
     )
     .sort((a, b) => a[1] - b[1]);
-  if (!entries.length && !canRunCycle(row, "all"))
-    return {
-      label: "待解锁",
-      title: "已勾选的任务均未解锁，解锁后自动安排",
-      byTask: {},
-    };
   if (!entries.length)
     return {
       label: "等待排程",
@@ -73,11 +68,15 @@ function roleSchedule(row, now) {
   const first = entries[0][1];
   const names = entries
     .filter(([, at]) => at === first)
-    .map(([id]) => taskNames.get(id));
+    .map(([id]) =>
+      row.locks[id]
+        ? `${taskNames.get(id)}（未解锁 · ${row.locks[id]}）`
+        : taskNames.get(id),
+    );
   const label = format(first);
   return {
     label,
-    title: `北京时间 ${label} · ${names.join("、")}`,
+    title: `下次检查 · 北京时间 ${label} · ${names.join("、")}`,
     byTask: Object.fromEntries(entries.map(([id, at]) => [id, format(at)])),
   };
 }

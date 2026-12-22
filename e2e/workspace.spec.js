@@ -153,17 +153,19 @@ test("全新数据库默认打开扫码导入，未选择和确认前不保存�
   await expect(
     page.getByRole("button", { name: "获取二维码", exact: true }),
   ).toBeVisible();
-  await expect(
-    page.getByText("BIN单角色获取", { exact: true }),
-  ).toBeInViewport();
-  const bottom = await page
-    .getByText("BIN单角色获取", { exact: true })
-    .evaluate((el) => el.getBoundingClientRect().bottom);
-  expect(
-    await page
-      .getByText(/确认导入后，角色和登录凭据/)
-      .evaluate((el) => el.getBoundingClientRect().top),
-  ).toBeGreaterThan(bottom);
+  const tab = page.getByText("BIN单角色获取", { exact: true });
+  const notice = page.getByText(/确认导入后，角色和登录凭据/);
+  await expect(tab).toBeInViewport();
+  await expect(notice).toBeVisible();
+  // Measure both elements in the same frame while the modal is opening.
+  const gap = await tab
+    .or(notice)
+    .evaluateAll(
+      ([button, text]) =>
+        text.getBoundingClientRect().top -
+        button.getBoundingClientRect().bottom,
+    );
+  expect(gap).toBeGreaterThan(0);
   expect(records.get("gameTokens").value).toBe("[]");
   expect(
     await page.evaluate(() => [localStorage.length, sessionStorage.length]),

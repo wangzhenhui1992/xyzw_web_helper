@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { defaults, gameDay, goals } from "../src/tasks/plan.js";
 import { seedGameRoles } from "./helpers/gameRoles.js";
 
-test("未解锁项不计入进度、待领和排程，保留计划及授权，只向符合条件的角色发送请求", async ({
+test("仅选未解锁项也显示下次检查，不计入进度或待领，手动补做仅发送给已解锁角色", async ({
   page,
 }) => {
   await seedGameRoles(page);
@@ -74,7 +74,14 @@ test("未解锁项不计入进度、待领和排程，保留计划及授权，�
             plan,
             locks: {},
             view,
-            upcoming: { tower: now + 60000, 7: now + 120000 },
+            upcoming: {
+              tower: now + 720000,
+              "tower-rewards": now + 900000,
+              7: now + 240000,
+              4: now + 300000,
+              collection: now + 180000,
+              gift: now + 60000,
+            },
           },
           {
             id: "role-b",
@@ -86,7 +93,7 @@ test("未解锁项不计入进度、待领和排程，保留计划及授权，�
               tasks: ["collection", "tower"],
             },
             locks: { tower: reason },
-            upcoming: { tower: now + 60000, collection: now + 180000 },
+            upcoming: { tower: now + 720000, collection: now + 1200000 },
           },
         ],
       },
@@ -105,8 +112,15 @@ test("未解锁项不计入进度、待领和排程，保留计划及授权，�
   await expect(
     page.locator(".metric").filter({ hasText: "待领取" }).locator("p"),
   ).toHaveText(/0\s*项/);
-  await expect(rows.first().locator(".schedule")).not.toContainText("15:01");
-  await expect(rows.last().locator(".schedule")).toHaveText("15:03");
+  await expect(
+    page.getByRole("columnheader", { name: "下次检查" }),
+  ).toBeVisible();
+  await expect(rows.first().locator(".schedule")).toHaveText("15:03");
+  await expect(rows.first().locator(".schedule")).toHaveAttribute(
+    "title",
+    /珍宝阁免费礼包.*未解锁.*4001/,
+  );
+  await expect(rows.last().locator(".schedule")).toHaveText("15:12");
   for (const name of [
     "咸将塔",
     "咸王梦境",
@@ -123,15 +137,29 @@ test("未解锁项不计入进度、待领和排程，保留计划及授权，�
   await expect(button("领取章节奖励")).toHaveCount(0);
   await expect(button("挑战一轮")).toHaveCount(0);
   await expect(drawer).not.toContainText("35 / 4500");
+  await expect(drawer).toContainText(/挑战.*检查.*15:12/);
+  await expect(drawer).toContainText(/领奖.*检查.*15:15/);
   await close();
   await button("测试主号 招募 未解锁").click();
   await expect(drawer.locator(".detail.focus")).toContainText(reason);
   await expect(drawer.locator(".detail.focus button")).toHaveCount(0);
+  await expect(drawer.locator(".detail.focus")).toContainText(
+    /下次检查.*15:05/,
+  );
   await expect(button("只领该角色奖励")).toBeDisabled();
   await button("托管计划").click();
   await expect(
     drawer.locator("label").filter({ hasText: "珍宝阁免费礼包" }),
   ).toContainText(reason);
+  await expect(
+    drawer.locator("label").filter({ hasText: "珍宝阁免费礼包" }),
+  ).toContainText(/下次检查.*15:03/);
+  await expect(
+    drawer.locator("label").filter({ hasText: "咸将塔挑战" }),
+  ).toContainText(/下次检查.*15:12/);
+  await expect(
+    drawer.locator(".cost").filter({ hasText: "木质宝箱" }),
+  ).toContainText(/下次检查.*15:04/);
   for (const name of [
     "珍宝阁免费礼包",
     "咸将塔挑战",

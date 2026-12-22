@@ -60,10 +60,10 @@
         勾选后即使暂停执行也保持在线。断线重连 5 次，连续失败后等 1 小时再试。
       </p>
       <p v-if="draft.enabled" class="timing">
-        下方显示未来 8 天内各项的下次安排。调整后保存即可重新排程。
+        下方显示未来 8 天内各项的下次检查时间。调整后保存即可重新排程。
       </p>
       <p v-if="Object.keys(row.locks).length" class="muted">
-        未解锁的项目暂时跳过。解锁后按勾选项和消耗授权执行。
+        未解锁的项目仍保留排程。到时先检查解锁条件，满足后才按授权执行。
       </p>
       <section v-for="group of taskGroups" :key="group.title">
         <h3>{{ group.title }}</h3>
@@ -84,7 +84,7 @@
                 >未解锁 · {{ row.locks[t.id] }}</small
               >
               <small
-                v-else-if="draft.enabled && draft.tasks.includes(t.id)"
+                v-if="draft.enabled && draft.tasks.includes(t.id)"
                 class="next"
                 >{{ nextTime(t.id) }}</small
               >
@@ -122,7 +122,7 @@
             >未解锁 · {{ row.locks.tower }}</small
           >
           <small
-            v-else-if="draft.enabled && draft.tasks.includes('tower')"
+            v-if="draft.enabled && draft.tasks.includes('tower')"
             class="next"
             >{{ nextTime("tower") }}</small
           >
@@ -140,7 +140,7 @@
             >未解锁 · {{ row.locks["camp-attack"] }}</small
           >
           <small
-            v-else-if="draft.enabled && draft.tasks.includes('camp-attack')"
+            v-if="draft.enabled && draft.tasks.includes('camp-attack')"
             class="next"
             >{{ nextTime("camp-attack") }}</small
           >
@@ -166,7 +166,7 @@
             >未解锁 · {{ row.locks["apex-guess"] }}</small
           >
           <small
-            v-else-if="draft.enabled && draft.tasks.includes('apex-guess')"
+            v-if="draft.enabled && draft.tasks.includes('apex-guess')"
             class="next"
             >{{ nextTime("apex-guess") }}</small
           >
@@ -188,11 +188,14 @@
               >未解锁 · {{ row.locks[t.id === "box" ? "7" : "4"] }}</small
             >
             <small
-              v-else-if="
-                t.id === 'box' && draft.enabled && draft.spend.includes('box')
+              v-if="
+                draft.enabled &&
+                draft.spend.includes(t.id) &&
+                (t.id === 'box' || row.locks['4'])
               "
               class="next"
-              >下次开箱 · {{ nextTime("7") }}</small
+              >{{ t.id === "box" && !row.locks["7"] ? "下次开箱 · " : ""
+              }}{{ nextTime(t.id === "box" ? "7" : "4") }}</small
             >
           </div>
           <input
@@ -321,7 +324,9 @@ function nextTime(id) {
       (plan.weekdays?.length ?? 7) !== draft.value.weekdays.length)
   )
     return "保存后排程";
-  return schedule?.byTask[id] || "等待排程";
+  const time = schedule?.byTask[id];
+  if (!time) return "等待排程";
+  return props.row.locks[id] ? `下次检查 · ${time}` : time;
 }
 async function submit(action) {
   saving.value = true;

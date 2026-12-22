@@ -57,18 +57,12 @@ export function createTimetable(db, configuration, now) {
         });
     return loading;
   }
-  function select(id, plan, locks) {
+  function select(id, plan) {
     const time = now();
     const marks = Object.fromEntries(
       list.all(id).map(({ task, at }) => [task, at]),
     );
-    const { due, upcoming } = selectSchedule(
-      calendar,
-      plan,
-      time,
-      marks,
-      locks,
-    );
+    const { due, upcoming } = selectSchedule(calendar, plan, time, marks);
     if (due.length) {
       // Leave untouched items pending after a failed batch, with time to cool down.
       const retryAt = (failed.get(id)?.stamp ?? 0) + 300000;

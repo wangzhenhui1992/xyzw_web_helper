@@ -13,15 +13,26 @@
     <p v-if="!cell.locked && column.id === 'legacy-hangup' && fullTime(row)">
       {{ fullTime(row) }}
     </p>
-    <p v-if="row.schedule && cell.enabled && !column.readOnly" class="muted">
-      {{ column.tower ? "下次领奖核对" : "下次自动执行" }} · 北京时间
+    <p
+      v-if="row.schedule && !column.readOnly && allowed(row.plan, column.id)"
+      class="muted"
+    >
+      {{ column.tower ? "领奖 · 下次检查" : "下次检查" }} · 北京时间
       {{ row.schedule.byTask[column.id] || "待官方赛程或后台排程" }}
     </p>
+    <p
+      v-if="
+        row.schedule &&
+        column.tower?.challenge &&
+        allowed(row.plan, column.tower.challenge)
+      "
+      class="muted"
+    >
+      {{ challengeLock || cell.locked ? "挑战 · 下次检查" : "下次挑战" }} ·
+      北京时间
+      {{ row.schedule.byTask[column.tower.challenge] || "等待排程" }}
+    </p>
     <template v-if="column.tower && !cell.locked">
-      <p v-if="challengeEnabled && row.schedule" class="muted">
-        下次挑战 · 北京时间
-        {{ row.schedule.byTask[column.tower.challenge] || "等待排程" }}
-      </p>
       <p v-if="challengeLock" class="muted">挑战未解锁 · {{ challengeLock }}</p>
       <p v-else-if="!column.tower.challenge" class="muted">
         变异塔（怪异咸将塔）请在游戏内挑战。托管可领取已通关的章节奖励，个人和军团任务奖励见「塔任务」。
@@ -200,7 +211,7 @@ import { useWorkspaceRef } from "@/persistence/store";
 import { catalog, cycleWindow, towerRoundNotice } from "@/tasks/catalog";
 import { shortTime } from "@/tasks/contestTimes";
 import { canRunCycle, cycleCell } from "@/tasks/cycleProgress";
-import { gameTime, weekStart } from "@/tasks/plan";
+import { allowed, gameTime, weekStart } from "@/tasks/plan";
 const props = defineProps({
   row: { type: Object, required: true },
   column: { type: Object, required: true },

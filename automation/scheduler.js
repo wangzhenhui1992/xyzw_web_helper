@@ -109,8 +109,8 @@ export function createScheduler({
       undefined,
       signal,
     );
-  // Keep just the verified fields needed for planning. A role with no
-  // unlocked tasks may never have had a daily run or a progress snapshot.
+  // Show the last verified levels even before a first daily snapshot. A
+  // live session can advance between runs, so these never gate the calendar.
   const levels = db.prepare("SELECT levels FROM role_levels WHERE id=?");
   const saveLevels = db.prepare(`INSERT INTO role_levels VALUES(?,?)
     ON CONFLICT(id) DO UPDATE SET levels=excluded.levels WHERE levels<>excluded.levels`);
@@ -127,10 +127,6 @@ export function createScheduler({
     },
   });
   const timetable = createTimetable(db, configuration, now);
-  function locksFor(id) {
-    const saved = levels.get(id);
-    return saved ? taskLocks(JSON.parse(saved.levels), timetable.rules) : {};
-  }
   const planning = new Set();
   const jobs = new Map();
   let closed = false;
@@ -380,9 +376,7 @@ export function createScheduler({
   }
   function finish(job, status, note) {
     if (job.slot && status !== "failed" && !closed && row(job.id)) {
-      const locks = locksFor(job.id);
-      for (const slot of job.slot)
-        if (!locks[slot.id]) timetable.record(job.id, slot);
+      for (const slot of job.slot) timetable.record(job.id, slot);
     }
     db.prepare("UPDATE runs SET status=?,end=?,note=? WHERE n=?").run(
       status,
@@ -416,10 +410,9 @@ export function createScheduler({
       check();
       if (job.slot) {
         // A long queue may have passed another check for the same opportunity.
-        const locks = locksFor(id);
-        const latest = timetable.select(id, plan, locks).due;
+        const latest = timetable.select(id, plan).due;
         job.slot = job.slot
-          .filter((slot) => slot.until > now() && !locks[slot.id])
+          .filter((slot) => slot.until > now())
           .map(
             (slot) =>
               latest.find(
@@ -545,7 +538,7 @@ export function createScheduler({
       });
       return;
     }
-    const { due } = timetable.select(id, schedule, locksFor(id));
+    const { due } = timetable.select(id, schedule);
     if (due.length) enqueue(id, due.length === 1 ? due[0].id : "all", due);
   }
   // Limit concurrent handshakes, not the number of accounts served in one tick.
@@ -624,7 +617,7 @@ export function createScheduler({
           plan,
           upcoming:
             plan.enabled && timetable.ready()
-              ? timetable.select(r.id, plan, locks).upcoming
+              ? timetable.select(r.id, plan).upcoming
               : {},
           connection,
           view: view?.day === day ? view : null,

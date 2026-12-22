@@ -172,18 +172,13 @@ export function buildCalendar(raw, now) {
   return slots.sort((a, b) => a.at - b.at);
 }
 
-export function selectSchedule(calendar, plan, now, marks = {}, locks = {}) {
+export function selectSchedule(calendar, plan, now, marks = {}) {
   const due = new Map();
   const upcoming = {};
   if (plan.enabled)
     for (const slot of calendar) {
       const { id, at, until, weekday } = slot;
-      if (
-        until <= now ||
-        at <= (marks[id] ?? 0) ||
-        locks[id] ||
-        !allowed(plan, id)
-      )
+      if (until <= now || at <= (marks[id] ?? 0) || !allowed(plan, id))
         continue;
       if (
         weeklyIds.includes(id) &&
@@ -196,12 +191,7 @@ export function selectSchedule(calendar, plan, now, marks = {}, locks = {}) {
     }
   // These follow-up claims are part of the triggering task, not extra runs.
   function follow(id, at) {
-    if (
-      at &&
-      !locks[id] &&
-      allowed(plan, id) &&
-      (!upcoming[id] || at < upcoming[id])
-    )
+    if (at && allowed(plan, id) && (!upcoming[id] || at < upcoming[id]))
       upcoming[id] = at;
   }
   for (const { id } of goals) {

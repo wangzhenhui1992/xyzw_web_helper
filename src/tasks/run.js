@@ -324,7 +324,18 @@ export async function runPlan({
   }
   await read();
   if (mode === "sync") return { view, results };
-  if (view.locks[mode]) {
+  if (selected) {
+    // One verified read covers every due slot for this role. Record locked
+    // slots now so a later failure cannot replay them during this window.
+    for (const [id, until] of selected) {
+      if (!view.locks[id] || until <= now() || !allowed(plan, id)) continue;
+      onStart(id);
+      results[id] = { status: "skipped", note: `本轮跳过 · ${view.locks[id]}` };
+      selected.delete(id);
+    }
+    if (Object.keys(results).length) report(view, results);
+    if (!selected.size) return { view, results };
+  } else if (view.locks[mode]) {
     results[mode] = { status: "skipped", note: view.locks[mode] };
     report(view, results);
     return { view, results };
