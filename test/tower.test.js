@@ -52,7 +52,7 @@ test("普通塔只读核对按十层一章计算进度，不触发领奖或战�
   assert.deepEqual(calls, []);
 });
 
-test("普通塔每轮只打一次，通关后按角色回读领取正确章奖，最后一章也能领取", async () => {
+test("普通塔到顶后不再消耗，通关后按角色回读领取正确章奖，最后一章也能领取", async () => {
   const { role, run, calls } = fixture();
   role.tower = { id: 19, energy: 1, reward: { 1: true } };
   const result = await run();
@@ -74,23 +74,109 @@ test("普通塔每轮只打一次，通关后按角色回读领取正确章奖�
   assert.deepEqual(calls, []);
 });
 
-test("普通塔先领上座塔奖励，再按实有鱼干打一层，超过自然恢复上限也可用", async () => {
+test("普通塔先领章节补给，超过恢复上限后仍继续，打到塔顶领取末章奖", async () => {
   const { role, run, calls } = fixture();
   role.tower = { id: 10, energy: 2, reward: {} };
   const result = await run();
   assert.equal(result.status, "completed");
   assert.deepEqual(result.tower, {
-    cleared: 11,
+    cleared: 20,
     total: 20,
     pending: 0,
-    energy: 11,
+    energy: 12,
   });
-  assert.deepEqual(calls, [
-    ["tower_claimreward", { rewardId: 1 }],
-    ["read"],
-    ["fight_starttower", { battleVersion: 123 }],
-    ["read"],
-  ]);
+  assert.deepEqual(
+    calls.filter(([cmd]) => cmd === "tower_claimreward"),
+    [
+      ["tower_claimreward", { rewardId: 1 }],
+      ["tower_claimreward", { rewardId: 2 }],
+    ],
+  );
+  assert.equal(calls.filter(([cmd]) => cmd === "fight_starttower").length, 10);
+  assert.equal(calls.filter(([cmd]) => cmd === "read").length, 12);
+});
+
+test("确认扣费的连败继续打同层，连续使用超过十条鱼干直至余额为零", async () => {
+  const { role, run, calls } = fixture();
+  role.tower = { id: 4, energy: 14, reward: {} };
+  let fights = 0;
+  const result = await run({
+    write: async (cmd) => {
+      assert.equal(cmd, "fight_starttower");
+      fights++;
+      role.tower.energy--;
+      return { battleData: { result: { sponsor: { ext: { curHP: 0 } } } } };
+    },
+  });
+  assert.equal(fights, 14);
+  assert.equal(calls.length, 14);
+  assert.equal(result.status, "completed");
+  assert.match(result.reason, /14 场/);
+  assert.deepEqual(result.tower, {
+    cleared: 4,
+    energy: 0,
+    pending: 0,
+    total: 20,
+  });
+});
+
+test("通关补给无论战后还是领奖后到账均使用，连胜转连败也用到零", async () => {
+  for (const atBattle of [true, false]) {
+    const { role, run } = fixture();
+    let fights = 0;
+    let claims = 0;
+    const result = await run({
+      write: async (cmd) => {
+        if (cmd === "tower_claimreward") {
+          claims++;
+          role.tower.reward[1] = true;
+          if (!atBattle) role.tower.energy += 10;
+          return {};
+        }
+        assert.equal(cmd, "fight_starttower");
+        const win = ++fights <= 4;
+        role.tower.energy--;
+        if (win) role.tower.id++;
+        if (fights === 1 && atBattle) role.tower.energy += 10;
+        return {
+          battleData: { result: { sponsor: { ext: { curHP: win ? 50 : 0 } } } },
+        };
+      },
+    });
+    assert.equal(fights, 11);
+    assert.equal(claims, 1);
+    assert.equal(result.tower.energy, 0);
+    assert.equal(result.tower.cleared, 13);
+    assert.match(result.reason, /11 场/);
+  }
+});
+
+test("鱼干扣除异常、异常补给和同章重复补给均不继续", async () => {
+  for (const [hp, energy, bonus] of [
+    [0, 1, 0],
+    [0, 2, 0],
+    [1, 3, 0],
+    [1, 10, 10],
+    [1, 0, 20],
+  ]) {
+    const { role, run } = fixture();
+    let fights = 0;
+    const result = await run({
+      write: async (cmd) => {
+        if (cmd === "tower_claimreward") {
+          role.tower.reward[1] = true;
+          role.tower.energy += bonus;
+          return {};
+        }
+        assert.equal(++fights, 1);
+        if (hp) role.tower.id++;
+        role.tower.energy = energy;
+        return { battleData: { result: { sponsor: { ext: { curHP: hp } } } } };
+      },
+    });
+    assert.equal(result.status, "deferred");
+    assert.equal(fights, 1);
+  }
 });
 
 test("普通塔挑战和领奖各自授权，未领上座塔奖不继续挑战，零鱼干也能只领奖", async () => {
@@ -180,7 +266,7 @@ test("普通塔未开启、无鱼干、状态或配置不可信时禁止战斗",
 
 test("普通塔失败或战斗回读无法证实只前进一层时，停止且不补发战斗或领奖", async () => {
   for (const [hp, id, status] of [
-    [0, 9, "skipped"],
+    [0, 9, "deferred"],
     [10, 9, "deferred"],
     [10, 11, "deferred"],
     [0, 10, "deferred"],

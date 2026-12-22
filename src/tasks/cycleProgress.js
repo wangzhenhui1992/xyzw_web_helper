@@ -113,6 +113,7 @@ function state(row, id, now) {
       available: true,
     };
   const fields = {
+    running: ["执行中", "info"],
     claimable: ["可领取", "warn"],
     completed: ["已核实", "good"],
     deferred: ["待核实", "bad"],

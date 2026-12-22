@@ -51,7 +51,7 @@ const positiveId = (id) =>
   (typeof id === "string" || Number.isSafeInteger(id));
 
 export class TaskError extends Error {}
-class BudgetExhausted extends TaskError {}
+class StepDeferred extends TaskError {}
 
 // Never persist raw WebSocket errors, server hints or connection URLs in role history.
 export function taskFailure(error) {
@@ -136,6 +136,7 @@ export async function runPlan({
   scheduled = false,
   slots,
   onStart = () => {},
+  yieldTurn,
   previous,
   roleId,
   config: raw,
@@ -250,11 +251,13 @@ export async function runPlan({
     // Both ordinary tower actions update the same column.
     const column = id === "tower" ? "tower-rewards" : id;
     if (trackingIds.includes(column) || id === "pass-weekly") {
-      if (status === "running") delete view.passes[column];
+      if (status === "running" && !details.tower) delete view.passes[column];
       else
         view.passes[column] = {
           status:
-            details.tower?.pending && status !== "deferred"
+            details.tower?.pending &&
+            status !== "deferred" &&
+            status !== "running"
               ? "claimable"
               : status,
           ...(details.tower ? { tower: details.tower } : {}),
@@ -273,9 +276,13 @@ export async function runPlan({
     try {
       await execute();
     } catch (error) {
-      if (error instanceof BudgetExhausted)
-        return result(id, "deferred", error.message);
-      result(id, "deferred", taskFailure(error));
+      const latest =
+        id === "tower" ? view.passes["tower-rewards"]?.tower : undefined;
+      const note = latest
+        ? `${results[id].note} · ${taskFailure(error)}`
+        : taskFailure(error);
+      result(id, "deferred", note, { tower: latest });
+      if (error instanceof StepDeferred) return;
       if (
         !Number.isSafeInteger(error?.gameCode) ||
         error.gameCode <= 0 ||
@@ -305,7 +312,7 @@ export async function runPlan({
       return false;
     await send(cmd, params, () => {
       if (!reserve(started, key, amount, rule.max))
-        throw new BudgetExhausted("今日授权额度已用完或上次结果待核对");
+        throw new StepDeferred("今日授权额度已用完或上次结果待核对");
     });
     return true;
   }
@@ -576,14 +583,12 @@ export async function runPlan({
           battleVersion: session.battleVersion,
           challenge,
           claim,
+          yieldTurn,
+          onProgress: (tower, note) => result(id, "running", note, { tower }),
           write: (cmd, args) =>
             write(cmd, args, () => {
-              if (
-                cmd === "fight_starttower" &&
-                selected &&
-                !(selected.get("tower") > now())
-              )
-                throw new TaskError("咸将塔本轮挑战时段已结束");
+              if (challenge && selected && !(selected.get("tower") > now()))
+                throw new StepDeferred("咸将塔本轮挑战时段已结束");
             }),
         });
         return result(id, outcome.status, outcome.reason, outcome);

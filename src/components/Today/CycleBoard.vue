@@ -29,7 +29,7 @@
         挑战仅限后台托管角色。本机可同步进度和领取章节奖励。
       </p>
       <p v-else-if="challengeEnabled" class="muted">
-        每次挑战消耗 1 份小鱼干，包含已有补给。不购买，不换阵。
+        {{ towerRoundNotice }}
       </p>
     </template>
     <p v-else class="muted">{{ column.note }}</p>
@@ -76,7 +76,7 @@
               :disabled="blocked"
               @click="emit('run', [row], column.tower.challenge)"
             >
-              挑战一次
+              挑战一轮
             </button>
             <button v-else class="text-btn" @click="emit('plan')">
               设置挑战
@@ -189,7 +189,7 @@
 <script setup>
 import { computed } from "vue";
 import { useWorkspaceRef } from "@/persistence/store";
-import { catalog, cycleWindow } from "@/tasks/catalog";
+import { catalog, cycleWindow, towerRoundNotice } from "@/tasks/catalog";
 import { shortTime } from "@/tasks/contestTimes";
 import { canRunCycle, cycleCell } from "@/tasks/cycleProgress";
 import { gameTime, weekStart } from "@/tasks/plan";

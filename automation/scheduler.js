@@ -292,6 +292,7 @@ export function createScheduler({
     const job = jobs.get(id);
     if (job) {
       job.cancelled = true;
+      job.resume?.();
       job.controller.abort();
       if (job.persistent) links.release(id);
       else job.session?.close();
@@ -407,6 +408,20 @@ export function createScheduler({
         mode,
         scheduled: Boolean(job.slot),
         slots: job.slot,
+        yieldTurn: async () => {
+          check();
+          if (jobs.size === 1) return false;
+          // Retain the same run, connection and slot while another role
+          // gets a turn. No duplicate enqueue or parallel game writes.
+          jobs.delete(id);
+          jobs.set(id, job);
+          const turn = Promise.withResolvers();
+          job.resume = turn.resolve;
+          job.paused.resolve();
+          await turn.promise;
+          check();
+          return true;
+        },
         onStart: (task) => {
           check();
           // Persist before any write, including writes with a lost response.
@@ -463,7 +478,14 @@ export function createScheduler({
     if (active) return;
     active = true;
     try {
-      while (jobs.size) await perform(jobs.values().next().value);
+      while (jobs.size) {
+        const job = jobs.values().next().value;
+        job.paused = Promise.withResolvers();
+        job.done ??= perform(job);
+        job.resume?.();
+        job.resume = null;
+        await Promise.race([job.done, job.paused.promise]);
+      }
     } finally {
       active = false;
     }

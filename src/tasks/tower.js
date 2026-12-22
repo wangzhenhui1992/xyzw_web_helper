@@ -71,6 +71,8 @@ export async function runTower({
   battleVersion,
   challenge,
   claim,
+  onProgress,
+  yieldTurn,
 }) {
   const rules = towerRules(config);
   if (!rules || !count(role?.levelId))
@@ -87,54 +89,87 @@ export async function runTower({
   if (challenge !== true && claim !== true)
     return result("skipped", "已核对咸将塔进度");
 
-  // A missing confirmation always ends this run.
-  let claimed;
-  async function claimChapter() {
-    const rewardId = state.chapter;
-    await write("tower_claimreward", { rewardId });
+  let fights = 0;
+  let wins = 0;
+  let claims = 0;
+  let supplied = false;
+  const tally = () =>
+    [
+      fights && `挑战 ${fights} 场，通过 ${wins} 层`,
+      claims && `已领 ${claims} 份章奖`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  const done = (reason) =>
+    result(
+      fights || claims ? "completed" : "skipped",
+      [tally(), reason].filter(Boolean).join(" · "),
+    );
+  const defer = (reason) =>
+    result("deferred", [tally(), reason].filter(Boolean).join(" · "));
+  const report = () => onProgress?.(state.tower, tally());
+
+  // Confirm every charge. A defeat must reduce the balance, and a win
+  // must advance exactly one floor. No loop waits for regeneration.
+  while (true) {
+    if (state.tower.pending) {
+      if (claim !== true) return done("有待领章奖，暂停挑战");
+      const rewardId = state.chapter;
+      const energy = state.tower.energy;
+      await write("tower_claimreward", { rewardId });
+      state = progress(await readRole(), rules, now);
+      if (!state || state.tower.cleared !== rewardId * 10 || !state.claimed)
+        return defer("咸将塔章奖领取待确认");
+      claims++;
+      const gain = state.tower.energy - energy;
+      if (gain !== 0 && (supplied || gain !== 10))
+        return defer("章奖补给数量待确认，已停止");
+      report();
+    }
+    if (state.tower.cleared === rules.total) return done("已全部通关");
+    if (challenge !== true) return done(claims ? "" : "暂无待领章奖");
+    if (!state.tower.energy)
+      return done(fights ? "小鱼干已用完" : "小鱼干不足，等待恢复");
+    if (
+      !count(battleVersion) ||
+      !battleVersion ||
+      config.ConstantConf?.towerEnergyMax !== 10 ||
+      config.ConstantConf.towerEnergyUp !== 1800
+    )
+      return defer("战斗版本或鱼干恢复规则待核对");
+
+    if (fights && fights % 5 === 0 && (await yieldTurn?.())) {
+      const previous = state;
+      state = progress(await readRole(), rules, now);
+      if (
+        !state ||
+        state.tower.cleared !== previous.tower.cleared ||
+        state.claimed !== previous.claimed ||
+        state.tower.energy !== previous.tower.energy
+      )
+        return defer("轮转期间塔进度或鱼干发生变化，已停止");
+    }
+    const before = state;
+    const battle = await write("fight_starttower", { battleVersion });
+    const hp = battle?.battleData?.result?.sponsor?.ext?.curHP;
     state = progress(await readRole(), rules, now);
-    if (!state || state.tower.cleared !== rewardId * 10 || !state.claimed)
-      return false;
-    claimed = rewardId;
-    return true;
+    if (
+      !state ||
+      !Number.isFinite(hp) ||
+      hp < 0 ||
+      state.tower.cleared !== before.tower.cleared + Number(hp > 0)
+    )
+      return defer("本层战斗结果待确认，已停止");
+    if (state.chapter === before.chapter && before.claimed && !state.claimed)
+      return defer("历史章奖记录变化，请重新同步");
+
+    // Ten bonus fish can arrive with the clear or with the subsequent
+    // reward, never both. Continue from the observed balance in either case.
+    const net = state.tower.energy - before.tower.energy;
+    supplied = state.chapter === before.chapter + 1 && net === 9;
+    if (net !== -1 && !supplied) return defer("小鱼干消耗待确认，已停止");
+    fights++;
+    if (hp > 0) wins++;
+    report();
   }
-  if (claim === true && state.tower.pending && !(await claimChapter()))
-    return result("deferred", "咸将塔章奖领取待确认");
-  const stop = (note) =>
-    claimed
-      ? result("completed", `已领第 ${claimed} 章奖励 · ${note}`)
-      : result("skipped", note);
-  if (state.tower.pending) return stop("有待领章奖，暂停挑战");
-  if (state.tower.cleared === rules.total) return stop("已全部通关");
-  if (challenge !== true) return stop("暂无待领章奖");
-  if (!state.tower.energy) return stop("小鱼干不足，等待恢复");
-  // Ten is the natural regeneration cap, not an upper bound on the
-  // balance after collecting a chapter. Never buy energy or switch teams.
-  if (
-    !count(battleVersion) ||
-    !battleVersion ||
-    config.ConstantConf?.towerEnergyMax !== 10 ||
-    config.ConstantConf.towerEnergyUp !== 1800
-  )
-    return result("deferred", "战斗版本或鱼干恢复规则待核对");
-  const before = state;
-  const battle = await write("fight_starttower", { battleVersion });
-  const hp = battle?.battleData?.result?.sponsor?.ext?.curHP;
-  state = progress(await readRole(), rules, now);
-  if (hp === 0 && state?.tower.cleared === before.tower.cleared)
-    return stop("未通过，本轮停止挑战");
-  if (
-    !Number.isFinite(hp) ||
-    hp <= 0 ||
-    state?.tower.cleared !== before.tower.cleared + 1
-  )
-    return result("deferred", "本层战斗结果待确认，已停止");
-  if (state.chapter === before.chapter && before.claimed && !state.claimed)
-    return result("deferred", "历史章奖记录变化，请重新同步");
-  if (claim === true && state.tower.pending && !(await claimChapter()))
-    return result("deferred", "已通过一层，章奖领取待确认");
-  return result(
-    "completed",
-    claimed ? `已通过一层 · 已领第 ${claimed} 章奖励` : "已通过一层",
-  );
 }

@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { gameDay } from "../src/tasks/plan.js";
 import { seedGameRoles } from "./helpers/gameRoles.js";
 
-test("双塔在同一行，普通塔挑战单独授权，变异塔仅领奖，手动和批量确认都提示鱼干，领奖与挑战独立", async ({
+test("双塔在同一行，普通塔挑战单独授权，变异塔仅领奖，每小时一轮，手动与批量确认提示用完鱼干，领奖与挑战独立", async ({
   page,
 }) => {
   await seedGameRoles(page);
@@ -47,7 +47,7 @@ test("双塔在同一行，普通塔挑战单独授权，变异塔仅领奖，�
     const upcoming = Object.fromEntries(
       plan.tasks.map((task) => [
         task,
-        now + (task === "tower" ? 10 : 20) * 60000,
+        now + (task === "tower" ? 12 : 20) * 60000,
       ]),
     );
     return route.fulfill({
@@ -70,6 +70,14 @@ test("双塔在同一行，普通塔挑战单独授权，变异塔仅领奖，�
   const button = (name) => page.getByRole("button", { name, exact: true });
   const check = (name) => page.getByRole("checkbox", { name, exact: true });
   const drawer = page.locator(".n-drawer");
+  const expectRound = async (panel) => {
+    await expect(panel).toContainText("每小时第 12 分");
+    await expect(panel).toContainText("用完全部现有小鱼干");
+    await expect(panel).toContainText("本轮获得的补给");
+    await expect(panel).toContainText("战败后确认已扣鱼干仍继续");
+    await expect(panel).toContainText("异常或章节奖无法领取时停止");
+    await expect(panel).toContainText("不购买，不换阵");
+  };
   const close = async () => {
     await page.keyboard.press("Escape");
     await expect(drawer).toHaveCount(0);
@@ -83,7 +91,7 @@ test("双塔在同一行，普通塔挑战单独授权，变异塔仅领奖，�
   await expect(evo).toHaveAttribute("title", /怪异鱼干 3/);
   await expect(button("测试主号 怪异塔任务")).toHaveText("待领");
   await button("测试小号 咸将塔").click();
-  await expect(button("挑战一次")).toHaveCount(0);
+  await expect(button("挑战一轮")).toHaveCount(0);
   await expect(button("领取章节奖励")).toBeVisible();
   await close();
   await normal.click();
@@ -96,6 +104,7 @@ test("双塔在同一行，普通塔挑战单独授权，变异塔仅领奖，�
     .toEqual([{ id: "role-a", mode: "tower-rewards" }]);
   await button("设置挑战").click();
   await expect(check("咸将塔挑战")).not.toBeChecked();
+  await expectRound(drawer);
   await expect(check("变异咸将塔挑战")).toHaveCount(0);
   await check("咸将塔挑战").check();
   await button("保存计划").click();
@@ -106,9 +115,9 @@ test("双塔在同一行，普通塔挑战单独授权，变异塔仅领奖，�
   expect(plan.tasks).toContain("evo-tower-rewards");
   expect(plan.spend).toEqual([]);
   await normal.click();
-  await expect(drawer).toContainText(/下次挑战.*15:10/);
-  await button("挑战一次").click();
-  await expect(page.locator(".n-dialog")).toContainText("小鱼干");
+  await expect(drawer).toContainText(/下次挑战.*15:12/);
+  await button("挑战一轮").click();
+  await expectRound(page.locator(".n-dialog"));
   await expect(page.locator(".n-dialog")).not.toContainText("不使用库存道具");
   await button("确认执行").click();
   await expect
@@ -118,7 +127,7 @@ test("双塔在同一行，普通塔挑战单独授权，变异塔仅领奖，�
   await evo.click();
   await expect(drawer).toContainText("请在游戏内挑战");
   await expect(button("设置挑战")).toHaveCount(0);
-  await expect(button("挑战一次")).toHaveCount(0);
+  await expect(button("挑战一轮")).toHaveCount(0);
   await button("领取章节奖励").click();
   await button("确认执行").click();
   await expect
@@ -127,12 +136,13 @@ test("双塔在同一行，普通塔挑战单独授权，变异塔仅领奖，�
   await close();
   await check("选择 测试主号").check();
   await button("补做所选 (1)").click();
-  await expect(page.locator(".n-dialog")).toContainText("小鱼干");
+  await expectRound(page.locator(".n-dialog"));
   await expect(page.locator(".n-dialog")).not.toContainText("怪异鱼干");
   await button("取消").click();
   await expect(page.locator(".n-dialog")).toHaveCount(0);
   await button("只领奖").click();
   await expect(page.locator(".n-dialog")).toContainText("跳过战斗");
+  await expect(page.locator(".n-dialog")).not.toContainText("小鱼干");
   await button("确认执行").click();
   await expect
     .poll(() => requests.at(-1))

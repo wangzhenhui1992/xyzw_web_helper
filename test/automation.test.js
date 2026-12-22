@@ -1959,13 +1959,14 @@ test("双塔同步与补领各自记录已通关、待领章节，不能连带�
   assert(!calls.some(({ cmd }) => /fight|buyenergy/.test(cmd)));
 });
 
-test("排程按项执行，普通塔独立挑战只用当前角色的一条鱼干，过章按授权回读领奖", async () => {
+test("排程按项执行，普通塔挑战仅使用当前角色的鱼干，过章按授权回读领奖", async () => {
   const { role, run, count, calls } = addTowers(fixture());
   const plan = { ...defaults(), tasks: ["tower", "tower-rewards"] };
   const slot = (id) => ({ id, at: morning - 60000, until: morning + 60000 });
   await run({ plan, slots: [slot("tower-rewards")], scheduled: true });
   assert.equal(count("fight_starttower"), 0);
-  role.tower.id = 19;
+  role.tower.id = 16;
+  role.tower.energy = 4;
   const seen = [];
   const { view } = await run({
     plan,
@@ -1974,7 +1975,7 @@ test("排程按项执行，普通塔独立挑战只用当前角色的一条鱼�
     onStart: (id) => seen.push(id),
   });
   assert.deepEqual(seen.sort(), plan.tasks);
-  assert.equal(count("fight_starttower"), 1);
+  assert.equal(count("fight_starttower"), 4);
   assert.deepEqual(calls.find((t) => t.cmd === "fight_starttower").data, {
     battleVersion: 123,
   });
@@ -1992,7 +1993,7 @@ test("排程按项执行，普通塔独立挑战只用当前角色的一条鱼�
   });
   assert.equal(challenge.view.passes["tower-rewards"].tower.pending, 1);
   assert.equal(count("tower_claimreward"), 2);
-  assert.equal(count("fight_starttower"), 2);
+  assert.equal(count("fight_starttower"), 5);
   assert(!calls.some(({ cmd }) => /buyenergy|evotower/.test(cmd)));
 });
 
@@ -2000,18 +2001,17 @@ test("普通塔发送前错过挑战时段时不扣鱼干", async () => {
   const { role, run, count } = addTowers(fixture());
   role.tower.id = 9;
   let now = morning;
-  await assert.rejects(
-    run({
-      plan: { ...defaults(), tasks: ["tower"] },
-      scheduled: true,
-      slots: [{ id: "tower", until: morning + 500 }],
-      now: () => now,
-      sleep: async (n) => {
-        now += n;
-      },
-    }),
-    /时段/,
-  );
+  const { results } = await run({
+    plan: { ...defaults(), tasks: ["tower"] },
+    scheduled: true,
+    slots: [{ id: "tower", until: morning + 500 }],
+    now: () => now,
+    sleep: async (n) => {
+      now += n;
+    },
+  });
+  assert.equal(results.tower.status, "deferred");
+  assert.match(results.tower.note, /时段/);
   assert.equal(count("fight_starttower"), 0);
 });
 
@@ -2138,4 +2138,74 @@ test("连接核验会修正旧快照里多章待领的普通塔，不发送任�
     0,
   );
   assert.equal(count("tower_claimreward") + count("fight_starttower"), 0);
+});
+
+test("托管中途截止保留已打层数，后续到期任务仍可执行", async () => {
+  const { role, run, count } = addTowers(fixture());
+  role.tower = { id: 0, energy: 5, reward: {} };
+  let now = morning;
+  const { results, view } = await run({
+    scheduled: true,
+    plan: { ...defaults(), tasks: ["tower", "evo-tower-rewards"] },
+    slots: [
+      { id: "tower", until: morning + 3000 },
+      { id: "evo-tower-rewards", until: morning + 60000 },
+    ],
+    now: () => now,
+    sleep: async (n) => {
+      now += n;
+    },
+  });
+  assert.equal(count("fight_starttower"), 1);
+  assert.equal(results.tower.status, "deferred");
+  assert.equal(view.passes["tower-rewards"].tower.cleared, 1);
+  assert.equal(count("evotower_claimreward"), 1);
+});
+
+test("单项手动和一键补做均逐场回读余额，实时展示本轮进度", async () => {
+  for (const mode of ["tower", "all"]) {
+    const { role, run, count } = addTowers(fixture());
+    role.tower = { id: 0, energy: 3, reward: {} };
+    const steps = new Set();
+    const { results } = await run({
+      plan: { ...defaults(), tasks: ["tower"] },
+      mode,
+      report: (view, res) => {
+        const energy = view.passes?.["tower-rewards"]?.tower?.energy;
+        if (res.tower?.status === "running" && energy !== undefined)
+          steps.add(energy);
+      },
+    });
+    assert.equal(count("fight_starttower"), 3);
+    assert(steps.has(2) && steps.has(1));
+    assert.match(results.tower.note, /3 场/);
+  }
+});
+
+test("普通塔中途限流不重发，保留最后一场已核实的进度", async () => {
+  const { session, role, run } = addTowers(fixture());
+  role.tower = { id: 0, energy: 8, reward: {} };
+  let attempts = 0;
+  let latest;
+  const send = session.send;
+  session.send = async (cmd, args) => {
+    if (cmd === "fight_starttower" && ++attempts === 3)
+      throw Object.assign(new Error("busy"), { gameCode: 200400 });
+    return send(cmd, args);
+  };
+  await assert.rejects(
+    run({
+      mode: "tower",
+      plan: { ...defaults(), tasks: ["tower"] },
+      report: (view) => {
+        latest = view.passes["tower-rewards"];
+      },
+    }),
+    { gameCode: 200400 },
+  );
+  assert.equal(attempts, 3);
+  assert.equal(latest.status, "deferred");
+  assert.equal(latest.tower.cleared, 2);
+  assert.equal(latest.tower.energy, 6);
+  assert.match(latest.note, /挑战 2 场.*200400/);
 });

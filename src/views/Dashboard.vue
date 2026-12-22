@@ -700,6 +700,7 @@ import RolePlan from "@/components/Today/RolePlan.vue";
 import TaskCatalog from "@/components/Today/TaskCatalog.vue";
 import { goalState, useToday } from "@/composables/useToday";
 import { useTokenStore } from "@/stores/tokenStore";
+import { towerRoundNotice } from "@/tasks/catalog";
 import {
   canRunCycle,
   cycleCell,
@@ -1019,7 +1020,7 @@ function confirmRun(list, mode) {
         ? "自动领取已启用的达标奖励。"
         : "") +
     (climbers.length
-      ? `咸将塔挑战（${climbers.map((r) => r.name).join("、")}）每人最多 1 次，每次消耗 1 份现有小鱼干，含已有补给，无法区分来源。不购买，不换阵。`
+      ? `咸将塔挑战（${climbers.map((r) => r.name).join("、")}）。${towerRoundNotice}`
       : "") +
     (doing("camp-attack")
       ? "将按角色设置进行篝火挑战，最多 10 次或 3 胜，本机角色用阵容 1。"

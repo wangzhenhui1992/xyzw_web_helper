@@ -101,15 +101,11 @@ export function buildCalendar(raw, now) {
     }
     for (let t = time("00:42"); t < tomorrow; t += 4 * 60 * MINUTE)
       add("tower-rewards", t);
-    // Reserve a gap before the next round. Never drain a backlog of fish.
+    // One round per hour, even though a fish regenerates every 30 minutes.
+    // Leave five minutes between rounds. add() also clips at game midnight.
     if (arena?.towerEnergyMax === 10 && arena.towerEnergyUp === 1800) {
-      for (
-        let t = time("00:12");
-        t < tomorrow;
-        t += arena.towerEnergyUp * 1000
-      ) {
-        add("tower", t, t + 20 * MINUTE);
-      }
+      for (let t = time("00:12"); t < tomorrow; t += 60 * MINUTE)
+        add("tower", t, t + 55 * MINUTE);
     }
     if (
       draw?.gachaFreeNum === 1 &&

@@ -165,7 +165,7 @@ test("旧的全量执行记录按任务衔接，未执行项与后续场次仍�
   }
 });
 
-test("咸将塔按恢复节奏单场安排，变异塔章奖排除白名单期和寻宝尾期", () => {
+test("咸将塔每小时只安排一轮，变异塔章奖排除白名单期和寻宝尾期", () => {
   const raw = {
     ConstantConf: { towerEnergyMax: 10, towerEnergyUp: 1800 },
     EvoTowerScheduleConf: [
@@ -180,7 +180,11 @@ test("咸将塔按恢复节奏单场安排，变异塔章奖排除白名单期�
   };
   const cal = buildCalendar(raw, zero);
   const list = (id) => cal.filter((s) => s.id === id && s.at < zero + 86400000);
-  assert.equal(list("tower").length, 48);
+  assert.equal(list("tower").length, 24);
+  for (const [hour, slot] of list("tower").entries()) {
+    assert.equal(slot.at, zero + (hour * 60 + 12) * 60000);
+    assert.equal(slot.until, Math.min(slot.at + 55 * 60000, zero + 86400000));
+  }
   assert.equal(list("tower-rewards").length, 6);
   assert(!selectSchedule(cal, plan, at("13:00")).upcoming.tower);
   const p = { ...plan, tasks: ["tower", "tower-rewards"] };
@@ -189,10 +193,10 @@ test("咸将塔按恢复节奏单场安排，变异塔章奖排除白名单期�
   assert.equal(selection.upcoming.tower, at("13:12"));
   assert.equal(
     selectSchedule(cal, p, at("13:15"), { tower: at("13:12") }).upcoming.tower,
-    at("13:42"),
+    at("14:12"),
   );
   assert(
-    !selectSchedule(cal, p, at("13:40")).due.some((s) => s.id === "tower"),
+    !selectSchedule(cal, p, at("14:07")).due.some((s) => s.id === "tower"),
   );
   assert.equal(
     buildCalendar({}, zero).some((s) => s.id === "tower"),

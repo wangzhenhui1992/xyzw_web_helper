@@ -118,10 +118,7 @@
             >{{ nextTime("tower") }}</small
           >
         </label>
-        <p class="muted">
-          每半小时最多挑战 1 次，卡关或结果未确认时本轮停止。每次消耗 1
-          份小鱼干，含已有补给，无法区分来源。不购买，不换阵。
-        </p>
+        <p class="muted">{{ towerRoundNotice }}</p>
         <p class="muted">两塔的章节领奖均可单独开启。变异塔请在游戏内挑战。</p>
         <label class="extra-slot">
           <input
@@ -225,6 +222,7 @@ import { useMessage } from "naive-ui";
 import { computed, ref, watch } from "vue";
 import CampSettingsFields from "@/components/Club/CampSettingsFields.vue";
 import { api, loginAvailable, session } from "@/tasks/api";
+import { towerRoundNotice } from "@/tasks/catalog";
 import {
   allowed,
   costs,
