@@ -156,7 +156,7 @@ test("普通塔未开启、无鱼干、状态或配置不可信时禁止战斗",
       role.tower = { id: 10, energy: 1, reward: { 1: "false" } };
     },
     ({ role }) => {
-      role.tower = { id: 10, energy: 1, reward: { 1: 1797900000 } };
+      role.tower = { id: 10, energy: 1, reward: { 1: 1797900000000 } };
     },
     ({ config }) => {
       delete config.ModuleConf;
@@ -240,4 +240,26 @@ test("普通塔战后历史章奖标记丢失，不重复领取之前的奖励",
   });
   assert.equal(result.status, "deferred");
   assert.deepEqual(calls, [["fight_starttower", { battleVersion: 123 }]]);
+});
+
+test("普通塔的秒级领奖时间是已领凭证，未来标记和毫秒值不作数", async () => {
+  const f = fixture();
+  const at = 1797900000;
+  f.role.tower = { id: 10, energy: 4, reward: { 1: at } };
+  const opts = { now: () => at * 1000, challenge: false };
+  assert.equal((await f.run(opts)).tower.pending, 0);
+  f.role.tower.reward[1] = at + 120;
+  assert.equal((await f.run(opts)).status, "deferred");
+  f.role.tower.reward[1] = at * 1000;
+  assert.equal((await f.run(opts)).status, "deferred");
+  assert.deepEqual(f.calls, []);
+  f.role.tower.reward = {};
+  const receipt = await f.run({
+    ...opts,
+    write: async () => {
+      f.role.tower.reward[1] = at;
+    },
+  });
+  assert.equal(receipt.status, "completed");
+  assert.equal(receipt.tower.pending, 0);
 });

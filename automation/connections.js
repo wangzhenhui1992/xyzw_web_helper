@@ -5,7 +5,7 @@ const retryDelay = 15000;
 const cooldown = 60 * 60 * 1000;
 
 // The scheduler owns the clock. A retry never sleeps in the serial task queue.
-export function createConnections({ db, now, dial }) {
+export function createConnections({ db, now, dial, onVerified }) {
   db.exec(`CREATE TABLE IF NOT EXISTS reconnect(
     id TEXT PRIMARY KEY REFERENCES roles(id) ON DELETE CASCADE,
     failures INTEGER NOT NULL, retryAt INTEGER NOT NULL)`);
@@ -57,6 +57,9 @@ export function createConnections({ db, now, dial }) {
         lost(id, link);
         return null;
       }
+      // Enrich a missing progress cell from this existing read. Loading
+      // optional task config must not delay or invalidate a game connection.
+      void onVerified?.(account, reply.role, current).catch(() => {});
       if (link.attempt) clear.run(id);
       link.attempt = 0;
       return link.session;

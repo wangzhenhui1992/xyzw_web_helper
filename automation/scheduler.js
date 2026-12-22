@@ -17,6 +17,7 @@ import {
   TaskError,
   taskFailure,
 } from "../src/tasks/run.js";
+import { runTower } from "../src/tasks/tower.js";
 import { createConnections } from "./connections.js";
 import { connect } from "./session.js";
 import { createTimetable } from "./timetable.js";
@@ -105,7 +106,7 @@ export function createScheduler({
       undefined,
       signal,
     );
-  const links = createConnections({ db, now, dial });
+  const links = createConnections({ db, now, dial, onVerified: fillTower });
   const timetable = createTimetable(db, configuration, now);
   const planning = new Set();
   const jobs = new Map();
@@ -118,6 +119,53 @@ export function createScheduler({
   const authorizing = new Set();
   let active = false;
   const row = (id) => db.prepare("SELECT * FROM roles WHERE id=?").get(id);
+  // A verified reconnect can fill a missing cell without sending a second
+  // game request or changing the outcome of an earlier task.
+  async function fillTower(account, role, current) {
+    const { id, gameId, plan, view } = account;
+    if (!role?.tower || !view || jobs.has(id)) return;
+    const settings = JSON.parse(plan);
+    if (!settings.enabled || !allowed(settings, "tower-rewards")) return;
+    const at = now();
+    const day = gameDay(at);
+    const previous = JSON.parse(view);
+    const stamp = role.dailyTask?.dailyTime;
+    if (
+      previous?.day !== day ||
+      previous.roleId !== gameId ||
+      previous.passes?.["tower-rewards"]?.tower ||
+      !Number.isSafeInteger(stamp) ||
+      stamp * 1000 > at ||
+      gameDay(stamp * 1000) !== day
+    )
+      return;
+    const { raw } = await configuration();
+    const { tower, reason } = await runTower({
+      role,
+      config: raw,
+      now: () => at,
+      claim: false,
+      challenge: false,
+    });
+    if (
+      !tower ||
+      closed ||
+      !current() ||
+      jobs.has(id) ||
+      day !== gameDay(now())
+    )
+      return;
+    previous.passes ??= {};
+    previous.passes["tower-rewards"] = {
+      at,
+      tower,
+      note: reason,
+      status: tower.pending ? "claimable" : "checked",
+    };
+    db.prepare(
+      "UPDATE roles SET view=? WHERE id=? AND gameId=? AND view=? AND plan=?",
+    ).run(encode(previous), id, gameId, view, plan);
+  }
   function ensureIdle(id) {
     requireValue(
       !jobs.has(id) && !authorizing.has(id),

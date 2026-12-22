@@ -570,6 +570,7 @@ export async function runPlan({
           onStart("tower-rewards");
         const outcome = await runTower({
           role,
+          now,
           readRole: read,
           config: raw,
           battleVersion: session.battleVersion,

@@ -2053,3 +2053,58 @@ test("完整的旧免费托管只升级一次两塔章奖，自定义、暂停�
     db.close();
   }
 });
+
+test("重连验证补齐当天缺失的普通塔进度，不重放任务或多发一次查询", async (t) => {
+  const f = addTowers(backend(t));
+  const { service, role, count, restart } = f;
+  await service.authorize(credentials);
+  service.configure(credentials.id, {
+    ...defaults(),
+    enabled: true,
+    keepOnline: true,
+    tasks: ["tower-rewards"],
+  });
+  delete role.tower.reward;
+  service.tick();
+  await idle(service);
+  const first = service.status();
+  assert.equal(first.roles[0].view.passes["tower-rewards"].status, "deferred");
+  role.tower.reward = { 1: dayStart + 12 };
+  const before = count("role_getroleinfo");
+  const s = restart();
+  s.tick();
+  await idle(s);
+  await setImmediate();
+  const state = s.status();
+  assert.equal(state.roles[0].view.passes["tower-rewards"].tower.pending, 0);
+  assert.equal(state.runs.length, first.runs.length);
+  assert.equal(state.runs[0].status, "partial");
+  assert.equal(count("role_getroleinfo"), before + 1);
+  assert.equal(count("tower_claimreward") + count("fight_starttower"), 0);
+});
+
+test("核验的游戏日不匹配时保留待确认的普通塔记录", async (t) => {
+  const f = addTowers(backend(t));
+  const { service, role, count, restart } = f;
+  await service.authorize(credentials);
+  service.configure(credentials.id, {
+    ...defaults(),
+    enabled: true,
+    keepOnline: true,
+    tasks: ["tower-rewards"],
+  });
+  delete role.tower.reward;
+  service.tick();
+  await idle(service);
+  role.tower.reward = { 1: dayStart - 100 };
+  role.dailyTask.dailyTime -= 86400;
+  const s = restart();
+  s.tick();
+  await idle(s);
+  await setImmediate();
+  assert.equal(
+    s.status().roles[0].view.passes["tower-rewards"].status,
+    "deferred",
+  );
+  assert.equal(count("tower_claimreward") + count("fight_starttower"), 0);
+});

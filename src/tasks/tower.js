@@ -26,7 +26,7 @@ function towerRules(config) {
 
 // Ordinary tower progress comes from role.tower.id. The reward map is
 // independent of the floor count and does not use evoTower.rewardTowerId.
-function progress(role, { unlock, total }) {
+function progress(role, { unlock, total }, now) {
   const { id, energy, reward } = role?.tower ?? {};
   if (
     !count(role?.levelId) ||
@@ -38,11 +38,15 @@ function progress(role, { unlock, total }) {
   )
     return;
   const chapters = Math.floor(id / 10);
+  // Live accounts use server timestamps in seconds for claimed chapters.
+  // Do not treat an arbitrary truthy value as a receipt.
+  const seconds = Math.floor(now() / 1000);
   for (const [key, flag] of Object.entries(reward)) {
+    const receipt = count(flag) && flag >= 1000000000 && flag <= seconds;
     if (
       !/^[1-9]\d*$/.test(key) ||
       Number(key) > total / 10 ||
-      ![true, false, 1, 0].includes(flag) ||
+      (!receipt && ![true, false, 1, 0].includes(flag)) ||
       (flag && Number(key) > chapters)
     )
       return;
@@ -60,6 +64,7 @@ function progress(role, { unlock, total }) {
 export async function runTower({
   role,
   readRole,
+  now = Date.now,
   write,
   config,
   battleVersion,
@@ -71,7 +76,7 @@ export async function runTower({
     return { status: "deferred", reason: "咸将塔配置或主线进度待核对" };
   if (role.levelId < rules.unlock)
     return { status: "skipped", reason: "咸将塔尚未解锁" };
-  let state = progress(role, rules);
+  let state = progress(role, rules, now);
   const result = (status, reason) => ({
     status,
     reason,
@@ -88,7 +93,7 @@ export async function runTower({
     const before = state;
     const rewardId = before.pending[0];
     await write("tower_claimreward", { rewardId });
-    state = progress(await readRole(), rules);
+    state = progress(await readRole(), rules, now);
     if (
       !state ||
       state.tower.cleared !== before.tower.cleared ||
@@ -121,7 +126,7 @@ export async function runTower({
   const before = state.tower.cleared;
   const battle = await write("fight_starttower", { battleVersion });
   const hp = battle?.battleData?.result?.sponsor?.ext?.curHP;
-  state = progress(await readRole(), rules);
+  state = progress(await readRole(), rules, now);
   if (hp === 0 && state?.tower.cleared === before)
     return stop("未通过，本轮停止挑战");
   if (!Number.isFinite(hp) || hp <= 0 || state?.tower.cleared !== before + 1)
