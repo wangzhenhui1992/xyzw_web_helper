@@ -51,13 +51,14 @@ function progress(role, { unlock, total }, now) {
     )
       return;
   }
-  const pending = [];
-  for (let i = 1; i <= chapters; i++) {
-    if (!reward[i]) pending.push(i);
-  }
+  // The game only returns a short reward history. Entering the next
+  // chapter requires claiming the previous one (game code 1500040).
+  const claimed = !!reward[chapters];
+  const pending = Number(id > 0 && id % 10 === 0 && !claimed);
   return {
-    tower: { cleared: id, energy, pending: pending.length, total },
-    pending,
+    tower: { cleared: id, energy, pending, total },
+    chapter: chapters,
+    claimed,
   };
 }
 
@@ -86,20 +87,13 @@ export async function runTower({
   if (challenge !== true && claim !== true)
     return result("skipped", "已核对咸将塔进度");
 
-  // Claim at most one outstanding chapter before fighting, and one just
-  // cleared afterwards. A missing confirmation always ends this run.
+  // A missing confirmation always ends this run.
   let claimed;
   async function claimChapter() {
-    const before = state;
-    const rewardId = before.pending[0];
+    const rewardId = state.chapter;
     await write("tower_claimreward", { rewardId });
     state = progress(await readRole(), rules, now);
-    if (
-      !state ||
-      state.tower.cleared !== before.tower.cleared ||
-      state.pending.some((id, index) => id !== before.pending[index + 1]) ||
-      state.tower.pending !== before.tower.pending - 1
-    )
+    if (!state || state.tower.cleared !== rewardId * 10 || !state.claimed)
       return false;
     claimed = rewardId;
     return true;
@@ -123,16 +117,19 @@ export async function runTower({
     config.ConstantConf.towerEnergyUp !== 1800
   )
     return result("deferred", "战斗版本或鱼干恢复规则待核对");
-  const before = state.tower.cleared;
+  const before = state;
   const battle = await write("fight_starttower", { battleVersion });
   const hp = battle?.battleData?.result?.sponsor?.ext?.curHP;
   state = progress(await readRole(), rules, now);
-  if (hp === 0 && state?.tower.cleared === before)
+  if (hp === 0 && state?.tower.cleared === before.tower.cleared)
     return stop("未通过，本轮停止挑战");
-  if (!Number.isFinite(hp) || hp <= 0 || state?.tower.cleared !== before + 1)
+  if (
+    !Number.isFinite(hp) ||
+    hp <= 0 ||
+    state?.tower.cleared !== before.tower.cleared + 1
+  )
     return result("deferred", "本层战斗结果待确认，已停止");
-  // Only an exact chapter boundary can add a new claimable reward.
-  if (state.pending.some((id) => id * 10 !== state.tower.cleared))
+  if (state.chapter === before.chapter && before.claimed && !state.claimed)
     return result("deferred", "历史章奖记录变化，请重新同步");
   if (claim === true && state.tower.pending && !(await claimChapter()))
     return result("deferred", "已通过一层，章奖领取待确认");

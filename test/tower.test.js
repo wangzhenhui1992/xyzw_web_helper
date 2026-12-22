@@ -111,7 +111,7 @@ test("普通塔挑战和领奖各自授权，未领上座塔奖不继续挑战�
   assert.deepEqual(calls, [["tower_claimreward", { rewardId: 1 }], ["read"]]);
 });
 
-test("普通塔从第 0 层开始不会领第 0 章，旧章奖每轮只补一章", async () => {
+test("普通塔从第 0 层开始不会领第 0 章，通关只核对最后一章", async () => {
   const { role, run, calls } = fixture();
   role.tower.id = 0;
   const first = await run();
@@ -122,8 +122,8 @@ test("普通塔从第 0 层开始不会领第 0 章，旧章奖每轮只补一�
   ]);
   calls.length = 0;
   role.tower.id = 20;
-  assert.equal((await run()).tower.pending, 1);
-  assert.deepEqual(calls, [["tower_claimreward", { rewardId: 1 }], ["read"]]);
+  assert.equal((await run()).tower.pending, 0);
+  assert.deepEqual(calls, [["tower_claimreward", { rewardId: 2 }], ["read"]]);
 });
 
 test("普通塔未开启、无鱼干、状态或配置不可信时禁止战斗", async () => {
@@ -262,4 +262,34 @@ test("普通塔的秒级领奖时间是已领凭证，未来标记和毫秒值�
   });
   assert.equal(receipt.status, "completed");
   assert.equal(receipt.tower.pending, 0);
+});
+
+test("高层普通塔只返回几条领奖记录时不追领历史章节", async () => {
+  const f = fixture();
+  f.config.TowerReward = Object.fromEntries(
+    Array.from({ length: 450 }, (_, index) => [index + 1, { id: index + 1 }]),
+  );
+  const reward = Object.fromEntries(
+    Array.from({ length: 6 }, (_, i) => [300 - i, 1700000000]),
+  );
+  f.role.tower = { id: 3000, energy: 2, reward };
+  assert.equal((await f.run({ challenge: false })).tower.pending, 0);
+  f.role.tower.id = 3013;
+  assert.equal((await f.run({ challenge: false })).tower.pending, 0);
+  assert.deepEqual(f.calls, []);
+  f.role.tower.id = 3010;
+  const result = await f.run({
+    challenge: false,
+    write: async (cmd, args) => {
+      f.calls.push([cmd, args]);
+      delete reward[295];
+      reward[301] = 1700000100;
+    },
+  });
+  assert.equal(result.status, "completed");
+  assert.equal(result.tower.pending, 0);
+  assert.deepEqual(f.calls, [
+    ["tower_claimreward", { rewardId: 301 }],
+    ["read"],
+  ]);
 });

@@ -119,7 +119,7 @@ export function createScheduler({
   const authorizing = new Set();
   let active = false;
   const row = (id) => db.prepare("SELECT * FROM roles WHERE id=?").get(id);
-  // A verified reconnect can fill a missing cell without sending a second
+  // A verified reconnect can fill a missing or outdated cell without a second
   // game request or changing the outcome of an earlier task.
   async function fillTower(account, role, current) {
     const { id, gameId, plan, view } = account;
@@ -130,10 +130,11 @@ export function createScheduler({
     const day = gameDay(at);
     const previous = JSON.parse(view);
     const stamp = role.dailyTask?.dailyTime;
+    const lastTower = previous?.passes?.["tower-rewards"]?.tower;
     if (
       previous?.day !== day ||
       previous.roleId !== gameId ||
-      previous.passes?.["tower-rewards"]?.tower ||
+      (lastTower && lastTower.pending <= 1) ||
       !Number.isSafeInteger(stamp) ||
       stamp * 1000 > at ||
       gameDay(stamp * 1000) !== day

@@ -2108,3 +2108,34 @@ test("核验的游戏日不匹配时保留待确认的普通塔记录", async (t
   );
   assert.equal(count("tower_claimreward") + count("fight_starttower"), 0);
 });
+
+test("连接核验会修正旧快照里多章待领的普通塔，不发送任何历史领奖", async (t) => {
+  const { role, service, restart, path, count } = addTowers(backend(t));
+  await service.authorize(credentials);
+  service.configure(credentials.id, {
+    ...defaults(),
+    enabled: true,
+    keepOnline: true,
+    tasks: ["tower-rewards"],
+  });
+  role.tower = { id: 20, energy: 3, reward: { 2: dayStart + 1 } };
+  service.tick();
+  await idle(service);
+  const db = new DatabaseSync(path);
+  try {
+    db.exec(
+      `UPDATE roles SET view=json_set(view,'$.passes."tower-rewards".tower.pending',3,'$.passes."tower-rewards".status','claimable')`,
+    );
+  } finally {
+    db.close();
+  }
+  const s = restart();
+  s.tick();
+  await idle(s);
+  await setImmediate();
+  assert.equal(
+    s.status().roles[0].view.passes["tower-rewards"].tower.pending,
+    0,
+  );
+  assert.equal(count("tower_claimreward") + count("fight_starttower"), 0);
+});

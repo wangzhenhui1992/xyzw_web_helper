@@ -26,7 +26,7 @@ test("双塔在同一行，普通塔挑战单独授权，变异塔仅领奖，�
         status: "claimable",
         note: "本期进度已核对",
         at: now,
-        tower: { cleared: 267, energy: 4, pending: 2, total: 4500 },
+        tower: { cleared: 270, energy: 4, pending: 1, total: 4500 },
       },
       "evo-tower-rewards": {
         status: "checked",
@@ -77,7 +77,7 @@ test("双塔在同一行，普通塔挑战单独授权，变异塔仅领奖，�
   await page.goto("/");
   const normal = button("测试主号 咸将塔");
   const evo = button("测试主号 变异咸将塔");
-  await expect(normal).toHaveText("267层");
+  await expect(normal).toHaveText("270层");
   await expect(normal).toHaveAttribute("title", /小鱼干 4/);
   await expect(evo).toHaveText("120层");
   await expect(evo).toHaveAttribute("title", /怪异鱼干 3/);
@@ -87,8 +87,8 @@ test("双塔在同一行，普通塔挑战单独授权，变异塔仅领奖，�
   await expect(button("领取章节奖励")).toBeVisible();
   await close();
   await normal.click();
-  await expect(drawer).toContainText("267 / 4500 层");
-  await expect(drawer).toContainText("待领 2 章");
+  await expect(drawer).toContainText("270 / 4500 层");
+  await expect(drawer).toContainText("待领 1 章");
   await button("领取章节奖励").click();
   await button("确认执行").click();
   await expect
