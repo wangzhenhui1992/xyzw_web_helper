@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as plan from "../src/tasks/plan.js";
+import * as results from "../src/tasks/results.js";
 import * as unlocks from "../src/tasks/unlocks.js";
 import { loadModule } from "./helpers/loadModule.js";
 
@@ -9,6 +10,7 @@ const { taskReview, cycleColumns, cycleCell, canRunCycle } = await loadModule(
   {
     "@/tasks/catalog": { cycleWindow: () => ({}) },
     "@/tasks/plan": plan,
+    "./results.js": results,
     "@/tasks/unlocks.js": unlocks,
   },
 );
@@ -26,7 +28,7 @@ function progress(history, data = {}, busy = false) {
     busy,
     view,
     weekView: view,
-    plan: plan.defaults(),
+    plan: data.plan ?? plan.defaults(),
     managed: true,
   };
   return { ...row, ...taskReview(row, now) };
@@ -176,4 +178,134 @@ test("同步后同项仍可领时保留上次失败，同时展示可领取，�
   assert.match(cell.tip, /回执超时/);
   data.passes.peach.status = "completed";
   assert.equal(progress(history, data).issues.peach, undefined);
+});
+
+test("旧记录把已领、只读和保护跳过移出待确认，明确未执行的项目单列", () => {
+  const old = (note) => outcome("deferred", note);
+  const history = [
+    record("all", "partial", {
+      7: old(
+        "木质宝箱 ×1 · 游戏拒绝请求（400122） · 库存和任务计数未变，已保留额度，本轮不再开箱",
+      ),
+      12: old(
+        "游戏未提供首格位置，未购买。可在托管计划中改选「黑市第 1 件 · 青铜宝箱 ×2」",
+      ),
+      mail: outcome("sent", "请求已返回，到账待核对"),
+      "bottle-auto": old("游戏拒绝请求（2000150）"),
+      "free-fish": old("未确认普通鱼竿库存为零，为避免消耗已暂停"),
+      "genie-fight": old(
+        "魏 16/17、蜀 17/17、吴 14/17、群 17/17 · 今日免费扫荡 4/4 · 每日最多 10 场，剩余挑战次数请在游戏内核对",
+      ),
+      "deep-fight": old(
+        "深海 6/10 · 本周免费扫荡 1/1 · 每周最多 10 场，剩余挑战次数请在游戏内核对",
+      ),
+    }),
+    record(
+      "all",
+      "partial",
+      { study: old("题目与当前官方题库不符，停止答题") },
+      3000,
+    ),
+    {
+      ...record("all", "failed", {}, 6000),
+      note: "操作过快，稍后再试（200400）",
+    },
+    record(
+      "all",
+      "partial",
+      {
+        gift: old("游戏拒绝请求（1000020）"),
+        collection: old("游戏拒绝请求（12000116）"),
+      },
+      8000,
+    ),
+  ];
+  const original = structuredClone(history);
+  const row = progress(history, {
+    plan: { ...plan.defaults(), spend: ["market"] },
+  });
+  assert.deepEqual(Object.keys(row.issues).sort(), ["bottle-auto", "mail"]);
+  assert.deepEqual(Object.keys(row.actions).sort(), ["12", "7", "study"]);
+  assert.match(row.actions[7].note, /400122/);
+  assert.match(row.issues.mail.note, /邮箱/);
+  for (const id of ["gift", "collection", "deep-fight", "genie-fight"])
+    assert.equal(row.latest[id].status, "checked");
+  assert.equal(row.latest["free-fish"].status, "skipped");
+  assert.equal(
+    progress(history, { plan: { ...plan.defaults(), spend: ["market-first"] } })
+      .actions["12"],
+    undefined,
+  );
+  assert.deepEqual(history, original);
+  assert.deepEqual(Object.keys(progress(history.slice(-1)).issues), []);
+});
+
+test("限流只清除有新进展的整轮提示，不清除具体操作未确认或无关失败", () => {
+  const throttle = {
+    ...record("all", "failed"),
+    note: "操作过快，稍后再试（200400）",
+  };
+  assert.ok(progress([throttle]).issues.all);
+  assert.ok(progress([record("sync", "failed", {}, 0), throttle]).issues.all);
+  const later = record("3", "done", { 3: outcome("completed") }, 0);
+  assert.equal(progress([later, throttle]).issues.all, undefined);
+  assert.ok(progress([later, record("all", "failed")]).issues.all);
+  assert.ok(
+    progress([
+      later,
+      { ...throttle, results: { tower: outcome("deferred", throttle.note) } },
+    ]).issues.tower,
+  );
+});
+
+test("保护跳过、首格未买或相同错误码不能掩盖此前未知的写入结果", () => {
+  const history = [
+    record(
+      "all",
+      "partial",
+      {
+        12: outcome("blocked", "未购买"),
+        gift: outcome("skipped", "今日已领奖（1000020）"),
+        collection: outcome("deferred", "游戏拒绝请求（1000020）"),
+        "free-fish": outcome("skipped", "已跳过"),
+        "genie-fight": outcome("deferred", "魏 1/17 · 今日免费扫荡 待核对"),
+      },
+      0,
+    ),
+    record("all", "partial", {
+      12: outcome("deferred", "购买未确认，今日不再购买"),
+      7: outcome("deferred", "游戏拒绝请求（400122）"),
+      gift: outcome("sent"),
+      "free-fish": outcome("deferred", "普通竿库存变化，暂停捕获"),
+    }),
+  ];
+  const row = progress(history);
+  assert.deepEqual(Object.keys(row.issues).sort(), [
+    "12",
+    "7",
+    "collection",
+    "free-fish",
+    "genie-fight",
+  ]);
+  assert.match(row.issues[12].note, /购买未确认/);
+  assert.equal(row.actions[12], undefined);
+});
+
+test("拒绝加入资格与签到预检同时兼容旧批次和活动格，写入后签到待核对仍保留", () => {
+  const camp = outcome("deferred", "游戏拒绝请求（2300070）");
+  const club = outcome("deferred", "签到状态未知");
+  const run = record("all", "partial", { camp, club });
+  const data = { passes: { camp: { ...camp, at: now } } };
+  const row = progress([run], data);
+  assert.deepEqual(Object.keys(row.issues), []);
+  assert.equal(row.passes.camp.status, "skipped");
+  assert.equal(row.passes.camp.at, now);
+  assert.equal(results.reviewRun(run).status, "done");
+  const previous = record(
+    "club",
+    "partial",
+    { club: outcome("deferred", "签到待核对") },
+    3000,
+  );
+  assert.equal(progress([run, previous], data).issues.club.note, "签到待核对");
 });

@@ -186,3 +186,77 @@ test("计划逐项展示授权，开箱范围互斥，黑市单独同意，补�
     await expect(page.locator(".n-drawer")).toHaveCount(0);
   }
 });
+
+test("详情分开需处理和待确认，旧礼包不再告警，查看黑市设置不会替玩家改变授权", async ({
+  page,
+}) => {
+  const role = {
+    plan: { ...defaults(), enabled: true, spend: ["market"] },
+    view: { day, updated: now, states: [], passes: {} },
+  };
+  const runs = [
+    {
+      start: now - 1000,
+      mode: "all",
+      status: "partial",
+      note: "部分项目待确认",
+      results: {
+        12: {
+          status: "deferred",
+          note: "游戏未提供首格位置，未购买。可在托管计划中改选「黑市第 1 件 · 青铜宝箱 ×2」",
+        },
+        mail: { status: "sent", note: "请求已返回，到账待核对" },
+        "free-fish": {
+          status: "deferred",
+          note: "未确认普通鱼竿库存为零，为避免消耗已暂停",
+        },
+      },
+    },
+    {
+      start: now - 4000,
+      mode: "all",
+      status: "failed",
+      results: {},
+      note: "操作过快，稍后再试（200400）",
+    },
+    {
+      start: now - 8000,
+      mode: "all",
+      status: "partial",
+      results: {
+        gift: { status: "deferred", note: "游戏拒绝请求（1000020）" },
+      },
+      note: "部分项目待确认",
+    },
+  ];
+  await dashboard(page, role, runs);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const drawer = page.locator(".n-drawer");
+  await page.getByLabel("筛选角色").selectOption("需处理");
+  await button("详情").click();
+  await expect(drawer.locator(".issues p")).toHaveCount(1);
+  await expect(drawer.locator(".issues")).toContainText("游戏邮箱");
+  await expect(drawer.locator(".review-actions p")).toHaveCount(1);
+  await expect(drawer.locator(".review-actions")).toContainText("未购买");
+  await expect(drawer).not.toContainText("200400");
+  await button("查看黑市设置").click();
+  await expect(drawer.getByText("道具和金砖 · 每日上限")).toBeInViewport();
+  await expect(drawer.getByLabel("授权消耗黑市首格购买")).toBeChecked();
+  await expect(drawer.getByLabel(/授权消耗黑市第 1 件/)).not.toBeChecked();
+  expect(role.plan.spend).toEqual(["market"]);
+  await page.keyboard.press("Escape");
+  await expect(drawer).toHaveCount(0);
+  await button("执行记录").click();
+  const logs = page.locator(".log");
+  await expect(logs.first().locator("summary")).toContainText(
+    "1 项需处理 · 1 项待确认",
+  );
+  await expect(logs.nth(1)).toContainText("200400");
+  await expect(logs.last().locator("summary")).toContainText("本轮核对结束");
+  await logs.last().locator("summary").click();
+  await expect(logs.last()).toContainText("今日已领奖（1000020）");
+  runs.splice(0, 2);
+  await page.reload();
+  await page.getByLabel("筛选角色").selectOption("需处理");
+  await expect(page.locator(".matrix tbody tr")).toHaveCount(0);
+});

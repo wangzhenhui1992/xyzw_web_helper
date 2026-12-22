@@ -18,6 +18,7 @@ import {
   participation,
   weekStart,
 } from "@/tasks/plan.js";
+import { reviewRun, runSummary } from "@/tasks/results.js";
 import { currentStep, runPlan, TaskError, taskFailure } from "@/tasks/run.js";
 import { runWithDailyTaskLock } from "@/utils/dailyTaskState.js";
 
@@ -74,7 +75,7 @@ function roleSchedule(row, now) {
 }
 function roleStatus(
   row,
-  { waiting, busy, blocked, issue, last, unclaimed, done, total, view },
+  { waiting, busy, blocked, issue, action, last, unclaimed, done, total, view },
 ) {
   if (waiting)
     return row.connection.state === "cooldown" ? "重连冷却" : "等待重连";
@@ -82,6 +83,7 @@ function roleStatus(
   if (busy) return last?.status === "running" ? "执行中" : "排队中";
   if (blocked) return "请连接后台";
   if (row.held) return "前台使用中";
+  if (action) return "需处理";
   if (issue) return "待确认";
   if (unclaimed) return "待领取";
   if (view && !total) return "待解锁";
@@ -133,7 +135,7 @@ export function useToday() {
     return [...list.values()].map((row) => {
       const id = row.id;
       const history = runs.value.filter((r) => r.id === id);
-      const last = history[0];
+      const last = history.length ? reviewRun(history[0]) : null;
       const view = row.managed
         ? row.view?.day === day.value
           ? row.view
@@ -155,10 +157,11 @@ export function useToday() {
         weekView?.updated >= weekStart(now.value) ? weekView : null;
       const busy = row.busy || pending.value.has(id);
       const review = taskReview(
-        { history, view, weekView: freshWeek, locks, busy },
+        { history, view, weekView: freshWeek, locks, busy, plan: row.plan },
         now.value,
       );
-      const issue = Object.keys(review.issues).length > 0;
+      const action = Object.keys(review.actions).length > 0;
+      const issue = action || Object.keys(review.issues).length > 0;
       const unclaimed =
         (locks.points
           ? 0
@@ -183,6 +186,7 @@ export function useToday() {
           busy,
           blocked,
           issue,
+          action,
           last,
           unclaimed,
           done,
@@ -297,17 +301,7 @@ export function useToday() {
           },
         }),
       );
-      log.status = Object.values(log.results).some((t) =>
-        ["sent", "deferred"].includes(t.status),
-      )
-        ? "partial"
-        : "done";
-      log.note =
-        log.status === "partial"
-          ? "部分项目待确认"
-          : isSync(mode)
-            ? "进度已同步"
-            : "本轮核对结束";
+      Object.assign(log, runSummary(mode, log.results));
     } catch (e) {
       log.status = pending.value.has(id) ? "failed" : "stopped";
       log.note = taskFailure(e);
@@ -399,7 +393,7 @@ export function useToday() {
   }
   return {
     rows,
-    runs,
+    runs: computed(() => runs.value.map(reviewRun)),
     now,
     day,
     unreachable,

@@ -208,7 +208,7 @@
           <p class="muted">{{ t.note }}</p>
         </template>
       </section>
-      <section>
+      <section ref="spending" tabindex="-1">
         <h3>道具和金砖 · 每日上限</h3>
         <p class="muted">
           开箱和黑市各选一种，切换模式仍共用当天额度。黑市没有返回位置时，只有「黑市第
@@ -299,6 +299,13 @@ const props = defineProps({
   refresh: Function,
 });
 const emit = defineEmits(["saved"]);
+const spending = ref(null);
+defineExpose({
+  showSpending() {
+    spending.value?.focus({ preventScroll: true });
+    spending.value?.scrollIntoView({ block: "start" });
+  },
+});
 const message = useMessage();
 const activities = [...eventIds, "pass-daily", "merge-rewards", "free-events"];
 const daily = options.filter(

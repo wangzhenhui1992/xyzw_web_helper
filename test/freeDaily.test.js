@@ -145,6 +145,46 @@ test("盐罐机器人仅到期后启动，运行中不停止，收罐不依赖�
   assert.equal(calls.length, 3);
 });
 
+test("盐罐收到 2000150 时分开记录启动和收取，回读前后状态且不重试", async () => {
+  for (const stage of ["start", "claim"]) {
+    const { ctx, role, run, now, calls } = fixture();
+    role.dailyTask.complete[14] = -1;
+    let reads = 0;
+    ctx.readRole = async () => {
+      reads++;
+      return structuredClone(role);
+    };
+    ctx.effect = (cmd) => {
+      if (cmd === `bottlehelper_${stage}`)
+        throw Object.assign(new Error("private"), { gameCode: 2000150 });
+      role.bottleHelpers.helperStopTime = now + 28800;
+    };
+    const outcome = await run("bottle-auto");
+    assert.equal(outcome.status, "deferred");
+    assert.match(
+      outcome.reason,
+      stage === "start" ? /启动.*2000150.*停机/ : /收罐.*2000150.*运行中/,
+    );
+    assert.doesNotMatch(outcome.reason, /private|已收取|暂无|已领/);
+    assert.equal(calls.length, stage === "start" ? 1 : 2);
+    assert.equal(reads, calls.length);
+  }
+});
+
+test("盐罐收取被拒后只能核对本次新增日常，不能据此断言奖励到账", async () => {
+  const { ctx, role, run, now, calls } = fixture();
+  role.bottleHelpers.helperStopTime = now + 28800;
+  ctx.effect = () => {
+    role.dailyTask.complete[14] = 1;
+    throw Object.assign(new Error("game"), { gameCode: 2000150 });
+  };
+  const outcome = await run("bottle-auto");
+  assert.equal(outcome.status, "checked");
+  assert.match(outcome.reason, /2000150.*日常.*达标/);
+  assert.doesNotMatch(outcome.reason, /到账|已收取/);
+  assert.deepEqual(calls, [["bottlehelper_claim", {}]]);
+});
+
 test("咸王按轮换出战，不换阵，每日最多发三次，战斗回执缺失立即停止", async () => {
   const { ctx, calls, run } = fixture();
   assert.equal((await run("daily-boss")).status, "deferred");
@@ -234,7 +274,7 @@ test("普通捕获最多尝试首批三次，时间戳不充当已用次数", as
   const { ctx, role, calls, run, monthly } = fixture();
   role.statistics[fish] = day;
   role.statisticsTime[fish] = day;
-  await run("free-fish");
+  assert.equal((await run("free-fish")).status, "skipped");
   role.statistics[fish] = 1;
   role.statisticsTime[fish] = day - 1;
   await run("free-fish");
@@ -250,11 +290,28 @@ test("普通捕获最多尝试首批三次，时间戳不充当已用次数", as
   assert.equal(calls.length, 3);
 });
 
-test("未确认普通竿库存、时间戳或月进度不发起捕获，月进度未增长或跨期不追加", async () => {
-  for (const scenario of ["rod", "timestamp", "month", "unchanged", "rolled"]) {
+test("无法排除用竿时明确跳过，区分有库存、缺少记录和字段冲突", async () => {
+  for (const [item, reason] of [
+    [{ quantity: 4 }, /普通鱼竿.*4/],
+    [undefined, /未确认/],
+    [{ quantity: 0, count: 1 }, /未确认/],
+    [{ quantity: 0, id: 1012 }, /未确认/],
+  ]) {
+    const { ctx, role, run, calls } = fixture();
+    role.statisticsTime[fish] = day - 1;
+    role.items[1011] = item;
+    ctx.reserve = () => assert.fail("不占用尝试额度");
+    const outcome = await run("free-fish");
+    assert.equal(outcome.status, "skipped");
+    assert.match(outcome.reason, reason);
+    assert.equal(calls.length, 0);
+  }
+});
+
+test("未确认时间戳或月进度不发起捕获，月进度未增长或跨期不追加", async () => {
+  for (const scenario of ["timestamp", "month", "unchanged", "rolled"]) {
     const { ctx, role, calls, run, monthly } = fixture();
     if (scenario !== "timestamp") role.statisticsTime[fish] = day - 1;
-    if (scenario === "rod") role.items[1011].quantity = 1;
     if (scenario === "month") delete monthly.num;
     ctx.effect = () => {
       role.statisticsTime[fish] = day;
@@ -293,6 +350,30 @@ test("大冲关只答当日首场，逐题精确匹配并按本周新过关数�
   assert.equal(calls.length, 21);
 });
 
+test("大冲关同一题号可精确匹配官方中文字段，保留题号和官方答案", async () => {
+  const { ctx, role, calls, run, questions, now } = fixture();
+  questions[0].chinese = "官方中文题面？";
+  ctx.effect = (cmd) => {
+    if (cmd === "study_startgame") {
+      Object.assign(role.study, { id: 17, beginTime: now, maxCorrectNum: 0 });
+      return {
+        role: { study: role.study },
+        questionList: [
+          { id: questions[0].id, question: " 官方中文题面？\n" },
+          ...questions.slice(1),
+        ],
+      };
+    }
+    if (cmd === "study_answer") role.study.maxCorrectNum++;
+    if (cmd === "study_claimreward") return { reward: [{ value: 1 }] };
+  };
+  assert.equal((await run("study")).status, "completed");
+  assert.deepEqual(calls[1], [
+    "study_answer",
+    { id: 17, questionId: [201], option: [1] },
+  ]);
+});
+
 test("大冲关本周满分、今天已答、状态未知都不重开，题库不匹配不猜答案", async () => {
   const { ctx, role, calls, run, questions, now } = fixture();
   role.study.beginTime = day - 1;
@@ -310,8 +391,31 @@ test("大冲关本周满分、今天已答、状态未知都不重开，题库�
       ...questions.slice(1),
     ],
   });
-  assert.equal((await run("study")).status, "deferred");
+  const outcome = await run("study");
+  assert.equal(outcome.status, "blocked");
+  assert.match(outcome.reason, /第 1 题.*未提交/);
+  assert.doesNotMatch(outcome.reason, /其他问题/);
   assert.equal(calls.length, 1);
+});
+
+test("大冲关任一题答案冲突或选项变化时整场不答，不依赖题号或模糊关键词", async () => {
+  for (const change of [
+    { question: "题9（错误）" },
+    { question: "题1" },
+    { questionType: 2 },
+    { correctOption: 1 },
+    { optionA: "付费选项" },
+  ]) {
+    const { ctx, run, calls, questions, now } = fixture();
+    ctx.effect = () => ({
+      role: { study: { id: 17, beginTime: now } },
+      questionList: [...questions.slice(0, 9), { ...questions[9], ...change }],
+    });
+    const outcome = await run("study");
+    assert.equal(outcome.status, "blocked");
+    assert.match(outcome.reason, /第 10 题/);
+    assert.equal(calls.length, 1);
+  }
 });
 
 test("梦境只使用本期已选将，不买商品不代锁阵，首败停止", async () => {
@@ -342,13 +446,15 @@ test("灯神按阵营展示通关层数，分别核对日扫荡与周扫荡，�
   role.statisticsTime["genie:daily:free:5"] = day - 1;
   role.statistics["genie:daily:free:5"] = 1;
   const daily = await run("genie-fight");
+  assert.equal(daily.status, "checked");
   assert.match(daily.reason, /魏 1\/17.*蜀 10\/17.*吴 17\/17.*群 0\/17/);
   assert.match(daily.reason, /今日免费扫荡 1\/3/);
   const weekly = await run("deep-fight");
   assert.match(weekly.reason, /深海 5\/10.*本周免费扫荡 1\/1/);
-  assert.equal(weekly.status, "deferred");
+  assert.equal(weekly.status, "checked");
+  assert.match(weekly.reason, /挑战需手动/);
   role.genie[5] = 9;
-  assert.equal((await run("deep-fight")).status, "skipped");
+  assert.equal((await run("deep-fight")).status, "checked");
   assert.equal(calls.length, 0);
 });
 
@@ -428,7 +534,12 @@ test("灯神扫荡时间无效时只展示层数，不能断定次数未用", as
   const { role, run } = fixture();
   role.genie = { 1: 2 };
   role.statisticsTime["genie:daily:free:1"] = null;
-  assert.match((await run("genie-fight")).reason, /魏 3\/17.*免费扫荡 待核对/);
+  const result = await run("genie-fight");
+  assert.equal(result.status, "deferred");
+  assert.match(result.reason, /魏 3\/17.*免费扫荡 待核对/);
+  role.genie[5] = 9;
+  role.statisticsTime["genie:daily:free:5"] = null;
+  assert.equal((await run("deep-fight")).status, "deferred");
 });
 
 test("答题回包与本轮日期不符时立即停止", async () => {

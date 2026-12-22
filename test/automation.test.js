@@ -2745,7 +2745,7 @@ test("400122 安全回读箱种库存和进度，保留额度且不切换下一�
     mode: "7",
     reserve: () => true,
   });
-  assert.equal(result.results["7"].status, "deferred");
+  assert.equal(result.results["7"].status, "blocked");
   assert.equal(f.count("item_openbox"), 1);
   assert.match(result.results["7"].note, /青铜宝箱.*400122.*库存.*未变/);
   assert.doesNotMatch(result.results["7"].note, /private/);
@@ -2777,4 +2777,91 @@ test("普通塔长轮次逐场间隔至少五秒，十场后额外休息，截�
   assert.ok(times[10] - times[9] >= 10000);
   assert.equal(outcome.results.tower.status, "deferred");
   assert.equal(f.role.tower.energy, 1);
+});
+
+test("已领只认对应礼包的领取命令，列表或其他命令返回相同码仍需核对", async () => {
+  for (const [mode, command, code, status] of [
+    ["gift", "discount_claimreward", 1000020, "checked"],
+    ["collection", "collection_claimfreereward", 12000116, "checked"],
+    ["collection", "collection_goodslist", 12000116, "deferred"],
+    ["collection", "collection_claimfreereward", 1000020, "deferred"],
+    ["mail", "mail_claimallattachment", 900030, "skipped"],
+    ["mail", "mail_claimallattachment", 1000020, "deferred"],
+  ]) {
+    const f = fixture();
+    const send = f.session.send;
+    f.session.send = async (cmd, args) => {
+      if (cmd === command)
+        throw Object.assign(new Error("private"), { gameCode: code });
+      return send(cmd, args);
+    };
+    const result = await f.run({ mode });
+    const item = result.results[mode];
+    assert.equal(item.status, status);
+    assert.equal(item.code, code);
+    assert.doesNotMatch(item.note, /private/);
+    if (status === "deferred") assert.doesNotMatch(item.note, /已领/);
+    if (command === "collection_goodslist")
+      assert.equal(f.count("collection_claimfreereward"), 0);
+    assert.ok(f.count("role_getroleinfo") >= 2);
+  }
+});
+test("邮件空奖励或缺少明细不算已领，只有明确奖励回执才确认", async () => {
+  for (const [receipt, status] of [
+    [{}, "sent"],
+    [{ reward: [] }, "sent"],
+    [{ reward: [{ itemId: 2001, value: 1 }] }, "completed"],
+  ]) {
+    const f = fixture();
+    const send = f.session.send;
+    f.session.send = async (cmd, args) =>
+      cmd === "mail_claimallattachment" ? receipt : send(cmd, args);
+    const item = (await f.run({ mode: "mail" })).results.mail;
+    assert.equal(item.status, status);
+    if (status === "sent") assert.match(item.note, /游戏邮箱/);
+  }
+});
+test("开箱拒绝后库存变化仍要核对，保留额度且不换箱", async () => {
+  const f = fixture();
+  const send = f.session.send;
+  let reserved = 0;
+  f.session.send = async (cmd, args) => {
+    if (cmd === "item_openbox") {
+      f.role.items[2001].quantity--;
+      throw Object.assign(new Error("game"), { gameCode: 400122 });
+    }
+    return send(cmd, args);
+  };
+  const outcome = await f.run({
+    mode: "7",
+    plan: { ...defaults(), spend: ["box-all"] },
+    reserve: () => ++reserved === 1,
+  });
+  assert.equal(outcome.results[7].status, "deferred");
+  assert.match(outcome.results[7].note, /库存或计数变化/);
+  assert.equal(reserved, 1);
+});
+test("黑市缺位置明确未购买，不预扣、不自动改为配置第一件", async () => {
+  const f = marketFixture();
+  f.shelf.goodsList = { 1: { buy_quantity: 0, discount: 1 } };
+  const outcome = await f.run({
+    mode: "12",
+    plan: { ...defaults(), spend: ["market"] },
+    reserve: () => assert.fail("不应预扣"),
+  });
+  assert.equal(outcome.results[12].status, "blocked");
+  assert.match(outcome.results[12].note, /未购买/);
+  assert.equal(f.count("store_buy"), 0);
+});
+
+test("签到预检缺失时跳过，实际发出签到后无新记录仍需确认", async () => {
+  const f = fixture();
+  delete f.role.legionId;
+  let result = await f.run({ mode: "club" });
+  assert.equal(result.results.club.status, "skipped");
+  assert.equal(f.count("legion_signin"), 0);
+  f.role.legionId = 123;
+  result = await f.run({ mode: "club" });
+  assert.equal(result.results.club.status, "deferred");
+  assert.equal(f.count("legion_signin"), 1);
 });

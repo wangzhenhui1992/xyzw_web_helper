@@ -3,6 +3,7 @@ import { getDeepSeaState } from "../utils/periodicResourceTasks.js";
 import { clock, gameDay, gameWeekday, weekStart } from "./plan.js";
 
 const completed = (reason) => ({ status: "completed", reason });
+const checked = (reason) => ({ status: "checked", reason });
 const skipped = (reason) => ({ status: "skipped", reason });
 const deferred = (reason) => ({ status: "deferred", reason });
 const count = (n) => Number.isSafeInteger(n) && n >= 0;
@@ -49,14 +50,39 @@ async function income({ role, now, config, write, readRole }) {
     : deferred("未确认挂机收益领取时间更新");
 }
 
+function newBottleCredit(before, role) {
+  const after = role.dailyTask?.complete?.[14];
+  return before === 0 && (after === -1 || positive(after));
+}
+
 async function bottles({ role, now, config, write, readRole }) {
   const stop = role.bottleHelpers?.helperStopTime;
   if (!count(stop)) return deferred("盐罐机器人停机时间待核对");
+  // 2000150 has no published meaning. Verify the specific operation without
+  // assuming an empty warehouse or treating an old daily credit as a harvest.
+  async function rejected(error, operation, before) {
+    if (error?.gameCode !== 2000150) throw error;
+    const latest = await readRole();
+    const until = latest.bottleHelpers?.helperStopTime;
+    const state = !count(until)
+      ? "机器人状态未知"
+      : until * 1000 > now()
+        ? "机器人运行中"
+        : "机器人已停机";
+    const note = `${operation}被拒（2000150）· ${state}`;
+    if (newBottleCredit(before, latest))
+      return checked(`${note}，回读确认今日收罐日常已达标`);
+    return deferred(`${note}，本轮不再尝试`);
+  }
   const started = stop * 1000 <= now();
   if (started) {
     if (config.ConstantConf?.bottlehelper_worktime !== 8)
       return deferred("盐罐机器人工作时长待核对");
-    await write("bottlehelper_start", { bottleType: -1 });
+    try {
+      await write("bottlehelper_start", { bottleType: -1 });
+    } catch (error) {
+      return rejected(error, "启动");
+    }
     role = await readRole();
     const until = role.bottleHelpers?.helperStopTime;
     if (!positive(until) || until * 1000 <= now())
@@ -64,9 +90,14 @@ async function bottles({ role, now, config, write, readRole }) {
   }
   // The helper warehouse can refill even after the first daily harvest.
   const before = role.dailyTask?.complete?.[14] ?? 0;
-  const response = await write("bottlehelper_claim", {});
-  const after = (await readRole()).dailyTask?.complete?.[14];
-  if (reward(response) || (before === 0 && (after === -1 || positive(after))))
+  let response;
+  try {
+    response = await write("bottlehelper_claim", {});
+  } catch (error) {
+    return rejected(error, "收罐", before);
+  }
+  const latest = await readRole();
+  if (reward(response) || newBottleCredit(before, latest))
     return completed(started ? "已启动机器人并收取盐罐" : "已收取盐罐");
   if (Array.isArray(response?.reward))
     return started
@@ -177,10 +208,16 @@ function fishStamp(role, now) {
 
 // Even paid casts send newFree:true. Only start with explicitly empty stock,
 // then verify a single increment in the same monthly activity after each cast.
-const emptyRods = (role) => {
+function rodStock(role) {
   const rods = role.items?.[1011];
-  return rods?.quantity === 0 && (rods.count === undefined || rods.count === 0);
-};
+  if (
+    !count(rods?.quantity) ||
+    (rods.count !== undefined && rods.count !== rods.quantity) ||
+    [rods.id, rods.itemId].some((id) => id != null && id !== 1011)
+  )
+    return null;
+  return rods.quantity;
+}
 
 async function freeFish({ config, now, write, read, readRole, reserve }) {
   const constants = config.ConstantConf;
@@ -193,9 +230,14 @@ async function freeFish({ config, now, write, read, readRole, reserve }) {
   const stamp = fishStamp(role, now());
   if (stamp === null) return deferred("普通捕获时间待核对");
   if (stamp >= role.dailyTask.dailyTime)
-    return deferred("今日已有捕获记录，无法确认剩余免费次数");
-  if (!emptyRods(role))
-    return deferred("未确认普通鱼竿库存为零，为避免消耗已暂停");
+    return skipped("今日已有捕获记录，剩余免费次数不明，不追加捕获");
+  const stock = rodStock(role);
+  if (stock !== 0)
+    return skipped(
+      stock === null
+        ? "未确认普通鱼竿库存为零，为避免耗竿已跳过"
+        : `持有普通鱼竿 ${stock} 根，为避免耗竿已跳过`,
+    );
   const monthly = async () =>
     (await read("activity_get", {}))?.activity?.myMonthInfo?.[2];
   const { num, openTime } = (await monthly()) ?? {};
@@ -210,7 +252,7 @@ async function freeFish({ config, now, write, read, readRole, reserve }) {
       type: 1,
     });
     role = await readRole();
-    if (!emptyRods(role)) return deferred("普通竿库存变化，暂停捕获");
+    if (rodStock(role) !== 0) return deferred("普通竿库存变化，暂停捕获");
     const after = await monthly();
     const latest = fishStamp(role, now());
     if (
@@ -222,6 +264,28 @@ async function freeFish({ config, now, write, read, readRole, reserve }) {
       return deferred("普通捕获时间或月度进度未确认，停止本轮");
   }
   return completed("已核实普通捕获 3/3");
+}
+
+// The official StudyConf supplies two Chinese wordings for some true/false
+// questions (e.g. 231 and 238). Neither the ID nor a substring alone suffices.
+function matchesQuestion(q, entry) {
+  const text = typeof q?.question === "string" && q.question.trim();
+  return (
+    positive(q?.id) &&
+    entry?.id === q.id &&
+    text &&
+    [entry.question, entry.chinese].some(
+      (value) => typeof value === "string" && value.trim() === text,
+    ) &&
+    [q, entry].every(
+      (item) =>
+        (item.questionType === undefined || item.questionType === 1) &&
+        (item.optionA === undefined || item.optionA === "") &&
+        (item.optionB === undefined || item.optionB === ""),
+    ) &&
+    [1, 2].includes(entry.correctOption) &&
+    (q.correctOption === undefined || q.correctOption === entry.correctOption)
+  );
 }
 
 async function study({ now, config, write, readRole, reserve }) {
@@ -287,16 +351,13 @@ async function study({ now, config, write, readRole, reserve }) {
   )
     return deferred("大冲关题目或场次不完整");
   const answers = [];
-  for (const q of list) {
+  for (const [index, q] of list.entries()) {
     const entry = config.StudyConf[q?.id];
-    if (
-      !positive(q?.id) ||
-      entry?.id !== q.id ||
-      !q.question ||
-      entry.question !== q.question ||
-      ![1, 2].includes(entry.correctOption)
-    )
-      return deferred("题目与当前官方题库不符，停止答题");
+    if (!matchesQuestion(q, entry))
+      return {
+        status: "blocked",
+        reason: `第 ${index + 1} 题${positive(q?.id) ? `（题号 ${q.id}）` : ""}与官方题库不符，未提交答案，今日不重开`,
+      };
     answers.push({ id, questionId: [q.id], option: [entry.correctOption] });
   }
   for (const answer of answers) await write("study_answer", answer, guard);
@@ -410,9 +471,10 @@ function genie({ role, config, now }, deep) {
     ? `${deep ? "本周" : "今日"}免费扫荡 ${verified ? `${swept}/${eligible}` : "待核对"}`
     : "暂无可扫荡层";
   const progress = `${floors.join("、")} · ${sweep}`;
-  if (allCleared) return skipped(`${progress} · 已通关`);
-  return deferred(
-    `${progress} · ${deep ? "每周" : "每日"}最多 ${limit} 场，剩余挑战次数请在游戏内核对`,
+  if (!verified) return deferred(progress);
+  if (allCleared) return checked(`${progress} · 已通关`);
+  return checked(
+    `${progress} · 挑战需手动进行（${deep ? "每周" : "每日"}最多 ${limit} 场）`,
   );
 }
 

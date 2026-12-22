@@ -5,11 +5,11 @@ import {
   allowed,
   defaults,
   gameDay,
-  isSync,
   scheduledToday,
   validPlan,
   weekStart,
 } from "../src/tasks/plan.js";
+import { runSummary } from "../src/tasks/results.js";
 import {
   currentStep,
   getIdentity,
@@ -480,18 +480,8 @@ export function createScheduler({
           );
         },
       });
-      const pending = Object.values(outcome.results).some((r) =>
-        ["sent", "deferred"].includes(r.status),
-      );
-      finish(
-        job,
-        pending ? "partial" : "done",
-        pending
-          ? "部分项目待确认"
-          : isSync(mode)
-            ? "进度已同步"
-            : "本轮核对结束",
-      );
+      const { status, note } = runSummary(mode, outcome.results);
+      finish(job, status, note);
     } catch (e) {
       if (closed) return;
       const reason = taskFailure(e);

@@ -298,7 +298,9 @@
                       :class="tone(r, goal)"
                       :aria-label="`${r.name} ${goal.name} ${caption(r, goal)}`"
                       :title="
-                        r.locks[goal.id] || `${goal.name} · ${caption(r, goal)}`
+                        r.locks[goal.id] ||
+                        r.actions[goal.id]?.note ||
+                        `${goal.name} · ${caption(r, goal)}`
                       "
                       @click="inspect(r, goal.id)"
                     >
@@ -329,7 +331,11 @@
                   <td class="boundary">
                     <span
                       class="tag"
-                      :title="Object.keys(r.issues).map(taskName).join('、')"
+                      :title="
+                        [...Object.keys(r.actions), ...Object.keys(r.issues)]
+                          .map(taskName)
+                          .join('、')
+                      "
                       :class="
                         r.issue || r.waiting
                           ? 'bad'
@@ -454,6 +460,15 @@
             >
           </summary>
           <div v-for="(v, k) in r.results" :key="k" class="log-entry">
+            <span
+              v-if="resultLabels[v.status]"
+              class="tag"
+              :class="{
+                warn: v.status === 'blocked',
+                bad: ['deferred', 'sent'].includes(v.status),
+              }"
+              >{{ resultLabels[v.status] }}</span
+            >
             {{ taskName(k) }} ·
             {{
               v.status === "running" && r.status !== "running"
@@ -516,6 +531,7 @@
           </div>
           <RolePlan
             v-if="planning"
+            ref="rolePlan"
             :key="current.id"
             :row="current"
             :connect="connect"
@@ -583,10 +599,31 @@
             <p v-if="current.last" class="muted recent">
               {{ clock(current.last.start) }} · {{ current.last.note }}
             </p>
-            <section v-if="current.issue" class="issues server-warning warn">
-              <b>仍待确认</b>
+            <section
+              v-if="Object.keys(current.actions).length"
+              class="review-actions server-warning info"
+            >
+              <b>需处理 · {{ Object.keys(current.actions).length }} 项</b>
+              <p v-for="(item, key) in current.actions" :key="key">
+                <strong>{{ taskName(key) }}</strong> · {{ clock(item.at) }}
+                <button
+                  v-if="key === '12' && current.managed"
+                  class="text-btn"
+                  @click="openSpending"
+                >
+                  查看黑市设置
+                </button>
+                <br />{{ item.note }}
+              </p>
+            </section>
+            <section
+              v-if="Object.keys(current.issues).length"
+              class="issues server-warning warn"
+            >
+              <b>仍待确认 · {{ Object.keys(current.issues).length }} 项</b>
               <p v-for="(item, key) in current.issues" :key="key">
-                {{ clock(item.at) }} · {{ taskName(key) }} · {{ item.note }}
+                <strong>{{ taskName(key) }}</strong> · {{ clock(item.at) }}
+                <br />{{ item.note }}
               </p>
             </section>
             <p v-if="current.held" class="server-warning info">
@@ -783,7 +820,7 @@ import {
 } from "@vicons/ionicons5";
 import { useElementSize } from "@vueuse/core";
 import { useDialog, useMessage } from "naive-ui";
-import { computed, h, ref, watch } from "vue";
+import { computed, h, nextTick, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import CycleBoard from "@/components/Today/CycleBoard.vue";
 import OnlineControls from "@/components/Today/OnlineControls.vue";
@@ -1018,6 +1055,7 @@ function selectVisible(e) {
 function tone(r, g) {
   if (r.locks[g.id]) return "locked";
   if (r.issues[g.id]) return "bad";
+  if (r.actions[g.id]) return "info";
   const s = goalState(r, g);
   return s?.status === "claimed"
     ? "good"
@@ -1030,6 +1068,7 @@ function tone(r, g) {
 function caption(r, g) {
   if (r.locks[g.id]) return "未解锁";
   if (r.issues[g.id]) return "待核";
+  if (r.actions[g.id]) return "受阻";
   const s = goalState(r, g);
   return !s
     ? "—"
@@ -1039,6 +1078,13 @@ function caption(r, g) {
         ? "待领取"
         : `${s.progress}/${s.required}`;
 }
+const resultLabels = {
+  blocked: "需处理",
+  checked: "已核对",
+  skipped: "跳过",
+  sent: "待确认",
+  deferred: "待确认",
+};
 function taskName(key) {
   const groups = {
     rewards: "只领奖",
@@ -1062,6 +1108,12 @@ const focusColumn = computed(() =>
   cycleColumns.find((c) => c.id === focus.value),
 );
 const planning = ref(false);
+const rolePlan = ref(null);
+async function openSpending() {
+  planning.value = true;
+  await nextTick();
+  rolePlan.value?.showSpending();
+}
 const current = computed(() =>
   rows.value.find((r) => r.id === currentId.value),
 );
@@ -1667,8 +1719,21 @@ footer {
   margin: 20px 0;
   width: 100%;
 }
-.issues p {
-  margin-top: 5px;
+.issues,
+.review-actions {
+  margin-bottom: 10px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.issues p,
+.review-actions p {
+  margin: 8px 0 0;
+}
+.review-actions .text-btn {
+  margin-left: 6px;
+}
+.log-entry .tag {
+  margin-right: 6px;
 }
 .recent {
   margin-bottom: 8px;

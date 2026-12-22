@@ -8,6 +8,7 @@ import {
   weekStart,
 } from "@/tasks/plan";
 import { canRun } from "@/tasks/unlocks.js";
+import { batchThrottle, marketPosition, reviewResult } from "./results.js";
 export const spendTask = {
   recruit: "4",
   box: "7",
@@ -88,9 +89,13 @@ export function canRunCycle(row, id) {
 
 const unresolved = ["deferred", "sent", "failed"];
 const confirmed = ["completed", "checked"];
-export function taskReview({ history, view, weekView, locks, busy }, now) {
+export function taskReview(
+  { history, view, weekView, locks, busy, plan },
+  now,
+) {
   const latest = {};
   const issues = {};
+  const actions = {};
   const passes = {};
   const live = busy && history[0]?.status === "running" ? history[0] : null;
   const interrupted = (run) => ({
@@ -100,20 +105,44 @@ export function taskReview({ history, view, weekView, locks, busy }, now) {
   // A later run may only check a different task. A skipped task also says
   // nothing about an earlier write whose acknowledgement never arrived.
   for (const run of history.toReversed()) {
+    const entries = Object.entries(run.results ?? {});
+    // Recovery of the connection clears the batch-level throttle only. The
+    // result of any specific request still needs its own confirmation.
+    if (
+      issues.all?.throttled &&
+      (run.status === "done" || (run.status === "partial" && entries.length))
+    )
+      delete issues.all;
     let affected = false;
-    for (const [id, result] of Object.entries(run.results ?? {})) {
+    for (const [id, result] of entries) {
       const item =
-        result.status === "running" && run !== live ? interrupted(run) : result;
+        result.status === "running" && run !== live
+          ? interrupted(run)
+          : reviewResult(id, result);
       latest[id] = { ...item, at: run.start };
       if (unresolved.includes(item.status)) {
         issues[id] = latest[id];
+        affected = true;
+      } else if (item.status === "blocked") {
+        // A failed preflight cannot resolve an earlier uncertain purchase.
+        if (!issues[id] || issues[id].status === "blocked")
+          issues[id] = latest[id];
         affected = true;
       } else if (confirmed.includes(item.status)) delete issues[id];
     }
     // Connection and initial read errors can occur before the first step.
     const mode = run.mode || "all";
-    if (!affected && ["failed", "partial"].includes(run.status)) {
-      issues[mode] = { at: run.start, status: run.status, note: run.note };
+    if (
+      !affected &&
+      (run.status === "failed" || (run.status === "partial" && !entries.length))
+    ) {
+      const throttled = mode === "all" && run.note === batchThrottle;
+      const note = !throttled
+        ? run.note
+        : run.kind === "auto"
+          ? "本轮限流（200400），冷却 5 分钟后仅续做时段内未开始的项目"
+          : "本轮限流（200400），请稍后同步进度再补做";
+      issues[mode] = { at: run.start, status: run.status, note, throttled };
     } else if (run.status === "done" && !run.results?.[mode])
       delete issues[mode];
   }
@@ -122,8 +151,9 @@ export function taskReview({ history, view, weekView, locks, busy }, now) {
     ...view?.passes,
     "pass-weekly": weekView?.passes?.["pass-weekly"],
   };
-  for (const [id, entry] of Object.entries(entries)) {
-    if (!entry || locks[id]) continue;
+  for (const [id, snapshot] of Object.entries(entries)) {
+    if (!snapshot || locks[id]) continue;
+    const entry = reviewResult(id, snapshot);
     const challenge = towers[id]?.challenge;
     if (
       (entry.until && now >= entry.until) ||
@@ -186,9 +216,27 @@ export function taskReview({ history, view, weekView, locks, busy }, now) {
       delete issues[id];
   }
   for (const [id, item] of Object.entries(latest)) {
-    if (unresolved.includes(item.status) && !issues[id]) delete latest[id];
+    if (
+      (unresolved.includes(item.status) || item.status === "blocked") &&
+      !issues[id]
+    )
+      delete latest[id];
   }
-  return { latest, issues, passes };
+  for (const [id, item] of Object.entries(issues)) {
+    if (item.status !== "blocked") continue;
+    delete issues[id];
+    if (
+      id === "12" &&
+      item.note === marketPosition &&
+      plan &&
+      !plan.spend.includes("market")
+    ) {
+      if (latest[id] === item) delete latest[id];
+      continue;
+    }
+    actions[id] = item;
+  }
+  return { latest, issues, actions, passes };
 }
 
 function state(row, id, now) {

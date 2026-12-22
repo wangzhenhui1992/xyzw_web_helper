@@ -47,6 +47,7 @@ import {
   validPlan,
   weeklyIds,
 } from "./plan.js";
+import { marketPosition, missingMailReceipt } from "./results.js";
 import { runTower } from "./tower.js";
 import { roleLevels, taskLocks } from "./unlocks.js";
 
@@ -84,8 +85,6 @@ export function taskFailure(error) {
       {
         200160: "玩法尚未开放，请核对本服资格和开放时间",
         2300070: "未加入俱乐部",
-        1000020: "今日已领奖",
-        12000116: "今日免费奖励已领",
         200400: "操作过快，稍后再试",
         1500010: "咸将塔已全部通关",
         1500020: "小鱼干不足，请等待恢复",
@@ -317,6 +316,7 @@ export async function runPlan({
     );
   function result(id, status, note, details = {}) {
     results[id] = { status, note };
+    if (Number.isSafeInteger(details.code)) results[id].code = details.code;
     // Both ordinary tower actions update the same column.
     const column =
       id === "tower"
@@ -366,10 +366,11 @@ export async function runPlan({
       const skipped =
         error?.gameCode === 200160 ||
         (error?.gameCode === 2300070 &&
-          ["club", "peach", "camp", "camp-attack"].includes(id)) ||
-        (error?.gameCode === 1000020 && id === "gift") ||
-        (error?.gameCode === 12000116 && id === "collection");
-      result(id, skipped ? "skipped" : "deferred", note, { tower: latest });
+          ["club", "peach", "camp", "camp-attack"].includes(id));
+      result(id, skipped ? "skipped" : "deferred", note, {
+        tower: latest,
+        code: error?.gameCode,
+      });
       if (error instanceof StepDeferred) return;
       if (
         !Number.isSafeInteger(error?.gameCode) ||
@@ -382,16 +383,20 @@ export async function runPlan({
       if (id === "7" && error.gameCode === 400122 && opening) {
         const { itemId, number, stock, progress } = opening;
         const same =
-          quantity(role, itemId) === stock && state(7)?.progress === progress;
+          Number.isSafeInteger(stock) &&
+          Number.isSafeInteger(progress) &&
+          quantity(role, itemId) === stock &&
+          state(7)?.progress === progress;
         return result(
           id,
-          "deferred",
+          same ? "blocked" : "deferred",
           `${chestName(itemId)} ×${number} · ${note} · ${same ? "库存和任务计数未变" : "库存或计数变化，请在游戏中核对"}，已保留额度，本轮不再开箱`,
         );
       }
       if (
-        error.gameCode === 200020 &&
-        ["14", "bottle-auto", "gacha"].includes(id)
+        (error.gameCode === 200020 &&
+          ["14", "bottle-auto", "gacha"].includes(id)) ||
+        (error.gameCode === 2000150 && id === "14")
       ) {
         if (
           (id === "14" && state(14)?.remaining === 0) ||
@@ -405,7 +410,11 @@ export async function runPlan({
             : Number.isSafeInteger(stop) && stop >= 0 && stop * 1000 <= now()
               ? "盐罐机器人已停机，未确认收获"
               : "尚未确认盐罐收获";
-        result(id, "deferred", `${reason}（游戏返回 200020），本轮不再尝试`);
+        result(
+          id,
+          "deferred",
+          `${reason}（游戏返回 ${error.gameCode}），本轮不再尝试`,
+        );
       }
     } finally {
       currentTask = parent;
@@ -538,22 +547,18 @@ export async function runPlan({
       const offer = catalog
         ? catalogOffer(shelf, raw, role)
         : firstMarketOffer(shelf, raw, role);
-      if (offer?.reason) return result(id, "deferred", offer.reason);
+      if (offer?.reason) return result(id, "blocked", offer.reason);
       if (
         !offer &&
         !catalog &&
         shelf?.goodsList?.[1]?.buy_quantity !== undefined &&
         !Array.isArray(shelf.goodsList)
       )
-        return result(
-          id,
-          "deferred",
-          "游戏未提供首格位置，未购买。可在托管计划中改选「黑市第 1 件 · 青铜宝箱 ×2」",
-        );
+        return result(id, "blocked", marketPosition);
       if (!offer)
         return result(
           id,
-          "deferred",
+          "blocked",
           "黑市首格不可买、价格待核实或金砖不足，未购买",
         );
       const balance = role.diamond;
@@ -930,11 +935,12 @@ export async function runPlan({
               (Object.values(role.signInReward).some((t) => t >= serverDay)
                 ? "已签到"
                 : "待签到");
-        if (signed() !== "待签到")
+        const before = signed();
+        if (before !== "待签到")
           return result(
             id,
-            signed() ? "skipped" : "deferred",
-            signed() || "签到状态未知",
+            "skipped",
+            before || "无法确认签到资格或签到记录，本轮未发起签到",
           );
         await send(id === "club" ? "legion_signin" : "system_signinreward");
         await read();
@@ -1061,13 +1067,36 @@ export async function runPlan({
       }[id];
       if (!claim) throw new TaskError("未知任务，已停止");
       if (id === "collection") await send("collection_goodslist");
-      const receipt = await send(claim);
-      const confirmed =
-        Array.isArray(receipt?.reward) && receipt.reward.length > 0;
+      let receipt;
+      try {
+        receipt = await send(claim);
+      } catch (error) {
+        // A list/preflight or an unrelated command can use the same code.
+        const code = error?.gameCode;
+        const claimed =
+          (id === "gift" && code === 1000020) ||
+          (id === "collection" && code === 12000116);
+        if (!claimed && !(id === "mail" && code === 900030)) throw error;
+        await read();
+        return claimed
+          ? result(id, "checked", `今日免费奖励已领（${code}）`, { code })
+          : result(
+              id,
+              "skipped",
+              "附件已领取或邮件已删除（900030），本轮跳过",
+              { code },
+            );
+      }
+      if (Array.isArray(receipt?.reward) && receipt.reward.length > 0)
+        return result(id, "completed", "收到奖励回执");
       result(
         id,
-        confirmed ? "completed" : "sent",
-        confirmed ? "收到奖励回执" : "请求已返回，到账待核对",
+        "sent",
+        id !== "mail"
+          ? "请求已返回，到账待核对"
+          : Array.isArray(receipt?.reward)
+            ? "奖励列表为空，请在游戏邮箱核对附件"
+            : missingMailReceipt,
       );
     });
   }
