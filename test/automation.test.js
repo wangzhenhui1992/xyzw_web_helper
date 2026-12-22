@@ -2152,7 +2152,8 @@ test("托管中途截止保留已打层数，后续到期任务仍可执行", as
     scheduled: true,
     plan: { ...defaults(), tasks: ["tower", "evo-tower-rewards"] },
     slots: [
-      { id: "tower", until: morning + 3000 },
+      // Allow the initial tower refresh, role read and first battle only.
+      { id: "tower", until: morning + 5000 },
       { id: "evo-tower-rewards", until: morning + 60000 },
     ],
     now: () => now,
@@ -2585,4 +2586,32 @@ test("盐罐与扭蛋返回 200020 时回读确认，未确认的收获不计作
   assert.equal((await f.run(tue)).results.gacha.status, "completed");
   await f.run(tue);
   assert.equal(f.count("gacha_drawreward"), 1);
+});
+
+test("普通塔低余额先刷新塔信息，再以同角色回读鱼干为准，零库存不试打", async () => {
+  for (const [initial, restored] of [
+    [0, 0],
+    [0, 2],
+    [1, 4],
+  ]) {
+    const f = addTowers(fixture());
+    f.role.tower = { id: 1, energy: initial, reward: {} };
+    const send = f.session.send;
+    f.session.send = async (cmd, args) => {
+      const reply = await send(cmd, args);
+      if (cmd === "tower_getinfo") {
+        f.role.tower.energy = restored;
+        return { tower: { id: 1, energy: 10 } };
+      }
+      return reply;
+    };
+    const plan = { ...defaults(), tasks: ["tower", "tower-rewards"] };
+    await f.run({ plan, mode: "rewards", hosted: true });
+    assert.equal(f.count("tower_getinfo"), 0);
+    const { results } = await f.run({ plan, mode: "tower", hosted: true });
+    assert.equal(f.count("tower_getinfo"), 1);
+    assert.equal(f.count("fight_starttower"), restored);
+    assert.equal(f.count("tower_buyenergy"), 0);
+    assert.equal(results.tower.status, restored ? "completed" : "skipped");
+  }
 });

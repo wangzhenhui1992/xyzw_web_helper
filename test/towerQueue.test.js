@@ -75,6 +75,7 @@ async function fixture(t, enabled = false) {
             await setImmediate();
             if (cmd === "role_getroleinfo")
               return { role: structuredClone(role) };
+            if (cmd === "tower_getinfo") return {};
             assert.equal(cmd, "fight_starttower");
             assert.deepEqual(params, { battleVersion: 123 });
             assert.ok(role.tower.energy > 0);

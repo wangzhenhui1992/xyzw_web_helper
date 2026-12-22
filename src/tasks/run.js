@@ -743,6 +743,20 @@ export async function runPlan({
       if (id === "tower" || id === "tower-rewards") {
         const challenge = id === "tower" && !inspectOnly;
         const claim = !inspectOnly && allowed(plan, "tower-rewards");
+        // As in the batch tool, refresh passive recovery before trusting a
+        // sub-cap balance. Only the verified role read can authorize a fight.
+        const energy = role.tower?.energy;
+        if (
+          challenge &&
+          Number.isSafeInteger(energy) &&
+          energy >= 0 &&
+          energy < 10 &&
+          raw.ConstantConf?.towerEnergyMax === 10 &&
+          raw.ConstantConf.towerEnergyUp === 1800
+        ) {
+          await send("tower_getinfo");
+          await read();
+        }
         if (challenge && claim && selected?.has("tower-rewards"))
           onStart("tower-rewards");
         const outcome = await runTower({
