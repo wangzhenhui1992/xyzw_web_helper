@@ -112,7 +112,7 @@
 
 <script setup lang="ts">
 import { useMessage } from "naive-ui";
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { useTokenStore } from "@/stores/tokenStore";
 import { HERO_DICT } from "@/utils/HeroList.js";
 
@@ -298,50 +298,18 @@ const refreshTeamData = async (force = false) => {
   await getTeamInfoWithCache(force);
 };
 
-onMounted(async () => {
-  if (tokenStore.selectedToken && wsStatus.value === "connected") {
-    await refreshTeamData(false);
+// Read the selected role once on connection. A delayed second query can
+// land between a task write and its verification, or after a role switch.
+watch(
+  () => (wsStatus.value === "connected" ? tokenStore.selectedToken?.id : null),
+  async (id) => {
+    if (!id) return;
+    await refreshTeamData(true);
+    if (id !== tokenStore.selectedToken?.id) return;
     updateAvailableTeams();
     updateCurrentTeam();
-    if (!presetTeamRaw.value) {
-      await refreshTeamData(true);
-      updateAvailableTeams();
-      updateCurrentTeam();
-    }
-  }
-});
-
-watch(wsStatus, (newStatus, oldStatus) => {
-  if (
-    newStatus === "connected" &&
-    oldStatus !== "connected" &&
-    tokenStore.selectedToken
-  ) {
-    setTimeout(async () => {
-      await refreshTeamData(false);
-      updateAvailableTeams();
-      updateCurrentTeam();
-      if (!presetTeamRaw.value) {
-        await refreshTeamData(true);
-        updateAvailableTeams();
-        updateCurrentTeam();
-      }
-    }, 1000);
-  }
-});
-
-watch(
-  () => tokenStore.selectedToken,
-  async (newToken, oldToken) => {
-    if (newToken && newToken.id !== (oldToken as any)?.id) {
-      const status = tokenStore.getWebSocketStatus(newToken.id);
-      if (status === "connected") {
-        await refreshTeamData(true);
-        updateAvailableTeams();
-        updateCurrentTeam();
-      }
-    }
   },
+  { immediate: true },
 );
 
 watch(

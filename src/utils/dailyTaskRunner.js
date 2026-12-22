@@ -1,4 +1,5 @@
 import { appStorage } from "@/persistence/store";
+import { taskLocks } from "@/tasks/unlocks.js";
 import { runApexAutoCheer } from "@/utils/apexAutoCheer";
 import { runApexAutoGuess } from "@/utils/apexAutoGuess";
 import { CAMP_DEFAULTS, runCampChallenge } from "@/utils/campChallenge.js";
@@ -251,8 +252,10 @@ export class DailyTaskRunner {
         throw error;
       }
       this.roleData = role;
+      this.locks = taskLocks(role, this.taskConfig);
       this.roleStateDirty = false;
-      for (const state of states) {
+      const available = states.filter((state) => !this.locks[state.condition]);
+      for (const state of available) {
         const signature = `${state.status}:${state.progress}/${state.required}`;
         if (this.loggedTaskStates?.get(state.condition) === signature) continue;
         this.loggedTaskStates?.set(state.condition, signature);
@@ -269,8 +272,8 @@ export class DailyTaskRunner {
         );
       }
       const progress = Math.floor(
-        (states.filter((state) => state.status === "claimed").length /
-          states.length) *
+        (available.filter((state) => state.status === "claimed").length /
+          Math.max(available.length, 1)) *
           100,
       );
       if (progress !== this.reportedProgress) {
@@ -445,6 +448,7 @@ export class DailyTaskRunner {
     if (settings.claimHangUp) {
       taskList.push({
         name: "按服务器槽位补足挂机加钟",
+        lockId: "5",
         execute: async () => {
           try {
             const result = await fillHangUpTime({
@@ -533,6 +537,7 @@ export class DailyTaskRunner {
     if (settings.arenaEnable && arenaState?.remaining !== 0) {
       taskList.push({
         name: "每日竞技场战斗 3 次",
+        lockId: "13",
         execute: async () => {
           if (!arenaState) {
             this.log("竞技场当日次数未知，刷新服务器状态后再补差", "warning");
@@ -644,6 +649,7 @@ export class DailyTaskRunner {
       if (remainingLegionBoss > 0) {
         taskList.push({
           name: "军团BOSS阵容检查",
+          lockId: "club",
           checkOnly: true,
           execute: () =>
             this.switchToFormationIfNeeded(
@@ -655,6 +661,7 @@ export class DailyTaskRunner {
         for (let i = 0; i < remainingLegionBoss; i++) {
           taskList.push({
             name: `军团BOSS ${i + 1}/${remainingLegionBoss}`,
+            lockId: "club",
             execute: () =>
               this.executeGameCommand(
                 tokenId,
@@ -671,6 +678,7 @@ export class DailyTaskRunner {
     const todayBossId = getTodayBossId(roleData.dailyTask.dailyTime);
     taskList.push({
       name: "每日BOSS阵容检查",
+      lockId: "boss",
       checkOnly: true,
       execute: () =>
         this.switchToFormationIfNeeded(
@@ -682,6 +690,7 @@ export class DailyTaskRunner {
     for (let i = 0; i < 3; i++) {
       taskList.push({
         name: `每日BOSS ${i + 1}/3`,
+        lockId: "boss",
         execute: () =>
           this.executeGameCommand(
             tokenId,
@@ -696,6 +705,7 @@ export class DailyTaskRunner {
     if (settings.campEnable) {
       taskList.push({
         name: "篝火营地挑战与领奖",
+        lockId: "camp-attack",
         execute: () =>
           runCampChallenge({
             tokenId,
@@ -714,6 +724,7 @@ export class DailyTaskRunner {
     // 4. 固定奖励
     taskList.push({
       name: "俱乐部签到",
+      lockId: "club",
       skipReason: (role) => {
         const status = clubSignInStatus(role);
         return status === "待签到" ? "" : status;
@@ -730,15 +741,16 @@ export class DailyTaskRunner {
         (stamp) => !isTodayAvailable(stamp),
       )
         ? []
-        : [{ name: "福利签到", cmd: "system_signinreward" }]),
-      { name: "领取每日礼包", cmd: "discount_claimreward" },
+        : [{ name: "福利签到", lockId: "signin", cmd: "system_signinreward" }]),
+      { name: "领取每日礼包", lockId: "gift", cmd: "discount_claimreward" },
       ...(isTodayAvailable(roleData.cardTime?.[1]?.lastClaimTime)
-        ? [{ name: "领取免费礼包", cmd: "card_claimreward" }]
+        ? [{ name: "领取免费礼包", lockId: "cards", cmd: "card_claimreward" }]
         : []),
       ...(isTodayAvailable(roleData.cardTime?.[4003]?.lastClaimTime)
         ? [
             {
               name: "领取永久卡礼包",
+              lockId: "cards",
               cmd: "card_claimreward",
               params: { cardId: 4003 },
             },
@@ -749,6 +761,7 @@ export class DailyTaskRunner {
     if (settings.claimEmail) {
       fixedRewards.push({
         name: "领取邮件奖励",
+        lockId: "mail",
         cmd: "mail_claimallattachment",
       });
     }
@@ -756,6 +769,7 @@ export class DailyTaskRunner {
     fixedRewards.forEach((reward) => {
       taskList.push({
         name: reward.name,
+        lockId: reward.lockId,
         execute: () =>
           this.executeGameCommand(
             tokenId,
@@ -768,6 +782,7 @@ export class DailyTaskRunner {
 
     taskList.push({
       name: "开始领取珍宝阁礼包",
+      lockId: "collection",
       execute: () =>
         this.executeGameCommand(
           tokenId,
@@ -778,6 +793,7 @@ export class DailyTaskRunner {
     });
     taskList.push({
       name: "领取珍宝阁免费礼包",
+      lockId: "collection",
       execute: () =>
         this.executeGameCommand(
           tokenId,
@@ -790,6 +806,7 @@ export class DailyTaskRunner {
     if (settings.freeGachaEnable !== false) {
       taskList.push({
         name: "免费扭蛋",
+        lockId: "gacha",
         skipReason: (role) => freeGachaSkipReason(role, this.taskConfig),
         execute: () =>
           this.executeGameCommand(
@@ -809,6 +826,7 @@ export class DailyTaskRunner {
       if (enabled !== true) continue;
       taskList.push({
         name,
+        lockId: "apex-guess",
         execute: async () => {
           const { successCount, skipCount, failCount, stopped } = await run({
             tokenId,
@@ -840,6 +858,7 @@ export class DailyTaskRunner {
       for (let i = 0; i < 3; i++) {
         taskList.push({
           name: `免费钓鱼 ${i + 1}/3`,
+          lockId: "fish",
           execute: () =>
             this.executeGameCommand(
               tokenId,
@@ -861,6 +880,7 @@ export class DailyTaskRunner {
           if (completed) continue;
           taskList.push({
             name: `${kingdoms[genieId - 1]}灯神免费扫荡`,
+            lockId: genieId === 5 ? "deep-sea" : "sweeps",
             skipReason: (role) => {
               const state = getDailyGenieState(role, this.taskConfig);
               if (state?.unlocked === false) return "角色尚未开启灯神";
@@ -885,6 +905,7 @@ export class DailyTaskRunner {
         for (let i = genieState.claimedTickets; i < 3; i++) {
           taskList.push({
             name: `每日灯神获取扫荡券 ${i + 1}/3`,
+            lockId: "tickets",
             execute: () =>
               this.executeGameCommand(
                 tokenId,
@@ -910,6 +931,7 @@ export class DailyTaskRunner {
     ) {
       taskList.push({
         name: "检查灯神每日任务状态",
+        lockId: "tickets",
         execute: () => {
           this.log(
             "灯神服务器状态未知，暂缓无法确认的步骤，请刷新后重试",
@@ -991,6 +1013,7 @@ export class DailyTaskRunner {
     // 咸王梦境
     taskList.push({
       name: "咸王梦境",
+      lockId: "dream",
       skipReason: (role) =>
         dreamSelectionSkipReason(
           role,
@@ -1031,11 +1054,9 @@ export class DailyTaskRunner {
     for (const weekly of [false, true]) {
       taskList.push({
         name: weekly ? "领取周常任务奖励" : "领取日常任务奖励",
+        lockId: weekly ? "weekly-points" : "points",
         dailyPointRewards: !weekly,
         execute: async () => {
-          if (!pointRewardsStarted && this.roleStateDirty)
-            await this.refreshServerRole(tokenId);
-          pointRewardsStarted = true;
           const definitions = weekly
             ? this.taskConfig.weeklyRewards
             : this.taskConfig.dailyRewards;
@@ -1082,6 +1103,7 @@ export class DailyTaskRunner {
     }
     taskList.push({
       name: "领取通行证奖励",
+      lockId: "pass-weekly",
       execute: () =>
         this.executeGameCommand(
           tokenId,
@@ -1104,28 +1126,37 @@ export class DailyTaskRunner {
         const task = taskList[i];
         this.activeCondition = task.condition ?? task.claimCondition;
         try {
-          if (task.skipReason) {
-            let reason = task.skipReason(this.roleData);
-            if (reason === "" && this.roleStateDirty)
-              reason = task.skipReason(await this.refreshServerRole(tokenId));
-            if (reason === null) {
-              this.log(
-                `${task.name}：配置或服务器状态不完整，暂缓执行`,
-                "warning",
-              );
-              summary.deferred++;
-              supplementalIncomplete++;
-              continue;
-            }
-            if (reason) {
-              this.log(`跳过 ${task.name}：${reason}`);
-              summary.skipped++;
-              continue;
-            }
-          }
           if (task.claimCondition !== undefined && !claimsStarted) {
             if (this.roleStateDirty) await this.refreshServerRole(tokenId);
             claimsStarted = true;
+          }
+          if (task.dailyPointRewards !== undefined && !pointRewardsStarted) {
+            if (this.roleStateDirty) await this.refreshServerRole(tokenId);
+            pointRewardsStarted = true;
+          }
+          // A claim needs both the original goal and the points feature.
+          const skipReason = () =>
+            this.locks[task.lockId ?? this.activeCondition] ||
+            (task.claimCondition !== undefined && this.locks.points) ||
+            task.skipReason?.(this.roleData);
+          let reason = skipReason();
+          if (reason === "" && this.roleStateDirty) {
+            await this.refreshServerRole(tokenId);
+            reason = skipReason();
+          }
+          if (reason === null) {
+            this.log(
+              `${task.name}：配置或服务器状态不完整，暂缓执行`,
+              "warning",
+            );
+            summary.deferred++;
+            supplementalIncomplete++;
+            continue;
+          }
+          if (reason) {
+            this.log(`跳过 ${task.name}：${reason}`);
+            summary.skipped++;
+            continue;
           }
           if (this.activeCondition !== undefined) {
             const previous = this.getTaskState(this.activeCondition);
@@ -1203,7 +1234,10 @@ export class DailyTaskRunner {
       }
     }
     await this.refreshServerRole(tokenId);
-    const serverTasks = getDailyTaskStates(this.roleData, this.taskConfig);
+    const serverTasks = getDailyTaskStates(
+      this.roleData,
+      this.taskConfig,
+    ).filter((task) => !this.locks[task.condition]);
     for (const state of serverTasks) {
       if (
         (attemptedConditions.has(state.condition) &&
@@ -1216,19 +1250,23 @@ export class DailyTaskRunner {
       (task) => task.status === "pending",
     ).length;
     summary.unclaimedTasks = serverTasks.filter(
-      (task) => task.status === "claimable",
+      (task) => !this.locks.points && task.status === "claimable",
     ).length;
     const daily = this.roleData.dailyTask;
     const pendingDailyRewards = new Set(
-      getClaimablePointRewards(daily, this.taskConfig.dailyRewards),
+      this.locks.points
+        ? []
+        : getClaimablePointRewards(daily, this.taskConfig.dailyRewards),
     );
     // A changed point total alone does not confirm that a requested reward was claimed.
     for (const id of requestedDailyRewards)
       if (daily.dailyReward[id] !== true) pendingDailyRewards.add(id);
     summary.remainingRewards =
       pendingDailyRewards.size +
-      getClaimablePointRewards(daily, this.taskConfig.weeklyRewards, true)
-        .length;
+      (this.locks["weekly-points"]
+        ? 0
+        : getClaimablePointRewards(daily, this.taskConfig.weeklyRewards, true)
+            .length);
     summary.incomplete =
       summary.remainingTasks +
       summary.unclaimedTasks +

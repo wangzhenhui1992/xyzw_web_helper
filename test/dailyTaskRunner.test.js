@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { taskLocks } from "../src/tasks/unlocks.js";
 import * as stateHelpers from "../src/utils/dailyTaskState.js";
 import { loadAutoGuess } from "./helpers/apexAutoGuess.js";
 import { loadModule } from "./helpers/loadModule.js";
 
 const accountSettings = new Map();
 const runnerDependencies = {
+  "@/tasks/unlocks.js": { taskLocks },
   "@/utils/campChallenge.js": {
     CAMP_DEFAULTS: { campEnable: false },
     runCampChallenge: async ({ send, settings, tokenId, shouldStop, log }) => {
@@ -89,6 +91,7 @@ function fixture(progress = {}) {
   let readFailure = false;
   const role = {
     levelId: 6001,
+    level: 100,
     legionId: 42,
     genie: { 1: 0, 2: 1, 3: 0, 4: 3, 5: 0 },
     dailyTask: {
@@ -426,6 +429,95 @@ for (const mode of [
   });
 }
 
+test("locked daily steps skip reads, formations and rewards while eligible steps continue", async (t) => {
+  t.mock.method(Date.prototype, "getUTCHours", () => 12);
+  for (const levelId of [10, 50, undefined]) {
+    const f = fixture({ 6: 0, 12: 0, 13: 1, 14: 0 });
+    f.role.levelId = levelId;
+    f.role.statistics = {};
+    f.role.statisticsTime = {};
+    f.role.dungeon.beginTime = 0;
+    f.role.dailyTask.dailyPoint = 20;
+    f.role.dailyTask.weekPoint = 100;
+    const logs = [];
+    const result = await f.runner().run(
+      "account-a",
+      { onLog: ({ message }) => logs.push(message) },
+      {
+        ...settings,
+        bossTimes: 1,
+        arenaEnable: true,
+        campEnable: true,
+        claimBottle: true,
+        apexGuessEnable: true,
+        apexVoteEnable: true,
+      },
+    );
+    const commands = f.calls
+      .map(({ cmd }) => cmd)
+      .filter((cmd) => cmd !== "role_getroleinfo");
+    if (levelId === 50) {
+      assert.ok(commands.includes("system_signinreward"));
+      assert.ok(commands.includes("task_claimdailyreward"));
+      assert.ok(commands.includes("task_claimweekreward"));
+      assert.ok(
+        commands.every((cmd) =>
+          [
+            "system_signinreward",
+            "discount_claimreward",
+            "card_claimreward",
+            "task_claimdailyreward",
+            "task_claimweekreward",
+            "activity_recyclewarorderrewardclaim",
+          ].includes(cmd),
+        ),
+        commands.join(", "),
+      );
+      assert.ok(
+        logs.some((line) => line.includes("珍宝阁") && line.includes("4001")),
+      );
+    } else assert.deepEqual(commands, []);
+    assert.equal(result.incomplete, 0);
+    assert.equal(result.failed, 0);
+  }
+});
+
+test("collection unlocks on reaching its configured main level and is checked again on rerun", async () => {
+  const f = fixture();
+  const runner = f.runner();
+  for (const levelId of [4000, 4001]) {
+    f.role.levelId = levelId;
+    f.calls.length = 0;
+    await runner.run("account-a", {}, settings);
+    assert.deepEqual(
+      f.calls.filter((c) => c.cmd.startsWith("collection_")).map((c) => c.cmd),
+      levelId === 4001
+        ? ["collection_goodslist", "collection_claimfreereward"]
+        : [],
+    );
+  }
+});
+
+test("free gacha requires both the main stage and lord level even on a free day", async () => {
+  for (const [levelId, level, expected] of [
+    [400, 11, 0],
+    [401, 10, 0],
+    [401, undefined, 0],
+    [401, 11, 1],
+  ]) {
+    const f = fixture();
+    Object.assign(f.role, { levelId, level });
+    f.role.dailyTask.dailyTime = Date.parse("2026-12-08T00:00:00+08:00") / 1000;
+    await f
+      .runner()
+      .run("account-a", {}, { ...settings, freeGachaEnable: true });
+    assert.equal(
+      f.calls.filter((c) => c.cmd === "gacha_drawreward").length,
+      expected,
+    );
+  }
+});
+
 test("locked genie sends no claims or sweeps, even with saved statistics", async () => {
   const f = fixture();
   f.role.levelId = 3000;
@@ -628,7 +720,7 @@ test("Monday daily genie performs the deep-sea free sweep only once", async () =
   assert.equal(f.role.items[1021].quantity, 12);
 });
 
-test("the default runner loads CDN configuration before reading server progress", async (t) => {
+test("the default runner loads CDN conditions and uses module and activity thresholds", async (t) => {
   const f = fixture();
   const urls = [];
   t.mock.method(globalThis, "fetch", async (url) => {
@@ -642,6 +734,8 @@ test("the default runner loads CDN configuration before reading server progress"
               DailyTaskConf: definitions,
               DayLimitConf: config.dailyRewards,
               WeekLimitConf: config.weeklyRewards,
+              ModuleConf: { 10135: { condition: [{ type: 1, value: 6002 }] } },
+              ActivityConf: { 12: { condition: [{ type: 1, value: 6002 }] } },
             },
     };
   });
@@ -657,6 +751,9 @@ test("the default runner loads CDN configuration before reading server progress"
   ]);
   assert.ok(f.calls.some((c) => c.cmd === "role_getroleinfo"));
   assert.ok(!f.calls.some((c) => c.cmd === "system_getdatabundlever"));
+  assert.ok(f.calls.some((c) => c.cmd === "discount_claimreward"));
+  assert.ok(!f.calls.some((c) => c.cmd.startsWith("collection_")));
+  assert.ok(!f.calls.some((c) => c.cmd === "system_signinreward"));
 });
 
 test("a failed CDN config download stops the default runner before game commands", async (t) => {
@@ -832,6 +929,7 @@ test("free gacha checks the configured weekday and the latest free-use stamp", a
     "available",
     "used",
     "used-during-run",
+    "missing-level-on-refresh",
     "unknown",
   ]) {
     const f = fixture();
@@ -851,11 +949,9 @@ test("free gacha checks the configured weekday and the latest free-use stamp", a
       "account-a",
       {
         onLog: ({ message }) => {
-          if (
-            mode === "used-during-run" &&
-            message.includes("执行中: 领取珍宝阁免费礼包")
-          )
-            stamp();
+          if (!message.includes("执行中: 领取珍宝阁免费礼包")) return;
+          if (mode === "used-during-run") stamp();
+          if (mode === "missing-level-on-refresh") delete f.role.level;
         },
       },
       { ...settings, freeGachaEnable: true },

@@ -62,6 +62,9 @@
       <p v-if="draft.enabled" class="timing">
         下方显示未来 8 天内各项的下次安排。调整后保存即可重新排程。
       </p>
+      <p v-if="Object.keys(row.locks).length" class="muted">
+        未解锁的项目暂时跳过。解锁后按勾选项和消耗授权执行。
+      </p>
       <section v-for="group of taskGroups" :key="group.title">
         <h3>{{ group.title }}</h3>
         <div class="choices">
@@ -77,8 +80,11 @@
               }}{{
                 t.id === "4" ? "（免费）" : t.id === "13" ? "（最多 3 场）" : ""
               }}
+              <small v-if="row.locks[t.id]" class="lock-note"
+                >未解锁 · {{ row.locks[t.id] }}</small
+              >
               <small
-                v-if="draft.enabled && draft.tasks.includes(t.id)"
+                v-else-if="draft.enabled && draft.tasks.includes(t.id)"
                 class="next"
                 >{{ nextTime(t.id) }}</small
               >
@@ -112,8 +118,11 @@
             value="tower"
             aria-label="咸将塔挑战"
           />咸将塔挑战
+          <small v-if="row.locks.tower" class="lock-note"
+            >未解锁 · {{ row.locks.tower }}</small
+          >
           <small
-            v-if="draft.enabled && draft.tasks.includes('tower')"
+            v-else-if="draft.enabled && draft.tasks.includes('tower')"
             class="next"
             >{{ nextTime("tower") }}</small
           >
@@ -127,8 +136,11 @@
             value="camp-attack"
             aria-label="篝火营地挑战"
           />篝火营地挑战
+          <small v-if="row.locks['camp-attack']" class="lock-note"
+            >未解锁 · {{ row.locks["camp-attack"] }}</small
+          >
           <small
-            v-if="draft.enabled && draft.tasks.includes('camp-attack')"
+            v-else-if="draft.enabled && draft.tasks.includes('camp-attack')"
             class="next"
             >{{ nextTime("camp-attack") }}</small
           >
@@ -150,8 +162,11 @@
             value="apex-guess"
             aria-label="盐山竞猜"
           />盐山竞猜
+          <small v-if="row.locks['apex-guess']" class="lock-note"
+            >未解锁 · {{ row.locks["apex-guess"] }}</small
+          >
           <small
-            v-if="draft.enabled && draft.tasks.includes('apex-guess')"
+            v-else-if="draft.enabled && draft.tasks.includes('apex-guess')"
             class="next"
             >{{ nextTime("apex-guess") }}</small
           >
@@ -168,7 +183,12 @@
             <b>{{ t.name }}</b>
             <div class="muted">{{ t.note }}</div>
             <small
-              v-if="
+              v-if="row.locks[t.id === 'box' ? '7' : '4']"
+              class="lock-note"
+              >未解锁 · {{ row.locks[t.id === "box" ? "7" : "4"] }}</small
+            >
+            <small
+              v-else-if="
                 t.id === 'box' && draft.enabled && draft.spend.includes('box')
               "
               class="next"
@@ -372,6 +392,15 @@ async function submit(action) {
   align-items: center;
   gap: 8px;
   font-size: 13px;
+}
+.lock-note {
+  display: block;
+  color: var(--sub);
+  font-size: 12px;
+  font-weight: 400;
+}
+.extra-slot:has(.lock-note) {
+  flex-wrap: wrap;
 }
 .next {
   display: block;

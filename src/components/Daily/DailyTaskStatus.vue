@@ -271,7 +271,7 @@
               >{{ task.name
               }}<template v-if="task.required"
                 >（{{ task.progress }}/{{ task.required }}）</template
-              ></span
+              ><small v-if="task.reason"> · {{ task.reason }}</small></span
             >
           </div>
           <n-tag :type="task.completed ? 'success' : 'default'" size="small">
@@ -360,6 +360,7 @@ import {
 import CampSettingsFields from "@/components/Club/CampSettingsFields.vue";
 import { appStorage } from "@/persistence/store";
 import { useTokenStore } from "@/stores/tokenStore";
+import { taskLocks } from "@/tasks/unlocks.js";
 import { CAMP_DEFAULTS } from "@/utils/campChallenge.js";
 import { DailyTaskRunner } from "@/utils/dailyTaskRunner";
 import {
@@ -424,7 +425,17 @@ const tasks = ref([
   { id: "genie-free-sweeps", name: "每日灯神免费扫荡", completed: false },
 ]);
 
+const ruleIds = {
+  "genie-tickets": "tickets",
+  "genie-free-sweeps": "sweeps",
+  "club-sign-in": "club",
+  "arena-daily": "arena",
+  "apex-vote": "apex-guess",
+};
 const displayedTasks = computed(() => {
+  const role = roleInfo.value?.role;
+  const locks =
+    isConnected.value && role ? taskLocks(role, unlockConfig.value) : {};
   const clubStatus =
     isConnected.value && clubSignInStatus(roleInfo.value?.role);
   return [
@@ -463,7 +474,18 @@ const displayedTasks = computed(() => {
       completed: false,
       statusText: settings.value.apexVoteEnable ? "补差时检查" : "未启用",
     },
-  ];
+  ].map((task) => {
+    const reason = locks[ruleIds[task.id] ?? task.id];
+    return reason
+      ? {
+          ...task,
+          completed: false,
+          required: null,
+          statusText: "未开启",
+          reason,
+        }
+      : task;
+  });
 });
 
 // 选项配置
@@ -516,6 +538,7 @@ const log = (message, type = "info") => {
 };
 
 // 同步服务器任务完成状态
+const unlockConfig = ref(null);
 let configRequest = null;
 let configTokenId = null;
 let statusSyncVersion = 0;
@@ -538,6 +561,7 @@ const syncCompleteFromServer = async (resp, { silent = false } = {}) => {
     )
       return;
     if (!isConnected.value) throw new Error("WebSocket 已断开，任务状态未知");
+    unlockConfig.value = config;
     const states = getDailyTaskStates(resp?.role, config);
     const labels = {
       pending: "未完成",

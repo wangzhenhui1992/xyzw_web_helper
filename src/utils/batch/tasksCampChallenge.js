@@ -3,22 +3,23 @@ import {
   isTaskBusinessError,
   runWithDailyTaskLock,
 } from "../dailyTaskState.js";
+import { connectTask } from "./connectTask.js";
 
 /** 批量入口和定时任务共用账号设置和篝火执行器。 */
-export function createTasksCampChallenge({
-  selectedTokens,
-  tokens,
-  tokenStatus,
-  isRunning,
-  shouldStop,
-  ensureConnection,
-  releaseConnectionSlot,
-  tokenStore,
-  addLog,
-  message,
-  currentRunningTokenId,
-  loadSettings,
-}) {
+export function createTasksCampChallenge(deps) {
+  const {
+    selectedTokens,
+    tokens,
+    tokenStatus,
+    isRunning,
+    shouldStop,
+    releaseConnectionSlot,
+    tokenStore,
+    addLog,
+    message,
+    currentRunningTokenId,
+    loadSettings,
+  } = deps;
   async function runForAccount(tokenId, mode) {
     const token = tokens.value.find((item) => item.id === tokenId);
     const log = (text, type = "info") =>
@@ -37,14 +38,18 @@ export function createTasksCampChallenge({
       checkStop();
       tokenStatus.value[tokenId] = "running";
       await runWithDailyTaskLock(tokenId, async () => {
-        await ensureConnection(
+        const role = await connectTask(
+          deps,
           tokenId,
-          2,
-          (owned) => {
-            ownsSlot = owned;
+          mode === "rewards" ? "camp" : "camp-attack",
+          {
+            battle: mode !== "rewards",
+            onSlotChange(owned) {
+              ownsSlot = owned;
+            },
           },
-          mode !== "rewards",
         );
+        if (!role) return;
         checkStop();
         const settings = loadSettings(tokenId);
         if (!settings) throw new Error("账号设置读取失败");
@@ -101,7 +106,8 @@ export function createTasksCampChallenge({
         log(`本次领取篝火奖励 ${result.claimed} 项`);
         if (petError) throw petError;
       });
-      tokenStatus.value[tokenId] = "completed";
+      if (tokenStatus.value[tokenId] !== "skipped")
+        tokenStatus.value[tokenId] = "completed";
     } catch (error) {
       tokenStatus.value[tokenId] = error.interrupted ? "stopped" : "failed";
       log(

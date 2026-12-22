@@ -96,6 +96,8 @@ test("真实后台配合模拟游戏，逐个角色授权，关闭页面后定�
             return {
               role: {
                 roleId: 9999,
+                levelId: 8001,
+                level: 6000,
                 dailyTask: structuredClone(daily),
                 legionId: 0,
                 statistics: {},
@@ -612,6 +614,8 @@ test("本机多号同步识别新建的连接，读取成功后逐个释放", as
       const roleId = window.__testWebSockets.created + 100;
       const role = {
         roleId,
+        levelId: 8001,
+        level: 6000,
         dailyTask: {
           dailyTime,
           weekTime: dailyTime,

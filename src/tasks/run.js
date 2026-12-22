@@ -38,6 +38,7 @@ import {
   weeklyIds,
 } from "./plan.js";
 import { runTower } from "./tower.js";
+import { roleLevels, taskLocks } from "./unlocks.js";
 
 const periodic = [
   ...createPeriodicActivityTasks(),
@@ -59,6 +60,10 @@ export function taskFailure(error) {
   if (Number.isSafeInteger(code) && code > 0) {
     const reason =
       {
+        200160: "玩法尚未开放，请核对本服资格和开放时间",
+        2300070: "未加入俱乐部",
+        1000020: "今日已领奖",
+        12000116: "今日免费奖励已领",
         200400: "操作过快，稍后再试",
         1500010: "咸将塔已全部通关",
         1500020: "小鱼干不足，请等待恢复",
@@ -92,9 +97,10 @@ export function getIdentity(role) {
   return String(id);
 }
 
-function snapshot(role, config, now) {
+function snapshot(role, config, raw, now) {
   const daily = role.dailyTask;
-  const states = getDailyTaskStates(role, config);
+  const locks = taskLocks(role, raw);
+  const states = locks.points ? [] : getDailyTaskStates(role, config);
   const rewards = (weekly) => {
     const tiers = weekly ? config.weeklyRewards : config.dailyRewards;
     const map = weekly ? daily.weekReward : daily.dailyReward;
@@ -118,12 +124,14 @@ function snapshot(role, config, now) {
     day: gameDay(now),
     updated: now,
     roleId: getIdentity(role),
+    ...roleLevels(role),
+    locks,
     states,
-    arena: getDailyArenaState(role)?.progress ?? null,
-    daily: rewards(false),
-    weekly: rewards(true),
-    deepSea: getDeepSeaState(role, now),
-    dream: dreamSelectionSkipReason(role, config, now),
+    arena: locks["13"] ? null : (getDailyArenaState(role)?.progress ?? null),
+    daily: locks.points ? null : rewards(false),
+    weekly: locks["weekly-points"] ? null : rewards(true),
+    deepSea: locks["deep-sea"] ? null : getDeepSeaState(role, now),
+    dream: locks.dream ? null : dreamSelectionSkipReason(role, config, now),
     passes: {},
   };
 }
@@ -153,6 +161,7 @@ export async function runPlan({
   let identity = roleId ? String(roleId) : null;
   let role;
   let view;
+  let currentTask;
   let serverDay;
   let lastRead = session.lastRoleAt ?? -Infinity;
   let lastSent = -Infinity;
@@ -163,9 +172,13 @@ export async function runPlan({
   const selected = slots && new Map(slots.map((s) => [s.id, s.until]));
   // A timed batch may claim the points earned by its own daily goals. The
   // participant flags and item budgets still come from the original plan.
-  const hasDaily =
-    selected && goals.some((t) => selected.has(t.id) && allowed(plan, t.id));
+  const hasDaily = () =>
+    goals.some(
+      (t) =>
+        selected.get(t.id) > now() && !view.locks[t.id] && allowed(plan, t.id),
+    );
   function active(id) {
+    if (view.locks[id]) return false;
     if (mode === "overview-sync")
       return trackingIds.includes(id) || id === "pass-weekly";
     if (mode === "events-sync")
@@ -176,7 +189,8 @@ export async function runPlan({
     if (weeklyIds.includes(id) && !weekAllowed) return false;
     if (selected) {
       if (!allowed(plan, id)) return false;
-      if (hasDaily && (id === "points" || id === "weekly-points")) return true;
+      if ((id === "points" || id === "weekly-points") && hasDaily())
+        return true;
       if (id === "camp" && selected.has("camp-attack")) return true;
       return selected.get(id) > now();
     }
@@ -205,6 +219,8 @@ export async function runPlan({
     );
     if (delay > 0) await sleep(delay);
     assertLive();
+    if (cmd !== "role_getroleinfo" && view?.locks[currentTask])
+      throw new StepDeferred(view.locks[currentTask]);
     guard?.();
     lastSent = now();
     if (cmd === "role_getroleinfo") lastRead = lastSent;
@@ -230,10 +246,11 @@ export async function runPlan({
     serverDay = day;
     assertLive();
     const prior = view ?? previous;
-    view = snapshot(role, config, now());
+    view = snapshot(role, config, raw, now());
     if (prior?.roleId === actual) {
       for (const [id, entry] of Object.entries(prior.passes ?? {})) {
         if (
+          !view.locks[id] &&
           entry?.at &&
           (id === "pass-weekly"
             ? inWeek(Math.floor(entry.at / 1000), now())
@@ -271,6 +288,8 @@ export async function runPlan({
     report(view, results);
   }
   async function step(id, execute) {
+    const parent = currentTask;
+    currentTask = id;
     onStart(id);
     result(id, "running", "执行中");
     try {
@@ -281,7 +300,15 @@ export async function runPlan({
       const note = latest
         ? `${results[id].note} · ${taskFailure(error)}`
         : taskFailure(error);
-      result(id, "deferred", note, { tower: latest });
+      // A live server can still reject an otherwise eligible role (for
+      // example during a staged rollout). This is not a transport failure.
+      const skipped =
+        error?.gameCode === 200160 ||
+        (error?.gameCode === 2300070 &&
+          ["club", "peach", "camp", "camp-attack"].includes(id)) ||
+        (error?.gameCode === 1000020 && id === "gift") ||
+        (error?.gameCode === 12000116 && id === "collection");
+      result(id, skipped ? "skipped" : "deferred", note, { tower: latest });
       if (error instanceof StepDeferred) return;
       if (
         !Number.isSafeInteger(error?.gameCode) ||
@@ -291,10 +318,17 @@ export async function runPlan({
         throw error;
       // A business rejection can be isolated only after a fresh same-role, same-day read.
       await read();
+    } finally {
+      currentTask = parent;
     }
   }
   await read();
   if (mode === "sync") return { view, results };
+  if (view.locks[mode]) {
+    results[mode] = { status: "skipped", note: view.locks[mode] };
+    report(view, results);
+    return { view, results };
+  }
   // A configuration change must never raise the limits of an existing authorization.
   for (const goal of goals)
     if (active(goal.id) && state(goal.condition)?.required !== goal.count)
@@ -456,6 +490,7 @@ export async function runPlan({
     for (const task of view.states) {
       const id = String(task.condition);
       if (
+        view.locks[id] ||
         state(task.condition)?.status !== "claimable" ||
         !(active("points") || active(id))
       )
@@ -559,7 +594,7 @@ export async function runPlan({
     inspectOnly,
     roleId: identity,
   };
-  if (mode === "events-sync" || mode === "overview-sync")
+  if (active("salt-cup"))
     await step("salt-cup", async () => {
       const outcome = await saltCupStatus(contest);
       result("salt-cup", outcome.status, outcome.reason, outcome);

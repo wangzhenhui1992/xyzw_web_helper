@@ -1,3 +1,4 @@
+import { connectTask } from "./connectTask.js";
 /**
  * 功法类任务
  * 包含: batchLegacyClaim, batchLegacyGiftSendEnhanced
@@ -15,7 +16,6 @@ export function createTasksLegacy(deps) {
     tokenStatus,
     isRunning,
     shouldStop,
-    ensureConnection,
     releaseConnectionSlot,
     connectionQueue,
     batchSettings,
@@ -53,7 +53,7 @@ export function createTasksLegacy(deps) {
           message: `=== 开始领取功法残卷: ${token.name} ===`,
           type: "info",
         });
-        await ensureConnection(tokenId);
+        if (!(await connectTask(deps, tokenId, "legacy-hangup"))) return;
 
         const LegacyClaimHangUpResp = await tokenStore.sendMessageWithPromise(
           tokenId,
@@ -155,14 +155,11 @@ export function createTasksLegacy(deps) {
             type: "info",
           });
 
-          await ensureConnection(tokenId);
+          const role = await connectTask(deps, tokenId, "legacy-hangup");
+          if (!role) return;
 
-          const roleInfo = await tokenStore.sendGetRoleInfo(tokenId);
           const legacyFragmentCount =
-            Math.min(
-              roleInfo?.role?.items?.[giftConfig.itemId]?.quantity,
-              9999,
-            ) || 0;
+            Math.min(role.items?.[giftConfig.itemId]?.quantity, 9999) || 0;
           if (isScheduledTask) {
             if (legacyFragmentCount === 0) {
               addLog({

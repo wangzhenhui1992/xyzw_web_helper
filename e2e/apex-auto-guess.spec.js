@@ -11,6 +11,8 @@ test.beforeEach(async ({ page }) => {
     bossTimes: 0,
     arenaEnable: false,
     freeGachaEnable: false,
+    claimGenieTickets: false,
+    genieSweepEnable: false,
     commandDelay: 0,
     taskDelay: 0,
   });
@@ -110,6 +112,12 @@ test.beforeEach(async ({ page }) => {
 
 test("盐山自动识别竞猜期，按最新助威数选队并跳过平票", async ({ page }) => {
   await page.getByRole("button", { name: "切换到 测试主号" }).click();
+  await page.evaluate(() => {
+    const store = document
+      .querySelector("#app")
+      .__vue_app__.config.globalProperties.$pinia._s.get("tokens");
+    store.gameData.roleInfo = { role: { levelId: 6001, level: 4001 } };
+  });
   await page.locator(".section-tabs").getByText("逐鹿盐山").click();
   const panel = page.locator(".apex-challenge-container");
   await panel.getByText("🎯 竞猜", { exact: true }).click();
@@ -134,6 +142,12 @@ test("盐山自动识别助威期，用全部鼓槌助威最新人气最高的�
   page,
 }) => {
   await page.getByRole("button", { name: "切换到 测试主号" }).click();
+  await page.evaluate(() => {
+    const store = document
+      .querySelector("#app")
+      .__vue_app__.config.globalProperties.$pinia._s.get("tokens");
+    store.gameData.roleInfo = { role: { levelId: 6001, level: 4001 } };
+  });
   await page.locator(".section-tabs").getByText("逐鹿盐山").click();
   const panel = page.locator(".apex-challenge-container");
   await panel.getByText("📣 助威", { exact: true }).click();
@@ -182,7 +196,8 @@ test("日常一键补差按各角色独立保存的开关执行竞猜和助威",
     const dailyTime = Date.parse("2026-07-20T00:00:00+08:00") / 1000;
     store.sendGetRoleInfo = async () => ({
       role: {
-        levelId: 1,
+        levelId: 6001,
+        level: 4001,
         legionId: 0,
         dailyTask: {
           dailyTime,

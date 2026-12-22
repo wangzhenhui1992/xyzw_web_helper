@@ -1,4 +1,5 @@
 import { isDungeonOpen, merchantConfig } from "@/utils/dreamConstants";
+import { connectTask } from "./connectTask.js";
 
 /**
  * 宝库、梦境类任务
@@ -200,7 +201,7 @@ export function createTasksDungeon(deps) {
           message: `=== 开始咸王梦境: ${token.name} ===`,
           type: "info",
         });
-        await ensureConnection(tokenId);
+        if (!(await connectTask(deps, tokenId, "dream"))) return;
         if (shouldStop.value) return;
         const mjbattleTeam = { 0: 107 };
         const dayOfWeek = new Date().getDay();
@@ -289,27 +290,15 @@ export function createTasksDungeon(deps) {
           message: `=== 开始梦境购买: ${token.name} ===`,
           type: "info",
         });
-        await ensureConnection(tokenId);
+        const role = await connectTask(deps, tokenId, "dream");
+        if (!role) return;
 
-        // 1. 获取角色信息以获得商店数据
-        const roleInfo = await tokenStore.sendMessageWithPromise(
-          tokenId,
-          "role_getroleinfo",
-          {},
-          15000,
-        );
-
-        if (
-          !roleInfo ||
-          !roleInfo.role ||
-          !roleInfo.role.dungeon ||
-          !roleInfo.role.dungeon.merchant
-        ) {
+        if (!role.dungeon?.merchant) {
           throw new Error("无法获取梦境商店数据");
         }
 
-        const merchantData = roleInfo.role.dungeon.merchant;
-        const levelId = roleInfo.role.levelId || 0;
+        const merchantData = role.dungeon.merchant;
+        const levelId = role.levelId || 0;
         let successCount = 0;
         let failCount = 0;
 

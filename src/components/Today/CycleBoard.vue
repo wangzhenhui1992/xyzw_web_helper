@@ -10,19 +10,20 @@
       <span>待领 {{ cell.tower.pending }} 章</span>
     </div>
     <p v-if="cell.note">{{ cell.note }}</p>
-    <p v-if="column.id === 'legacy-hangup' && fullTime(row)">
+    <p v-if="!cell.locked && column.id === 'legacy-hangup' && fullTime(row)">
       {{ fullTime(row) }}
     </p>
     <p v-if="row.schedule && cell.enabled && !column.readOnly" class="muted">
       {{ column.tower ? "下次领奖核对" : "下次自动执行" }} · 北京时间
       {{ row.schedule.byTask[column.id] || "待官方赛程或后台排程" }}
     </p>
-    <template v-if="column.tower">
+    <template v-if="column.tower && !cell.locked">
       <p v-if="challengeEnabled && row.schedule" class="muted">
         下次挑战 · 北京时间
         {{ row.schedule.byTask[column.tower.challenge] || "等待排程" }}
       </p>
-      <p v-if="!column.tower.challenge" class="muted">
+      <p v-if="challengeLock" class="muted">挑战未解锁 · {{ challengeLock }}</p>
+      <p v-else-if="!column.tower.challenge" class="muted">
         变异塔（怪异咸将塔）请在游戏内挑战。托管可领取已通关的章节奖励，个人和军团任务奖励见「塔任务」。
       </p>
       <p v-else-if="!row.managed" class="muted">
@@ -32,9 +33,11 @@
         {{ towerRoundNotice }}
       </p>
     </template>
-    <p v-else class="muted">{{ column.note }}</p>
-    <p v-if="stamp" class="muted">上次核对 {{ stamp }}</p>
-    <p v-if="row.last?.status === 'failed'" class="bad">{{ row.last.note }}</p>
+    <p v-else-if="!cell.locked" class="muted">{{ column.note }}</p>
+    <p v-if="!cell.locked && stamp" class="muted">上次核对 {{ stamp }}</p>
+    <p v-if="!cell.locked && row.last?.status === 'failed'" class="bad">
+      {{ row.last.note }}
+    </p>
     <div class="tools">
       <button v-if="row.busy" class="btn" @click="emit('stop', row)">
         停止
@@ -57,7 +60,7 @@
         >
           {{ column.tower ? "同步进度" : weekly ? "同步周任务" : "同步活动" }}
         </button>
-        <template v-if="!column.readOnly">
+        <template v-if="!column.readOnly && !cell.locked">
           <button
             v-if="cell.enabled"
             class="btn primary"
@@ -69,7 +72,9 @@
           <button v-else class="btn primary" @click="emit('plan')">
             {{ column.tower ? "设置领奖" : "未启用 · 设置" }}
           </button>
-          <template v-if="column.tower?.challenge && row.managed">
+          <template
+            v-if="column.tower?.challenge && !challengeLock && row.managed"
+          >
             <button
               v-if="challengeEnabled"
               class="btn"
@@ -97,10 +102,13 @@
       </button>
     </div>
     <p v-if="blocked" class="muted">{{ row.label }}</p>
-    <section v-if="weekly">
+    <section v-if="!cell.locked && weekly">
       <h3>本周活跃 · {{ period }}</h3>
       <p class="muted">周一 00:00 重置 · 距重置 {{ remaining }}</p>
-      <div v-if="row.weekView?.weekly" class="tiers">
+      <div
+        v-if="!row.locks['weekly-points'] && row.weekView?.weekly"
+        class="tiers"
+      >
         <div
           v-for="tier in row.weekView.weekly.tiers"
           :key="tier.id"
@@ -126,7 +134,7 @@
           {{ weekLoot[tier.id] }}
         </div>
       </div>
-      <div v-if="missions.length" class="missions">
+      <div v-if="!row.locks['pass-weekly'] && missions.length" class="missions">
         <h3>通行证周任务明细 ({{ missions.length }})</h3>
         <div v-for="m in missions" :key="`${m.actId}-${m.id}`">
           <b>{{ passNames[m.condition] || `任务 #${m.id}` }}</b>
@@ -145,7 +153,7 @@
         </div>
       </div>
     </section>
-    <section v-else-if="!column.tower">
+    <section v-else-if="!cell.locked && !column.tower">
       <h3>活动赛程</h3>
       <div class="schedule">
         <div v-for="slot in agenda" :key="slot.code">
@@ -162,7 +170,7 @@
         </div>
       </div>
     </section>
-    <section v-if="!column.tower">
+    <section v-if="!cell.locked && !column.tower">
       <h3>
         {{ weekly ? "周常手动核对" : "轮换活动核对" }} ·
         {{ markedCount(row.id) }}/{{ checklist.length }}
@@ -201,6 +209,9 @@ const props = defineProps({
 const emit = defineEmits(["run", "sync", "plan", "play", "stop", "catalog"]);
 const weekly = computed(() => props.column.weekly);
 const cell = computed(() => cycleCell(props.row, props.column, props.now));
+const challengeLock = computed(
+  () => props.row.locks[props.column.tower?.challenge],
+);
 const challengeEnabled = computed(
   () =>
     props.column.tower?.challenge &&

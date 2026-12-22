@@ -1,3 +1,4 @@
+import { connectTask } from "./connectTask.js";
 /**
  * 竞技场、补齐类任务
  * 包含: batcharenafight, batchTopUpFish, batchTopUpArena
@@ -17,7 +18,6 @@ export function createTasksArena(deps) {
     tokenStatus,
     isRunning,
     shouldStop,
-    ensureConnection,
     releaseConnectionSlot,
     connectionQueue,
     batchSettings,
@@ -60,17 +60,13 @@ export function createTasksArena(deps) {
           message: `=== 开始一键竞技场战斗: ${token.name} ===`,
           type: "info",
         });
-        await ensureConnection(tokenId);
+        const role = await connectTask(deps, tokenId, "arena", {
+          battle: true,
+        });
+        if (!role) return;
         if (shouldStop.value) return;
 
         // 检查咸神门票 (ID: 1007)
-        let role = tokenStore.gameData?.roleInfo?.role;
-        if (!role) {
-          try {
-            const roleInfo = await tokenStore.sendGetRoleInfo(tokenId);
-            role = roleInfo?.role;
-          } catch {}
-        }
         const ticketCount = role?.items?.[1007]?.quantity || 0;
         addLog({
           time: new Date().toLocaleTimeString(),
@@ -243,7 +239,8 @@ export function createTasksArena(deps) {
           message: `=== 开始钓鱼补齐: ${token.name} ===`,
           type: "info",
         });
-        await ensureConnection(tokenId);
+        const role = await connectTask(deps, tokenId, "fish");
+        if (!role) return;
         addLog({
           time: new Date().toLocaleTimeString(),
           message: `${token.name} 获取月度任务进度...`,
@@ -304,13 +301,6 @@ export function createTasksArena(deps) {
           type: "info",
         });
 
-        let role = tokenStore.gameData?.roleInfo?.role;
-        if (!role) {
-          try {
-            const roleInfo = await tokenStore.sendGetRoleInfo(tokenId);
-            role = roleInfo?.role;
-          } catch {}
-        }
         let freeUsed = 0;
         const lastFreeTime = Number(
           role?.statisticsTime?.["artifact:normal:lottery:time"] || 0,
@@ -578,7 +568,10 @@ export function createTasksArena(deps) {
           message: `=== 开始竞技场补齐: ${token.name} ===`,
           type: "info",
         });
-        await ensureConnection(tokenId);
+        const role = await connectTask(deps, tokenId, "arena", {
+          battle: true,
+        });
+        if (!role) return;
 
         const teamInfo = await tokenStore.sendMessageWithPromise(
           tokenId,
@@ -677,13 +670,6 @@ export function createTasksArena(deps) {
         });
 
         // 检查咸神门票 (ID: 1007)
-        let role = tokenStore.gameData?.roleInfo?.role;
-        if (!role) {
-          try {
-            const roleInfo = await tokenStore.sendGetRoleInfo(tokenId);
-            role = roleInfo?.role;
-          } catch {}
-        }
         const ticketCount = role?.items?.[1007]?.quantity || 0;
         addLog({
           time: new Date().toLocaleTimeString(),

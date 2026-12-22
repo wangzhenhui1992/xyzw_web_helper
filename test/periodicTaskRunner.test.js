@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as unlocks from "../src/tasks/unlocks.js";
 import { loadModule } from "./helpers/loadModule.js";
 
 const state = await loadModule(
@@ -12,6 +13,7 @@ async function fixture({ tasks = [], send, loadConfig } = {}) {
   const module = await loadModule(
     new URL("../src/utils/periodicTaskRunner.js", import.meta.url),
     {
+      "@/tasks/unlocks.js": unlocks,
       "@/utils/dailyTaskState": state,
       "@/utils/periodicTaskConfig": {
         loadPeriodicTaskConfig: async () => ({}),
@@ -29,7 +31,10 @@ async function fixture({ tasks = [], send, loadConfig } = {}) {
     getWebSocketStatus: () => "connected",
     sendMessageWithPromise: async (...args) => {
       calls.push(args);
-      return send?.(...args);
+      const value = await send?.(...args);
+      if (args[1] !== "role_getroleinfo") return value;
+      const body = value?.body ?? value ?? {};
+      return { ...body, role: { levelId: 9001, level: 6000, ...body.role } };
     },
   };
   const runner = new module.PeriodicTaskRunner(store, {
@@ -338,4 +343,39 @@ test("default game clock requires a new correlated server timestamp, not an old 
     1,
   );
   assert.ok(observed >= now && observed < now + 1000);
+});
+
+test("低级角色只执行已解锁的周常，跳过怪异塔、寻宝、功法和深海", async () => {
+  const tasks = [
+    "weird-tower-tasks",
+    "weird-tower-free",
+    "legacy-hangup",
+    "deep-sea",
+  ].map((id) => ({
+    id,
+    name: id,
+    group: "rewards",
+    run: async (ctx) => {
+      await ctx.write("forbidden");
+      return { status: "completed" };
+    },
+  }));
+  const dailyTask = { weekPoint: 100, weekTime: 1795968000, weekReward: {} };
+  const f = await fixture({
+    tasks,
+    send: async (id, cmd) => {
+      if (cmd === "task_claimweekreward") dailyTask.weekReward[1] = true;
+      return {
+        role: { levelId: 51, level: 12, dailyTask: structuredClone(dailyTask) },
+      };
+    },
+  });
+  const summary = await f.runner.run("account");
+  assert.equal(summary.completed, 1);
+  assert.equal(summary.skipped, 4);
+  assert.ok(summary.results.slice(1).every((row) => row.reason));
+  assert.deepEqual(
+    f.calls.map(([, cmd]) => cmd),
+    ["role_getroleinfo", "task_claimweekreward", "role_getroleinfo"],
+  );
 });

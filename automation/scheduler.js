@@ -18,6 +18,7 @@ import {
   taskFailure,
 } from "../src/tasks/run.js";
 import { runTower } from "../src/tasks/tower.js";
+import { roleLevels, taskLocks } from "../src/tasks/unlocks.js";
 import { createConnections } from "./connections.js";
 import { connect } from "./session.js";
 import { createTimetable } from "./timetable.js";
@@ -93,6 +94,8 @@ export function createScheduler({
  CREATE TABLE IF NOT EXISTS roles(
  id TEXT PRIMARY KEY,gameId TEXT UNIQUE NOT NULL,name TEXT,server TEXT,secret BLOB NOT NULL,
  plan TEXT NOT NULL,view TEXT,lastSlot TEXT);
+ CREATE TABLE IF NOT EXISTS role_levels(
+ id TEXT PRIMARY KEY REFERENCES roles(id) ON DELETE CASCADE, levels TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS spend(gameId TEXT,day TEXT,kind TEXT,used INTEGER,PRIMARY KEY(gameId,day,kind));
  CREATE TABLE IF NOT EXISTS runs(
  n INTEGER PRIMARY KEY,id TEXT REFERENCES roles(id) ON DELETE CASCADE, day TEXT, mode TEXT,kind TEXT,
@@ -106,8 +109,28 @@ export function createScheduler({
       undefined,
       signal,
     );
-  const links = createConnections({ db, now, dial, onVerified: fillTower });
+  // Keep just the verified fields needed for planning. A role with no
+  // unlocked tasks may never have had a daily run or a progress snapshot.
+  const levels = db.prepare("SELECT levels FROM role_levels WHERE id=?");
+  const saveLevels = db.prepare(`INSERT INTO role_levels VALUES(?,?)
+    ON CONFLICT(id) DO UPDATE SET levels=excluded.levels WHERE levels<>excluded.levels`);
+  function remember(id, role) {
+    saveLevels.run(id, encode(roleLevels(role)));
+  }
+  const links = createConnections({
+    db,
+    now,
+    dial,
+    onVerified(account, role, current) {
+      remember(account.id, role);
+      return fillTower(account, role, current);
+    },
+  });
   const timetable = createTimetable(db, configuration, now);
+  function locksFor(id) {
+    const saved = levels.get(id);
+    return saved ? taskLocks(JSON.parse(saved.levels), timetable.rules) : {};
+  }
   const planning = new Set();
   const jobs = new Map();
   let closed = false;
@@ -218,7 +241,8 @@ export function createScheduler({
     let session;
     try {
       session = await transport(token);
-      const gameId = getIdentity((await session.send("role_getroleinfo")).role);
+      const { role } = await session.send("role_getroleinfo");
+      const gameId = getIdentity(role);
       requireValue(!closed, "服务已停止");
       const previous = row(id);
       requireValue(
@@ -248,6 +272,7 @@ export function createScheduler({
         seal(key, `${id}:${gameId}`, token),
         encode(plan),
       );
+      remember(id, role);
       links.reset(id);
       if (startFree) {
         links.adopt(id, session);
@@ -354,8 +379,11 @@ export function createScheduler({
     void drain();
   }
   function finish(job, status, note) {
-    if (job.slot && status !== "failed" && !closed && row(job.id))
-      for (const slot of job.slot) timetable.record(job.id, slot);
+    if (job.slot && status !== "failed" && !closed && row(job.id)) {
+      const locks = locksFor(job.id);
+      for (const slot of job.slot)
+        if (!locks[slot.id]) timetable.record(job.id, slot);
+    }
     db.prepare("UPDATE runs SET status=?,end=?,note=? WHERE n=?").run(
       status,
       now(),
@@ -388,9 +416,10 @@ export function createScheduler({
       check();
       if (job.slot) {
         // A long queue may have passed another check for the same opportunity.
-        const latest = timetable.select(id, plan).due;
+        const locks = locksFor(id);
+        const latest = timetable.select(id, plan, locks).due;
         job.slot = job.slot
-          .filter((slot) => slot.until > now())
+          .filter((slot) => slot.until > now() && !locks[slot.id])
           .map(
             (slot) =>
               latest.find(
@@ -438,6 +467,7 @@ export function createScheduler({
         reserve: (...args) => reserve(account.gameId, ...args),
         report: (view, results) => {
           check();
+          remember(id, view);
           db.prepare("UPDATE roles SET view=? WHERE id=?").run(
             encode(view),
             id,
@@ -515,7 +545,7 @@ export function createScheduler({
       });
       return;
     }
-    const { due } = timetable.select(id, schedule);
+    const { due } = timetable.select(id, schedule, locksFor(id));
     if (due.length) enqueue(id, due.length === 1 ? due[0].id : "all", due);
   }
   // Limit concurrent handshakes, not the number of accounts served in one tick.
@@ -571,6 +601,12 @@ export function createScheduler({
       .all()
       .map((r) => {
         const view = JSON.parse(r.view);
+        const saved = levels.get(r.id);
+        const profile = saved && JSON.parse(saved.levels);
+        const locks = profile
+          ? taskLocks(profile, timetable.rules)
+          : (view?.locks ?? {});
+        if (profile && view) Object.assign(view, profile, { locks });
         const plan = JSON.parse(r.plan);
         delete plan.times;
         delete plan.legacyExtra;
@@ -583,10 +619,12 @@ export function createScheduler({
             : { state: "paused" };
         return {
           ...r,
+          ...profile,
+          locks,
           plan,
           upcoming:
             plan.enabled && timetable.ready()
-              ? timetable.select(r.id, plan).upcoming
+              ? timetable.select(r.id, plan, locks).upcoming
               : {},
           connection,
           view: view?.day === day ? view : null,

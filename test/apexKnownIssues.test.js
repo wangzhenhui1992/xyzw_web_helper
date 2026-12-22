@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
+import * as connect from "../src/utils/batch/connectTask.js";
 import { loadAutoGuess } from "./helpers/apexAutoGuess.js";
 import { loadModule } from "./helpers/loadModule.js";
 
@@ -181,7 +182,14 @@ function batchApexDeps(ids, sendMessageWithPromise) {
     addLog() {},
     message: { success() {}, warning() {} },
     currentRunningTokenId: { value: null },
-    tokenStore: { closeWebSocketConnection() {}, sendMessageWithPromise },
+    tokenStore: {
+      closeWebSocketConnection() {},
+      async sendMessageWithPromise(id, cmd, ...args) {
+        if (cmd === "role_getroleinfo")
+          return { role: { levelId: 6001, level: 100 } };
+        return sendMessageWithPromise(id, cmd, ...args);
+      },
+    },
   };
 }
 
@@ -196,6 +204,7 @@ test("batch guessing processes every open round when schedule windows overlap", 
   const { createTasksApex } = await loadModule(
     new URL("../src/utils/batch/tasksApex.js", import.meta.url),
     {
+      "./connectTask.js": connect,
       "@/utils/apexAutoGuess": autoGuess,
       "@/utils/apexAutoCheer": {
         runApexAutoCheer: () =>
@@ -240,13 +249,13 @@ test("batch cheering targets each selected account once and reports partial fail
   const { createTasksApex } = await loadModule(
     new URL("../src/utils/batch/tasksApex.js", import.meta.url),
     {
+      "./connectTask.js": connect,
       "@/utils/apexAutoGuess": {
         runApexAutoGuess: () => assert.fail("cheering must not submit guesses"),
       },
       "@/utils/apexAutoCheer": {
-        async runApexAutoCheer({ tokenId, round, ensureConnection, send }) {
+        async runApexAutoCheer({ tokenId, round, send }) {
           runs.push([tokenId, round]);
-          await ensureConnection();
           await send("apex_getroleinfo", {}, 8000);
           return {
             successCount: Number(tokenId === "first"),

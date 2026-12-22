@@ -247,6 +247,8 @@ export function validateDailyTaskConfig(config) {
     tasks,
     dailyRewards,
     weeklyRewards,
+    ModuleConf: config.ModuleConf,
+    ActivityConf: config.ActivityConf,
     genieUnlockLevel:
       genieConditions?.length === 1 && genieConditions[0]?.type === 1
         ? genieConditions[0].value

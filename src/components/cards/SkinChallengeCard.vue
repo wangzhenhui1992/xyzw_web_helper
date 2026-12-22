@@ -176,7 +176,7 @@ const getInfo = async () => {
       { actId: getTowerActId() },
       5000,
     );
-    if (res) {
+    if (res && tokenStore.selectedToken?.id === tokenId) {
       // Handle nested data structure if necessary
       const data = res.actId
         ? res
@@ -288,22 +288,16 @@ const challengeSingle = async (type) => {
 };
 
 watch(
-  () => tokenStore.selectedToken,
-  (newVal) => {
-    if (newVal) {
-      setTimeout(getInfo, 1000);
-    }
+  () => {
+    const id = tokenStore.selectedToken?.id;
+    return id && tokenStore.getWebSocketStatus(id) === "connected" ? id : null;
+  },
+  (id) => {
+    actId.value = null;
+    levelRewardMap.value = {};
+    if (id) getInfo();
   },
   { immediate: true },
-);
-
-watch(
-  () => tokenStore.getWebSocketStatus(tokenStore.selectedToken?.id),
-  (status) => {
-    if (status === "connected") {
-      getInfo();
-    }
-  },
 );
 </script>
 

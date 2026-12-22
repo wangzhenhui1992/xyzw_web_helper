@@ -1,11 +1,12 @@
 import { isSameGameValue } from "@/utils/gameValue.js";
 import { getTowerActId } from "../towerActId.js";
-
 /**
  * 爬塔类任务
  * 包含: climbTower, climbWeirdTower, batchClaimFreeEnergy
  */
 import { normalizeWeirdTowerMaxClimb } from "../towerClimbLimit.js";
+
+import { connectTask } from "./connectTask.js";
 
 /**
  * 补领怪异塔未领取的章节通关奖励
@@ -127,7 +128,8 @@ export function createTasksTower(deps) {
           type: "info",
         });
 
-        await ensureConnection(tokenId);
+        if (!(await connectTask(deps, tokenId, "tower", { battle: true })))
+          return;
 
         const teamInfo = await tokenStore.sendMessageWithPromise(
           tokenId,
@@ -378,7 +380,12 @@ export function createTasksTower(deps) {
           type: "info",
         });
 
-        await ensureConnection(tokenId);
+        if (
+          !(await connectTask(deps, tokenId, "evo-tower-rewards", {
+            battle: true,
+          }))
+        )
+          return;
 
         const teamInfo = await tokenStore.sendMessageWithPromise(
           tokenId,
@@ -657,7 +664,7 @@ export function createTasksTower(deps) {
           type: "info",
         });
 
-        await ensureConnection(tokenId);
+        if (!(await connectTask(deps, tokenId, "weird-tower-free"))) return;
 
         const freeEnergyResult = await tokenStore.sendMessageWithPromise(
           tokenId,
@@ -1048,7 +1055,7 @@ export function createTasksTower(deps) {
           type: "info",
         });
 
-        await ensureConnection(tokenId);
+        if (!(await connectTask(deps, tokenId, "weird-tower-free"))) return;
 
         // 1. 获取活动信息
         const infoRes = await tokenStore.sendMessageWithPromise(
@@ -1189,7 +1196,7 @@ export function createTasksTower(deps) {
           type: "info",
         });
 
-        await ensureConnection(tokenId);
+        if (!(await connectTask(deps, tokenId, "weird-tower-free"))) return;
 
         let loopCount = 0;
         const MAX_LOOPS = 20;

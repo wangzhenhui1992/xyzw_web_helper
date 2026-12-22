@@ -15,14 +15,24 @@
       <div class="monthly-row">
         <div class="row-title">钓鱼进度</div>
         <div class="row-value">
-          {{ fishNum }} / {{ FISH_TARGET }}（{{ fishPercent }}%）
+          <span v-if="locks.fish">{{ locks.fish }}</span>
+          <template v-else
+            >{{ fishNum }} / {{ FISH_TARGET }}（{{ fishPercent }}%）</template
+          >
         </div>
       </div>
       <div class="monthly-row">
         <div class="row-title">竞技场进度</div>
         <div class="row-value">
-          {{ arenaNum }} / {{ ARENA_TARGET }}（{{ arenaPercent }}%）
-          <span v-if="!isArenaActivityOpen" class="status-indicator closed"
+          <span v-if="locks.arena">{{ locks.arena }}</span>
+          <template v-else
+            >{{ arenaNum }} / {{ ARENA_TARGET }}（{{
+              arenaPercent
+            }}%）</template
+          >
+          <span
+            v-if="!locks.arena && !isArenaActivityOpen"
+            class="status-indicator closed"
             >(当前未在开放时间)</span
           >
         </div>
@@ -36,7 +46,7 @@
           {{ monthLoading ? "刷新中..." : "刷新进度" }}
         </button>
 
-        <n-button-group>
+        <n-button-group v-if="!locks.fish">
           <n-button
             class="action-button"
             :disabled="monthLoading || fishToppingUp"
@@ -53,7 +63,7 @@
           </n-dropdown>
         </n-button-group>
 
-        <n-button-group>
+        <n-button-group v-if="!locks.arena">
           <n-button
             class="action-button"
             :disabled="monthLoading || arenaToppingUp || !isArenaActivityOpen"
@@ -84,12 +94,14 @@
 
 <script setup>
 import { useMessage } from "naive-ui";
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { useTokenStore } from "@/stores/tokenStore";
+import { taskLocks } from "@/tasks/unlocks.js";
 import MyCard from "../Common/MyCard.vue";
 
 const tokenStore = useTokenStore();
 const message = useMessage();
+const locks = computed(() => taskLocks(tokenStore.gameData?.roleInfo?.role));
 
 const FISH_TARGET = 320;
 const ARENA_TARGET = 240;
@@ -214,6 +226,7 @@ const onArenaMoreSelect = (key) => {
 const autoTopUpFish = async (need, shouldBe, target) => {
   if (!tokenStore.selectedToken) return message.warning("请先选择Token");
   if (!isConnected.value) return message.warning("请先建立WS连接");
+  if (locks.value.fish) return message.warning(locks.value.fish);
   fishToppingUp.value = true;
   try {
     const tokenId = tokenStore.selectedToken.id;
@@ -292,6 +305,7 @@ const autoTopUpArena = async (need, shouldBe, target) => {
   if (!isConnected.value) return message.warning("请先建立WS连接");
   if (!isArenaActivityOpen.value)
     return message.warning("竞技场活动已关闭，请在 6:00-22:00 时间段内操作");
+  if (locks.value.arena) return message.warning(locks.value.arena);
   arenaToppingUp.value = true;
   try {
     const tokenId = tokenStore.selectedToken.id;
@@ -359,24 +373,13 @@ const autoTopUpArena = async (need, shouldBe, target) => {
   }
 };
 
-const hasFetchedOnce = ref(false);
 watch(
-  () =>
-    tokenStore.selectedToken
-      ? tokenStore.getWebSocketStatus(tokenStore.selectedToken.id)
-      : "disconnected",
-  (status) => {
-    if (status === "connected" && !hasFetchedOnce.value) {
-      hasFetchedOnce.value = true;
-      fetchMonthlyActivity();
-    }
+  isConnected,
+  (connected) => {
+    if (connected) fetchMonthlyActivity();
   },
   { immediate: true },
 );
-
-onMounted(() => {
-  if (tokenStore.selectedToken && isConnected.value) fetchMonthlyActivity();
-});
 
 defineExpose({ fetchMonthlyActivity });
 </script>

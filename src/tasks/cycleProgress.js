@@ -1,11 +1,6 @@
 import { cycleWindow } from "@/tasks/catalog";
-import {
-  allowed,
-  extras,
-  participation,
-  trackingIds,
-  weeklyIds,
-} from "@/tasks/plan";
+import { extras, participation, trackingIds, weeklyIds } from "@/tasks/plan";
+import { canRun } from "@/tasks/unlocks.js";
 const shortNames = {
   "weekly-points": "周活跃",
   "deep-sea": "深海",
@@ -61,9 +56,9 @@ export const cycleColumns = [
   };
 });
 export function canRunCycle(row, id) {
-  if (!row.managed && id === "tower") return false;
+  if (row.locks?.[id] || (!row.managed && id === "tower")) return false;
   return (
-    allowed(row.plan, id) ||
+    canRun(row.plan, id, row.locks) ||
     (!row.managed && row.local && participation.includes(id))
   );
 }
@@ -141,6 +136,17 @@ const captions = {
 };
 export function cycleCell(row, column, now) {
   const { id } = column;
+  const reason = row.locks?.[id];
+  if (reason)
+    return {
+      locked: true,
+      enabled: false,
+      label: "未解锁",
+      short: "未解锁",
+      tone: "locked",
+      note: reason,
+      tip: [column.name, "未解锁", reason].join(" · "),
+    };
   const value = state(row, id, now);
   const item = (column.weekly ? row.weekView : row.view)?.passes?.[id];
   let short = value.short ?? captions[value.label] ?? value.label;
@@ -173,7 +179,11 @@ export function cycleCell(row, column, now) {
     tower &&
       `已过 ${tower.cleared}/${tower.total} 层 · ${column.tower.energy} ${tower.energy} · 待领 ${tower.pending} 章`,
     column.tower?.challenge &&
-      (canRunCycle(row, column.tower.challenge) ? "已启用挑战" : "未启用挑战"),
+      (row.locks?.[column.tower.challenge]
+        ? `挑战未解锁 · ${row.locks[column.tower.challenge]}`
+        : canRunCycle(row, column.tower.challenge)
+          ? "已启用挑战"
+          : "未启用挑战"),
     value.label,
     value.note,
     column.tower

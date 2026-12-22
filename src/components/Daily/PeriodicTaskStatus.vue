@@ -65,7 +65,7 @@
     <div class="periodic-actions">
       <n-button
         type="primary"
-        :disabled="busy || !isConnected"
+        :disabled="busy || !isConnected || allLocked"
         @click="runGroup"
       >
         {{ groupDefinition.action }}
@@ -98,6 +98,7 @@
 import { computed, onUnmounted, reactive, ref, shallowRef, watch } from "vue";
 import { useTheme } from "@/composables/useTheme";
 import { useTokenStore } from "@/stores/tokenStore";
+import { taskLocks } from "@/tasks/unlocks.js";
 import { PeriodicTaskRunner, periodicTasks } from "@/utils/periodicTaskRunner";
 
 const tokenStore = useTokenStore();
@@ -126,6 +127,7 @@ const statusLabels = {
   unknown: "尚未检查",
   completed: "已确认",
   skipped: "无需领取",
+  locked: "未解锁",
   deferred: "待确认",
   failed: "失败",
 };
@@ -145,17 +147,28 @@ const groupDefinition = computed(() =>
 const currentRun = computed(
   () => runs[selectedTokenId.value]?.[selectedGroup.value],
 );
+const locks = computed(() => {
+  const role = tokenStore.gameData?.roleInfo?.role;
+  return role ? taskLocks(role) : {};
+});
 const displayedTasks = computed(() =>
   periodicTasks
     .filter((task) => task.group === selectedGroup.value)
-    .map(
-      (task) =>
-        currentRun.value?.results[task.id] || {
+    .map((task) => {
+      const item = currentRun.value?.results[task.id];
+      const reason = locks.value[task.id] || (item?.locked && item.reason);
+      if (reason) return { ...task, status: "locked", reason };
+      return (
+        item ?? {
           ...task,
           status: "unknown",
           reason: "执行后显示服务器确认的结果。",
-        },
-    ),
+        }
+      );
+    }),
+);
+const allLocked = computed(() =>
+  displayedTasks.value.every((t) => locks.value[t.id]),
 );
 const summaryText = computed(() => {
   const run = currentRun.value;
@@ -176,7 +189,7 @@ const requestStop = () => {
 };
 
 const runGroup = async () => {
-  if (busy.value || !isConnected.value) return;
+  if (busy.value || !isConnected.value || allLocked.value) return;
   const tokenId = selectedTokenId.value;
   const group = groupDefinition.value;
   const run = reactive({

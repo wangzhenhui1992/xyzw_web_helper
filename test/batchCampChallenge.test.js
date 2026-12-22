@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import * as connect from "../src/utils/batch/connectTask.js";
 import { isTaskBusinessError } from "../src/utils/dailyTaskState.js";
 import { loadModule } from "./helpers/loadModule.js";
 
@@ -9,6 +10,7 @@ const moduleUrl = new URL(
 );
 
 async function fixture({
+  levelId = 201,
   shared = false,
   fail = false,
   petLimitReached = false,
@@ -31,6 +33,7 @@ async function fixture({
   const team = { battleTeam: { 0: 101 }, lordWeaponId: 7, petUId: "pet" };
 
   const { createTasksCampChallenge } = await loadModule(moduleUrl, {
+    "./connectTask.js": connect,
     "../campChallenge.js": {
       async runCampChallenge(options) {
         calls.push("run");
@@ -81,6 +84,7 @@ async function fixture({
       async sendMessageWithPromise(tokenId, cmd, params) {
         assert.equal(tokenId, id);
         calls.push(cmd);
+        if (cmd === "role_getroleinfo") return { role: { levelId, level: 31 } };
         if (cmd === "club_attackmonster") {
           assert.equal(params.useItem, false);
           assert.equal(params.teamSetParams, team);
@@ -172,4 +176,24 @@ test("stopping during the first pet attack prevents later rounds and reward comm
   assert.ok(!f.notices.includes("success"));
   assert.equal(f.status(), "stopped");
   assert.equal(f.isRunning.value, false);
+});
+
+test("营地三种入口未到主线201关均不初始化战斗、换阵或领奖", async () => {
+  for (const key of [
+    "batchCampChallenge",
+    "batchCampChallengePet",
+    "batchCampClaimTasks",
+  ]) {
+    const f = await fixture({ levelId: 200 });
+    await f.tasks[key]();
+    assert.equal(f.status(), "skipped");
+    assert.deepEqual(f.battleInitializations, [false]);
+    assert.deepEqual(f.calls, [
+      "lock",
+      "connect",
+      "role_getroleinfo",
+      "close",
+      "release",
+    ]);
+  }
 });

@@ -3,6 +3,7 @@
  * 包含: claimHangUpRewards, batchAddHangUpTime, batchStudy, batchclubsign
  */
 import { fillHangUpTime, runWithDailyTaskLock } from "@/utils/dailyTaskState";
+import { connectTask } from "./connectTask.js";
 
 /**
  * 创建挂机、答题、签到类任务执行器
@@ -70,9 +71,12 @@ export function createTasksHangUp(deps) {
           };
           try {
             log(`开始${label}`);
-            await ensureConnection(tokenId, 2, (owned) => {
-              ownsSlot = owned;
+            const role = await connectTask(deps, tokenId, "hangup", {
+              onSlotChange(owned) {
+                ownsSlot = owned;
+              },
             });
+            if (!role) return;
             check();
             if (claimReward) {
               log("领取挂机奖励");
@@ -171,7 +175,7 @@ export function createTasksHangUp(deps) {
           type: "info",
         });
 
-        await ensureConnection(tokenId);
+        if (!(await connectTask(deps, tokenId, "study"))) return;
 
         // Reset local study status
         tokenStore.gameData.studyStatus = {
@@ -295,7 +299,7 @@ export function createTasksHangUp(deps) {
           message: `=== 开始一键俱乐部签到: ${token.name} ===`,
           type: "info",
         });
-        await ensureConnection(tokenId);
+        if (!(await connectTask(deps, tokenId, "club"))) return;
         if (shouldStop.value) return;
         await tokenStore.sendMessageWithPromise(
           tokenId,

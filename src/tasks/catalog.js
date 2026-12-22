@@ -3,6 +3,7 @@ import tiers from "../../docs/reference/game-catalog/rewards.csv?raw";
 import { apexScheduleMap, apexStageNames } from "../utils/apexStageMap.js";
 import { campWindow, guessWindows } from "./contestTimes.js";
 import { gameTime, options, weekStart } from "./plan.js";
+import { unlockRequirement } from "./unlocks.js";
 import windows from "./windows.json";
 
 // These two versioned UTF-8 tables have one record per physical line.
@@ -135,7 +136,7 @@ export const catalog = rows(actions).map(
     title,
     action,
     period,
-    cost,
+    cost: [unlockRequirement(code), cost].filter(Boolean).join(" · "),
     reward,
     proof,
     source,

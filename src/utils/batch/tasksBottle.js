@@ -1,3 +1,4 @@
+import { connectTask } from "./connectTask.js";
 /**
  * 罐子类任务
  * 包含: resetBottles, batchlingguanzi
@@ -15,7 +16,6 @@ export function createTasksBottle(deps) {
     tokenStatus,
     isRunning,
     shouldStop,
-    ensureConnection,
     releaseConnectionSlot,
     connectionQueue,
     batchSettings,
@@ -46,7 +46,7 @@ export function createTasksBottle(deps) {
       const token = tokens.value.find((t) => t.id === tokenId);
 
       try {
-        await ensureConnection(tokenId);
+        if (!(await connectTask(deps, tokenId, "bottle"))) return;
 
         addLog({
           time: new Date().toLocaleTimeString(),
@@ -135,7 +135,7 @@ export function createTasksBottle(deps) {
           message: `=== 开始一键领取盐罐: ${token.name} ===`,
           type: "info",
         });
-        await ensureConnection(tokenId);
+        if (!(await connectTask(deps, tokenId, "bottle"))) return;
         if (shouldStop.value) return;
         await tokenStore.sendMessageWithPromise(
           tokenId,

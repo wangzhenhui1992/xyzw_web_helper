@@ -1,6 +1,7 @@
 import { peachRewards } from "@/tasks/cycles";
 import { HERO_DICT } from "@/utils/HeroList";
 import { loadPeriodicTaskConfig } from "@/utils/periodicTaskConfig";
+import { connectTask } from "./connectTask.js";
 
 /**
  * 开箱、钓鱼、招募类任务
@@ -493,7 +494,7 @@ export function createTasksItem(deps) {
           type: "info",
         });
 
-        await ensureConnection(tokenId);
+        if (!(await connectTask(deps, tokenId, "box"))) return;
 
         await tokenStore.sendMessageWithPromise(
           tokenId,
@@ -566,7 +567,7 @@ export function createTasksItem(deps) {
           type: "info",
         });
 
-        await ensureConnection(tokenId);
+        if (!(await connectTask(deps, tokenId, "peach"))) return;
 
         const config = await loadPeriodicTaskConfig();
         const send = async (command, args = {}) => {
@@ -647,18 +648,8 @@ export function createTasksItem(deps) {
           type: "info",
         });
 
-        await ensureConnection(tokenId);
-
-        // 获取最新角色信息
-        const roleInfoRes = await tokenStore.sendMessageWithPromise(
-          tokenId,
-          "role_getroleinfo",
-          {},
-          5000,
-        );
-
-        // 解析灯神进度和扫荡券
-        const role = roleInfoRes?.role || roleInfoRes?.data?.role || {};
+        const role = await connectTask(deps, tokenId, "sweeps");
+        if (!role) return;
         const genieData = role.genie || {};
         // 扫荡券 ID 1021
         const sweepTicketCount = role.items?.[1021]?.quantity || 0;
@@ -687,7 +678,7 @@ export function createTasksItem(deps) {
 
         // 检查魏蜀吴群 (1-4)
         for (let i = 1; i <= 4; i++) {
-          if (genieData[i] !== undefined) {
+          if (Number.isSafeInteger(genieData[i]) && genieData[i] >= 0) {
             // 数据值 0 代表 1 层? 用户说 0-16 代表 1-17 层
             // 假设 genieData[i] 是已通过的层数索引
             const currentLayer = genieData[i] + 1;
@@ -836,7 +827,7 @@ export function createTasksItem(deps) {
           type: "info",
         });
 
-        await ensureConnection(tokenId);
+        if (!(await connectTask(deps, tokenId, "box"))) return;
 
         for (let i = 0; i < batches && !shouldStop.value; i++) {
           await tokenStore.sendMessageWithPromise(
@@ -939,16 +930,10 @@ export function createTasksItem(deps) {
           type: "info",
         });
 
-        await ensureConnection(tokenId);
+        const role = await connectTask(deps, tokenId, "fish");
+        if (!role) return;
 
         // 检查鱼竿数量
-        let role = tokenStore.gameData?.roleInfo?.role;
-        if (!role) {
-          try {
-            const roleInfo = await tokenStore.sendGetRoleInfo(tokenId);
-            role = roleInfo?.role;
-          } catch {}
-        }
         // 普通鱼竿: 1011, 黄金鱼竿: 1012
         const rodId = fishType === 1 ? 1011 : 1012;
         const rodCount = role?.items?.[rodId]?.quantity || 0;
@@ -1169,7 +1154,7 @@ export function createTasksItem(deps) {
           type: "info",
         });
 
-        await ensureConnection(tokenId);
+        if (!(await connectTask(deps, tokenId, "recruit"))) return;
 
         for (let i = 0; i < batches && !shouldStop.value; i++) {
           await tokenStore.sendMessageWithPromise(
@@ -1272,15 +1257,8 @@ export function createTasksItem(deps) {
           type: "info",
         });
 
-        await ensureConnection(tokenId);
-
-        const roleInfoRes = await tokenStore.sendMessageWithPromise(
-          tokenId,
-          "role_getroleinfo",
-          {},
-          5000,
-        );
-        const role = roleInfoRes?.role || roleInfoRes?.data?.role || {};
+        const role = await connectTask(deps, tokenId, "box");
+        if (!role) return;
         const items = role.items || {};
 
         const boxInventory = {};

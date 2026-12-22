@@ -67,6 +67,8 @@ test("周期奖励实际周常入口仅执行选中账号，显示回读确认�
       ["role-a", "role-b"].map((id) => [
         id,
         {
+          level: 6000,
+          levelId: 9001,
           dailyTask: {
             weekPoint: 200,
             weekTime: Math.floor(now / 1000),

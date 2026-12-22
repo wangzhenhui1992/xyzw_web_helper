@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { seedGameRoles } from "./helpers/gameRoles.js";
 
-async function prepareGame(page) {
+async function prepareGame(page, levels = { level: 6000, levelId: 9001 }) {
   await seedGameRoles(page);
   await page.route("**/*", (route) => {
     const hostname = new URL(route.request().url()).hostname;
@@ -28,7 +28,7 @@ async function prepareGame(page) {
   );
   await page.goto("/admin/game-features");
   await page.waitForFunction(() => document.querySelector("#app")?.__vue_app__);
-  await page.evaluate(() => {
+  await page.evaluate((levels) => {
     const pinia =
       document.querySelector("#app").__vue_app__.config.globalProperties.$pinia;
     const store = [...pinia._s.values()].find(
@@ -41,6 +41,7 @@ async function prepareGame(page) {
       ["role-a", "role-b"].map((id) => [
         id,
         {
+          ...levels,
           dailyTask: {
             dailyTime: now / 1000,
             weekTime: now / 1000,
@@ -54,6 +55,7 @@ async function prepareGame(page) {
         },
       ]),
     );
+    window.__gameFeatureRequests = [];
     window.__gamePeriodicCalls = [];
     window.__gamePeriodicClosed = [];
     window.__captureGamePeriodic = false;
@@ -61,6 +63,7 @@ async function prepareGame(page) {
     window.__gamePeriodicReadPending = false;
 
     const respond = async (tokenId, command, params = {}) => {
+      window.__gameFeatureRequests.push(command);
       if (window.__captureGamePeriodic) {
         window.__gamePeriodicCalls.push({ tokenId, command, params });
       }
@@ -117,7 +120,8 @@ async function prepareGame(page) {
         },
       };
     }
-    store.sendMessage = () => {};
+    store.sendMessage = (_, command) =>
+      window.__gameFeatureRequests.push(command);
     store.sendMessageWithPromise = respond;
     store.sendGetRoleInfo = async (id) => {
       const snapshot = await respond(id, "role_getroleinfo");
@@ -127,7 +131,7 @@ async function prepareGame(page) {
     window.__disconnectGamePeriodic = (id) => {
       store.wsConnections[id].status = "disconnected";
     };
-  });
+  }, levels);
   await page.getByRole("button", { name: "切换到 测试主号" }).click();
   await expect(page.locator(".periodic-task")).toBeVisible();
   await page.evaluate(() => {
@@ -261,4 +265,47 @@ test("月度核验在游戏功能展示三类进度与剩余量且不发送领�
   expect(
     calls.filter(({ command }) => /claim|sweep|fish/.test(command)),
   ).toEqual([]);
+});
+
+test("低关卡角色不挂载双塔或发起专属查询，升级后仅开放普通塔", async ({
+  page,
+}) => {
+  const card = await prepareGame(page, { levelId: 50, level: 12 });
+  const locks = page.locator(".locked-features");
+  await expect(locks).toContainText(/咸将塔.*51/);
+  await expect(locks).toContainText(/怪异咸将塔.*4001/);
+  await expect(page.locator(".tower-status")).toHaveCount(0);
+  await card.getByRole("button", { name: "活动奖励", exact: true }).click();
+  // The same group includes a separate read-only check for the vault.
+  await expect(card.locator(".periodic-state[data-status=locked]")).toHaveCount(
+    3,
+  );
+  await card.getByRole("button", { name: "领取活动奖励" }).click();
+  await expect(
+    card.locator(".periodic-result").filter({ hasText: "咸王宝库" }),
+  ).toContainText("条件尚未核实");
+  await page.locator(".section-tabs").getByText("逐鹿盐山").click();
+  await expect(locks).toContainText(/逐鹿盐山.*6001/);
+  await page.locator(".section-tabs").getByText("营地挑战").click();
+  await expect(locks).toContainText(/营地挑战.*201/);
+  await page
+    .locator(".section-tabs")
+    .getByText("日常", { exact: true })
+    .click();
+  const requests = () => page.evaluate(() => window.__gameFeatureRequests);
+  expect(
+    (await requests()).filter((cmd) =>
+      /^(?:towers?_|evotower_|legacy_|mergebox_|legion_|club_|apex_)/.test(cmd),
+    ),
+  ).toEqual([]);
+  await page.evaluate(() => {
+    const store = document
+      .querySelector("#app")
+      .__vue_app__.config.globalProperties.$pinia._s.get("tokens");
+    store.gameData.roleInfo.role.levelId = 51;
+  });
+  await expect(page.locator(".tower-status")).toHaveCount(1);
+  await expect(page.locator(".weird-tower")).toHaveCount(0);
+  expect(await requests()).toContain("tower_getinfo");
+  expect(await requests()).not.toContain("evotower_getinfo");
 });

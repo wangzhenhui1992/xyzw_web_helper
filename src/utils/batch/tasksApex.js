@@ -1,5 +1,6 @@
 import { runApexAutoCheer } from "@/utils/apexAutoCheer";
 import { runApexAutoGuess } from "@/utils/apexAutoGuess";
+import { connectTask } from "./connectTask.js";
 
 export function createTasksApex(deps) {
   const {
@@ -8,7 +9,6 @@ export function createTasksApex(deps) {
     tokenStatus,
     isRunning,
     shouldStop,
-    ensureConnection,
     releaseConnectionSlot,
     tokenStore,
     addLog,
@@ -37,17 +37,14 @@ export function createTasksApex(deps) {
       let ownsSlot = false;
       try {
         log(`开始盐山自动${actionName}`, "info");
+        const role = await connectTask(deps, tokenId, "apex-guess", {
+          onSlotChange(owned) {
+            ownsSlot = owned;
+          },
+        });
+        if (!role) return;
         const result = await run({
           tokenId,
-          ensureConnection: () =>
-            ensureConnection(
-              tokenId,
-              2,
-              (owned) => {
-                ownsSlot = owned;
-              },
-              false,
-            ),
           send: (cmd, params, timeout) =>
             tokenStore.sendMessageWithPromise(tokenId, cmd, params, timeout),
           shouldStop: () => shouldStop.value,

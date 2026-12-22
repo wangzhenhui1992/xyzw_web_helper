@@ -1,3 +1,4 @@
+import { connectTask } from "./connectTask.js";
 /**
  * 盐杯竞猜任务
  * 包含: 一键批量竞猜
@@ -15,7 +16,6 @@ export function createTasksFootball(deps) {
     tokenStatus,
     isRunning,
     shouldStop,
-    ensureConnection,
     releaseConnectionSlot,
     connectionQueue,
     batchSettings,
@@ -46,7 +46,7 @@ export function createTasksFootball(deps) {
       const token = tokens.value.find((t) => t.id === tokenId);
 
       try {
-        await ensureConnection(tokenId);
+        if (!(await connectTask(deps, tokenId, "salt-cup"))) return;
 
         addLog({
           time: new Date().toLocaleTimeString(),

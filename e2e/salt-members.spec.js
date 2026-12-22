@@ -21,6 +21,9 @@ async function openSaltField(page, hour = 12) {
     window.setTimeout = (fn, ms, ...args) =>
       later(fn, ms >= 3000 && ms <= 15000 && ms !== 10000 ? 25 : ms, ...args);
     window.saltRoles = [];
+    store.gameData.roleInfo = {
+      role: { level: 4001, levelId: 201, legionId: 1 },
+    };
     store.gameData.legionInfo = { info: { id: 1, name: "己方" } };
     store.sendMessageWithPromise = async (_, command, params) => {
       if (command === "legion_getinfo")
@@ -200,6 +203,9 @@ test("周六赛后可边查边看，断线重连后从中断的成员继续查�
       later(fn, ms >= 3000 && ms <= 15000 ? 5 : ms, ...args);
     const send = store.sendMessageWithPromise;
     window.saltRoles = [];
+    store.gameData.roleInfo = {
+      role: { level: 4001, levelId: 201, legionId: 1 },
+    };
     window.saltClubs = [];
     window.pauseMember = 706;
     store.sendMessageWithPromise = async (_, command, params) => {

@@ -328,10 +328,6 @@ const initializeGameData = async (tokenId) => {
     const lastRoleAt = tokenStore.getWebSocketClient(tokenId)?.lastRoleAt;
     if (!lastRoleAt || Date.now() - lastRoleAt >= 1100)
       tokenStore.sendMessage(tokenId, "role_getroleinfo");
-    tokenStore.sendMessage(tokenId, "tower_getinfo");
-    tokenStore.sendMessage(tokenId, "evotower_getinfo");
-    tokenStore.sendMessage(tokenId, "presetteam_getinfo");
-    tokenStore.sendMessage(tokenId, "legion_getinfo");
     const res = await tokenStore.sendMessageWithPromise(
       tokenId,
       "fight_startlevel",

@@ -27,6 +27,9 @@ async function openPeach(page) {
         killStreak: 10,
         carCnt: 4,
       }));
+    store.gameData.roleInfo = {
+      role: { level: 4001, levelId: 201, legionId: 1 },
+    };
     store.gameData.legionInfo = { info: { id: 1 } };
     store.sendMessageWithPromise = async (_, cmd, params) => {
       if (cmd === "legion_getinfo") return { info: { id: 1 } };

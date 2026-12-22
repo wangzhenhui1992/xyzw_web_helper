@@ -1,3 +1,4 @@
+import { taskLocks } from "@/tasks/unlocks.js";
 import {
   getClaimablePointRewards,
   runWithDailyTaskLock,
@@ -157,7 +158,8 @@ export class PeriodicTaskRunner {
         )
           throw new Error("账号连接会话已变化，请重新读取状态后执行");
       };
-      const send = async (cmd, params, write) => {
+      let initialRole;
+      const send = async (cmd, params, write, guard) => {
         const delay = Math.max(
           0,
           lastCommand === null
@@ -174,6 +176,8 @@ export class PeriodicTaskRunner {
           throw error;
         }
         assertSession();
+        guard?.();
+        initialRole = null;
         const previousServerTime = client?.serverTime;
         lastCommand = Date.now();
         if (cmd === "role_getroleinfo") lastRoleRead = lastCommand;
@@ -197,8 +201,13 @@ export class PeriodicTaskRunner {
       const ctx = {
         tokenId,
         read: (cmd, params = {}) => send(cmd, params, false),
-        write: (cmd, params = {}) => send(cmd, params, true),
+        write: (cmd, params = {}, guard) => send(cmd, params, true, guard),
         readRole: async () => {
+          if (initialRole) {
+            const role = initialRole;
+            initialRole = null;
+            return role;
+          }
           const body = await send("role_getroleinfo", {}, false);
           if (!body?.role || typeof body.role !== "object")
             throw new Error("服务器未返回角色状态");
@@ -214,10 +223,13 @@ export class PeriodicTaskRunner {
         log,
       };
       let initialError;
-      if (selected.length && !this.now && !shouldStop()) {
+      let locks;
+      if (selected.length && !shouldStop()) {
         try {
-          await ctx.readRole();
+          initialRole = await ctx.readRole();
           ctx.now();
+          locks = taskLocks(initialRole, await ctx.loadConfig());
+          assertSession();
         } catch (error) {
           initialError = error;
         }
@@ -236,7 +248,10 @@ export class PeriodicTaskRunner {
           log(`开始${task.name}`);
           try {
             if (initialError) throw initialError;
-            result = await task.run(ctx);
+            const reason = locks[task.id];
+            result = reason
+              ? { status: "skipped", locked: true, reason, claimed: 0 }
+              : await task.run(ctx);
             if (
               !result ||
               !["completed", "skipped", "deferred", "failed"].includes(

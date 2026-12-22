@@ -35,6 +35,16 @@
       <n-tab-pane name="fightPvp" tab="切磋" />
     </n-tabs>
 
+    <div v-if="lockedFeatures.length" class="locked-features" role="status">
+      <span v-if="!roleInfo?.role">正在等待当前角色的关卡和等级信息</span>
+      <template v-else>
+        <strong>未解锁</strong>
+        <span v-for="feature in lockedFeatures" :key="feature">{{
+          feature
+        }}</span>
+      </template>
+    </div>
+
     <!-- 阵容（仅日常） -->
     <TeamFormation v-show="activeSection === 'daily'" />
 
@@ -44,43 +54,54 @@
     <PeriodicTaskStatus v-show="activeSection === 'daily'" />
 
     <!-- 咸将塔状态 -->
-    <TowerStatus v-show="activeSection === 'daily' && isShowTowerStatus" />
+    <TowerStatus
+      v-if="!locks.tower && isShowTowerStatus"
+      v-show="activeSection === 'daily'"
+    />
 
     <!-- 怪异塔状态 -->
-    <WeirdTowerStatus v-show="activeSection === 'daily'" />
+    <WeirdTowerStatus
+      v-if="!locks['evo-tower-rewards']"
+      v-show="activeSection === 'daily'"
+    />
 
     <!-- 盐罐机器人状态（提取组件） -->
-    <BottleHelperCard v-show="activeSection === 'daily'" />
+    <BottleHelperCard v-if="!locks.bottle" v-show="activeSection === 'daily'" />
 
     <!-- 挂机状态（提取组件） -->
-    <HangUpStatusCard v-show="activeSection === 'daily'" />
+    <HangUpStatusCard v-if="!locks.hangup" v-show="activeSection === 'daily'" />
 
     <!-- 无限阵容助手（提取组件） -->
-    <Unlimitedlineup v-show="activeSection === 'tools'" />
+    <KeepAlive>
+      <Unlimitedlineup v-if="activeSection === 'tools'" />
+    </KeepAlive>
 
     <!-- 宝箱助手（提取组件） -->
-    <BoxHelperCard v-show="activeSection === 'tools'" />
+    <BoxHelperCard v-if="!locks.box" v-show="activeSection === 'tools'" />
 
     <!-- 钓鱼助手（提取组件） -->
-    <FishHelperCard v-show="activeSection === 'tools'" />
+    <FishHelperCard v-if="!locks.fish" v-show="activeSection === 'tools'" />
 
     <!-- 招募助手（提取组件） -->
-    <RecruitHelperCard v-show="activeSection === 'tools'" />
+    <RecruitHelperCard
+      v-if="!locks.recruit"
+      v-show="activeSection === 'tools'"
+    />
 
     <!-- 升星助手（提取组件） -->
     <StarUpgradeCard v-if="activeSection === 'tools'" />
 
     <!-- 竞技场助手（提取组件） -->
-    <FightHelperCard v-if="activeSection === 'tools'" />
+    <FightHelperCard v-if="!locks.arena && activeSection === 'tools'" />
 
     <!-- 梦境助手（提取组件） -->
-    <DreamHelperCard v-if="activeSection === 'tools'" />
+    <DreamHelperCard v-if="!locks.dream && activeSection === 'tools'" />
 
     <!-- 武将升级助手（提取组件） -->
     <HeroUpgradeCard v-if="activeSection === 'tools'" />
 
     <!-- 洗练助手（提取组件） -->
-    <RefineHelperCard v-if="activeSection === 'tools'" />
+    <RefineHelperCard v-if="!locks.refine && activeSection === 'tools'" />
 
     <!-- 消耗活动进度（提取组件） -->
     <ConsumptionProgressCard v-if="activeSection === 'tools'" />
@@ -160,22 +181,28 @@
     </div>
 
     <!-- 俱乐部信息（仅俱乐部分区） -->
-    <ClubInfo v-if="activeSection === 'club'" />
+    <ClubInfo v-if="!locks.club && activeSection === 'club'" />
 
     <!-- 月度任务进度（提取组件） -->
-    <MonthlyTasksCard v-show="activeSection === 'activity'" />
+    <MonthlyTasksCard
+      :key="tokenStore.selectedToken?.id"
+      v-if="activeSection === 'activity' && !locks['monthly-progress']"
+    />
 
     <!-- 咸鱼大冲关（提取组件） -->
-    <StudyChallengeCard v-show="activeSection === 'activity'" />
+    <StudyChallengeCard
+      v-if="!locks.study"
+      v-show="activeSection === 'activity'"
+    />
 
     <!-- 换皮闯关 -->
-    <SkinChallengeCard v-show="activeSection === 'activity'" />
+    <SkinChallengeCard v-if="activeSection === 'activity'" />
     <TreasureHuntCard v-if="activeSection === 'activity'" />
 
     <!-- 逐鹿盐山分组 -->
     <div
       class="apex-challenge-group"
-      v-if="activeSection === 'apexChallengeGroup'"
+      v-if="activeSection === 'apexChallengeGroup' && !locks['apex-guess']"
     >
       <ApexChallenge />
     </div>
@@ -183,7 +210,7 @@
     <!-- 营地挑战分组 -->
     <div
       class="camp-challenge-group"
-      v-if="activeSection === 'campChallengeGroup'"
+      v-if="activeSection === 'campChallengeGroup' && !locks['camp-attack']"
     >
       <CampAutomationPanel
         :key="tokenStore.selectedToken?.id"
@@ -193,7 +220,10 @@
     </div>
 
     <!-- 盐场分组（包含盐场、周战绩、月战绩） -->
-    <div class="salt-field-group" v-if="activeSection === 'saltFieldGroup'">
+    <div
+      class="salt-field-group"
+      v-if="activeSection === 'saltFieldGroup' && !locks.club"
+    >
       <div
         class="sub-nav"
         style="
@@ -272,7 +302,10 @@
     </div>
 
     <!-- 蟠桃园分组 -->
-    <div class="peach-group" v-if="activeSection === 'peachGroup'">
+    <div
+      class="peach-group"
+      v-if="activeSection === 'peachGroup' && !locks.peach"
+    >
       <div
         class="sub-nav"
         style="
@@ -377,6 +410,7 @@ import { useMessage } from "naive-ui";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { appStorage } from "@/persistence/store";
 import { useTokenStore } from "@/stores/tokenStore";
+import { taskLocks } from "@/tasks/unlocks.js";
 
 import ApexChallenge from "./Apex/ApexChallenge.vue";
 import BottleHelperCard from "./cards/BottleHelperCard.vue";
@@ -471,6 +505,35 @@ const legionSignin = ref({
 const roleInfo = computed(() => {
   return tokenStore.gameData?.roleInfo || null;
 });
+// v-show alone would still run the child components' mounted requests.
+const locks = computed(() => taskLocks(roleInfo.value?.role));
+const sections = {
+  daily: {
+    tower: "咸将塔",
+    "evo-tower-rewards": "怪异咸将塔",
+    bottle: "盐罐",
+    hangup: "挂机",
+  },
+  tools: {
+    box: "宝箱",
+    recruit: "招募",
+    arena: "竞技场",
+    fish: "钓鱼",
+    dream: "梦境",
+    refine: "淬炼",
+  },
+  activity: { "monthly-progress": "月度进度", study: "咸鱼大冲关" },
+  club: { club: "俱乐部" },
+  saltFieldGroup: { club: "盐场" },
+  apexChallengeGroup: { "apex-guess": "逐鹿盐山" },
+  campChallengeGroup: { "camp-attack": "营地挑战" },
+  peachGroup: { peach: "蟠桃园" },
+};
+const lockedFeatures = computed(() =>
+  Object.entries(sections[activeSection.value] ?? {})
+    .filter(([key]) => locks.value[key])
+    .map(([key, name]) => `${name} · ${locks.value[key]}`),
+);
 const isShowTowerStatus = computed(() => {
   const tower = roleInfo.value?.role?.tower;
   const towerId = tower?.id;
@@ -487,7 +550,7 @@ const isShowTowerStatus = computed(() => {
 
 // 更新数据
 const updateGameStatus = () => {
-  if (!roleInfo.value) return;
+  if (!roleInfo.value?.role) return;
 
   const role = roleInfo.value.role;
 
@@ -601,40 +664,23 @@ watch(
   { deep: true, immediate: true },
 );
 
-// 监听 WebSocket 连接状态（俱乐部信息）
-const hasFetchedLegionOnce = ref(false);
+// Wait for this role's own unlock state even when switching between online roles.
 watch(
-  () =>
-    tokenStore.selectedToken
-      ? tokenStore.getWebSocketStatus(tokenStore.selectedToken.id)
-      : "disconnected",
-  (status) => {
-    if (status === "connected") {
-      if (!hasFetchedLegionOnce.value && tokenStore.selectedToken) {
-        hasFetchedLegionOnce.value = true;
-        const tokenId = tokenStore.selectedToken.id;
-        tokenStore.sendMessage(tokenId, "legion_getinfo");
-      }
-    }
+  () => {
+    const id = tokenStore.selectedToken?.id;
+    return id &&
+      !locks.value.club &&
+      tokenStore.getWebSocketStatus(id) === "connected"
+      ? id
+      : null;
   },
+  (id) => {
+    if (id) tokenStore.sendMessage(id, "legion_getinfo");
+  },
+  { immediate: true },
 );
 
-// 战绩加载逻辑现由俱乐部信息模块负责
-
-// 生命周期
-onMounted(() => {
-  updateGameStatus();
-  startTimer();
-  // 获取俱乐部信息
-  if (
-    tokenStore.selectedToken &&
-    tokenStore.getWebSocketStatus(tokenStore.selectedToken.id) === "connected"
-  ) {
-    const tokenId = tokenStore.selectedToken.id;
-    tokenStore.sendMessage(tokenId, "legion_getinfo");
-    hasFetchedLegionOnce.value = true;
-  }
-});
+onMounted(startTimer);
 
 // 组件卸载时清理定时器
 onUnmounted(() => {
@@ -713,6 +759,17 @@ onUnmounted(() => {
   color: var(--text-primary);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
   cursor: pointer;
+}
+
+.locked-features {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0 var(--spacing-sm) var(--spacing-sm);
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .section-tabs {

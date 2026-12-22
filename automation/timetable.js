@@ -27,6 +27,7 @@ export function createTimetable(db, configuration, now) {
   const failed = db.prepare(`SELECT COALESCE(end,start) AS stamp FROM runs
     WHERE id=? AND kind='auto' AND status='failed' ORDER BY n DESC LIMIT 1`);
   let calendar = [];
+  let rules;
   let expires = 0;
   let loading;
   const ready = () => now() < expires;
@@ -37,6 +38,10 @@ export function createTimetable(db, configuration, now) {
         .then(({ raw }) => {
           const time = now();
           calendar = buildCalendar(raw, time);
+          rules = {
+            ModuleConf: raw.ModuleConf,
+            ActivityConf: raw.ActivityConf,
+          };
           expires = Math.min(
             time + 1800000,
             Date.parse(`${gameDay(time)}T00:00:00+08:00`) + 86400000,
@@ -52,12 +57,18 @@ export function createTimetable(db, configuration, now) {
         });
     return loading;
   }
-  function select(id, plan) {
+  function select(id, plan, locks) {
     const time = now();
     const marks = Object.fromEntries(
       list.all(id).map(({ task, at }) => [task, at]),
     );
-    const { due, upcoming } = selectSchedule(calendar, plan, time, marks);
+    const { due, upcoming } = selectSchedule(
+      calendar,
+      plan,
+      time,
+      marks,
+      locks,
+    );
     if (due.length) {
       // Leave untouched items pending after a failed batch, with time to cool down.
       const retryAt = (failed.get(id)?.stamp ?? 0) + 300000;
@@ -73,6 +84,9 @@ export function createTimetable(db, configuration, now) {
   }
   return {
     ready,
+    get rules() {
+      return rules;
+    },
     refresh,
     select,
     record(id, slot) {

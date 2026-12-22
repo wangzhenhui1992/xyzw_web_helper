@@ -12,13 +12,25 @@
       </div>
       <div class="tools">
         <template v-if="rows.length">
-          <button class="btn" @click="run(targets, 'overview-sync')">
+          <button
+            class="btn"
+            :disabled="!canTarget('overview-sync')"
+            @click="run(targets, 'overview-sync')"
+          >
             <NIcon :size="16"><RefreshOutline /></NIcon>同步进度
           </button>
-          <button class="btn" @click="confirmRun(targets, 'rewards')">
+          <button
+            class="btn"
+            :disabled="!canTarget('rewards')"
+            @click="confirmRun(targets, 'rewards')"
+          >
             <NIcon :size="16"><GiftOutline /></NIcon>只领奖
           </button>
-          <button class="btn primary" @click="confirmRun(targets, 'all')">
+          <button
+            class="btn primary"
+            :disabled="!canTarget('all')"
+            @click="confirmRun(targets, 'all')"
+          >
             <NIcon :size="16"><Play /></NIcon
             >{{ selected.length ? `补做所选 (${targets.length})` : "一键补做" }}
           </button>
@@ -46,8 +58,8 @@
             }}</span
           >
           <p>
-            {{ synced ? totalDone : "—"
-            }}<small v-if="synced"> / {{ synced * 10 }} 项</small>
+            {{ totalGoals ? totalDone : "—"
+            }}<small v-if="totalGoals"> / {{ totalGoals }} 项</small>
           </p>
         </div>
       </section>
@@ -241,14 +253,28 @@
                         >
                         <span class="name"
                           ><b>{{ r.name }}</b
-                          ><small>{{ r.server || "未标注区服" }}</small></span
+                          ><small
+                            >{{ r.server || "未标注区服"
+                            }}<template v-if="r.levelId != null">
+                              · {{ r.levelId }} 关</template
+                            ></small
+                          ></span
                         >
                       </button>
                     </div>
                   </td>
                   <td>
                     <button
-                      v-if="r.view?.daily"
+                      v-if="r.locks.points"
+                      class="cell locked"
+                      :aria-label="`${r.name} 日活跃 未解锁`"
+                      :title="r.locks.points"
+                      @click="inspect(r, 'points')"
+                    >
+                      未解锁
+                    </button>
+                    <button
+                      v-else-if="r.view?.daily"
                       class="points"
                       @click="inspect(r)"
                     >
@@ -268,7 +294,9 @@
                       class="cell"
                       :class="tone(r, goal)"
                       :aria-label="`${r.name} ${goal.name} ${caption(r, goal)}`"
-                      :title="`${goal.name} · ${caption(r, goal)}`"
+                      :title="
+                        r.locks[goal.id] || `${goal.name} · ${caption(r, goal)}`
+                      "
                       @click="inspect(r, goal.id)"
                     >
                       <NIcon v-if="tone(r, goal) === 'good'" :size="16"
@@ -305,7 +333,7 @@
                             ? 'info'
                             : r.unclaimed
                               ? 'warn'
-                              : r.done === 10
+                              : r.total && r.done === r.total
                                 ? 'good'
                                 : ''
                       "
@@ -338,7 +366,7 @@
                       <button
                         v-else
                         class="text-btn"
-                        :disabled="r.held || r.blocked"
+                        :disabled="!eligible(r, 'all')"
                         @click="confirmRun([r], 'all')"
                       >
                         补做
@@ -448,7 +476,7 @@
           <p class="muted">
             {{ selected.length ? "已选择" : "当前筛选" }}
             {{ targets.length }}
-            个角色。仅执行已启用的项目，补领不包含挑战和竞猜。
+            个角色。未解锁或未启用的项目会跳过，补领不包含挑战和竞猜。
           </p>
           <section v-for="group in batchGroups" :key="group.name">
             <h3>{{ group.name }}</h3>
@@ -457,7 +485,7 @@
                 class="btn"
                 v-for="[mode, label] of group.actions"
                 :key="mode"
-                :disabled="!targets.length"
+                :disabled="!canTarget(mode)"
                 @click="batch(mode)"
               >
                 {{ label }}
@@ -508,8 +536,25 @@
               <div>
                 <h2>
                   每日任务 ·
-                  {{ current.view ? `${current.done}/10` : "未同步" }}
+                  {{
+                    !current.view
+                      ? "未同步"
+                      : current.total
+                        ? `${current.done}/${current.total}`
+                        : "待解锁"
+                  }}
                 </h2>
+                <p
+                  v-if="current.levelId != null || current.level != null"
+                  class="muted"
+                >
+                  <span v-if="current.levelId != null"
+                    >主线第 {{ current.levelId }} 关
+                  </span>
+                  <span v-if="current.level != null"
+                    >主公 {{ current.level }} 级</span
+                  >
+                </p>
                 <span class="muted">{{
                   current.view
                     ? `上次同步 ${clock(current.view.updated)}`
@@ -528,6 +573,9 @@
                 同步进度
               </button>
             </div>
+            <p v-if="current.locks[focus]" class="muted">
+              {{ taskName(focus) }}未解锁 · {{ current.locks[focus] }}
+            </p>
             <p v-if="current.last" class="muted recent">
               {{ clock(current.last.start) }} · {{ current.last.note }}
             </p>
@@ -562,15 +610,17 @@
               <div>
                 <b>{{ names[g.id] }}</b>
                 <span class="muted">+{{ g.points }} 分</span>
-                <p class="muted">{{ tips[g.id] }}</p>
-                <small v-if="latest(g.id)">{{ latest(g.id) }}</small>
+                <p class="muted">{{ current.locks[g.id] || tips[g.id] }}</p>
+                <small v-if="!current.locks[g.id] && latest(g.id)">{{
+                  latest(g.id)
+                }}</small>
               </div>
               <span class="tag" :class="tone(current, g)">{{
                 caption(current, g)
               }}</span>
               <button
                 v-if="
-                  tone(current, g) === 'warn' && allowed(current.plan, 'points')
+                  tone(current, g) === 'warn' && canRunCycle(current, 'points')
                 "
                 class="text-btn"
                 :disabled="locked"
@@ -579,7 +629,7 @@
                 领奖
               </button>
               <button
-                v-else-if="allowed(current.plan, g.id)"
+                v-else-if="canRunCycle(current, g.id)"
                 class="text-btn"
                 :disabled="locked"
                 @click="confirmRun([current], g.id)"
@@ -587,13 +637,15 @@
                 重做
               </button>
               <button
-                v-else-if="![1, 12].includes(g.condition)"
+                v-else-if="
+                  !current.locks[g.id] && ![1, 12].includes(g.condition)
+                "
                 class="text-btn"
                 @click="planning = true"
               >
                 设置
               </button>
-              <span v-else class="muted">{{
+              <span v-else-if="!current.locks[g.id]" class="muted">{{
                 g.id === "1" ? "自动" : "手动"
               }}</span>
             </div>
@@ -601,7 +653,7 @@
               <h2>活跃奖励</h2>
               <button
                 class="text-btn"
-                :disabled="locked"
+                :disabled="!eligible(current, 'rewards')"
                 @click="confirmRun([current], 'rewards')"
               >
                 只领该角色奖励
@@ -612,32 +664,43 @@
               :key="kind"
               class="reward-row"
             >
-              <b
-                >{{ index ? "周" : "日" }}活跃
-                {{ current.view?.[kind]?.points ?? "—" }}</b
+              <p
+                v-if="current.locks[index ? 'weekly-points' : 'points']"
+                class="muted"
               >
-              <span
-                v-for="(tier, i) of current.view?.[kind]?.tiers"
-                :key="tier.id"
-                class="tag"
-                :class="
-                  tier.claimed
-                    ? 'good'
-                    : current.view[kind].unclaimed.includes(tier.id)
-                      ? 'warn'
-                      : ''
-                "
-                :title="bonus[index][i]"
-                >{{ tier.claimed ? "✓ " : "" }}{{ tier.limit }}</span
-              >
-              <p class="muted">{{ bonus[index].join(" · ") }}</p>
+                {{ index ? "周" : "日" }}活跃未解锁 ·
+                {{ current.locks[index ? "weekly-points" : "points"] }}
+              </p>
+              <template v-else>
+                <b
+                  >{{ index ? "周" : "日" }}活跃
+                  {{ current.view?.[kind]?.points ?? "—" }}</b
+                >
+                <span
+                  v-for="(tier, i) of current.view?.[kind]?.tiers"
+                  :key="tier.id"
+                  class="tag"
+                  :class="
+                    tier.claimed
+                      ? 'good'
+                      : current.view[kind].unclaimed.includes(tier.id)
+                        ? 'warn'
+                        : ''
+                  "
+                  :title="bonus[index][i]"
+                  >{{ tier.claimed ? "✓ " : "" }}{{ tier.limit }}</span
+                >
+                <p class="muted">{{ bonus[index].join(" · ") }}</p>
+              </template>
             </div>
             <h2>额外任务与周期奖励</h2>
             <div v-for="g of extras" :key="g.id" class="detail">
               <div>
                 <b>{{ g.name }}</b>
-                <p class="muted">{{ g.note }}</p>
-                <small v-if="latest(g.id)">{{ latest(g.id) }}</small>
+                <p class="muted">{{ current.locks[g.id] || g.note }}</p>
+                <small v-if="!current.locks[g.id] && latest(g.id)">{{
+                  latest(g.id)
+                }}</small>
               </div>
               <button
                 v-if="canRunCycle(current, g.id)"
@@ -647,6 +710,9 @@
               >
                 {{ g.id === "monthly-progress" ? "核对" : "重做" }}
               </button>
+              <span v-else-if="current.locks[g.id]" class="tag locked"
+                >未解锁</span
+              >
               <button v-else class="text-btn" @click="planning = true">
                 设置
               </button>
@@ -709,7 +775,7 @@ import {
   eventColumns,
   weekColumns,
 } from "@/tasks/cycleProgress";
-import { allowed, clock, extras, goals } from "@/tasks/plan";
+import { clock, extras, goals } from "@/tasks/plan";
 const { rows, runs, now, unreachable, run, stop, authorize, refresh, connect } =
   useToday();
 const store = useTokenStore();
@@ -830,14 +896,14 @@ const batchGroups = [
     ],
   },
 ];
+function eligible(r, mode) {
+  return !r.busy && !r.held && !r.blocked && canRunCycle(r, mode);
+}
+const canTarget = (mode) => targets.value.some((r) => eligible(r, mode));
 function batch(mode) {
-  const eligible = targets.value.filter((r) => canRunCycle(r, mode));
-  if (!eligible.length) return message.warning("请先在角色计划中启用相应任务");
-  if (eligible.length < targets.value.length)
-    message.info("已跳过未启用该任务的角色");
   batchOpen.value = false;
-  if (mode.endsWith("-sync")) void run(eligible, mode);
-  else confirmRun(eligible, mode);
+  if (mode.endsWith("-sync")) void run(targets.value, mode);
+  else confirmRun(targets.value, mode);
 }
 const tab = ref(tabs[0]);
 const query = ref("");
@@ -854,8 +920,13 @@ const filter = ref(filters[0]);
 const selected = ref([]);
 const totalDone = computed(() => rows.value.reduce((n, r) => n + r.done, 0));
 const synced = computed(() => rows.value.filter((r) => r.view).length);
+const totalGoals = computed(() =>
+  rows.value.reduce((n, r) => (r.view ? n + r.total : n), 0),
+);
 const percent = computed(() =>
-  synced.value ? Math.round((totalDone.value * 10) / synced.value) : null,
+  totalGoals.value
+    ? Math.round((totalDone.value * 100) / totalGoals.value)
+    : null,
 );
 const metrics = computed(() => [
   {
@@ -890,7 +961,7 @@ const visible = computed(() =>
       [
         true,
         !r.view,
-        !!r.view && r.done < 10,
+        !!r.view && r.done < r.total,
         r.unclaimed > 0,
         r.plan.enabled,
         r.issue || r.blocked,
@@ -917,6 +988,7 @@ function selectVisible(e) {
     : selected.value.filter((id) => !ids.includes(id));
 }
 function tone(r, g) {
+  if (r.locks[g.id]) return "locked";
   const s = goalState(r, g);
   return s?.status === "claimed"
     ? "good"
@@ -927,6 +999,7 @@ function tone(r, g) {
         : "";
 }
 function caption(r, g) {
+  if (r.locks[g.id]) return "未解锁";
   const s = goalState(r, g);
   return !s
     ? "—"
@@ -993,23 +1066,18 @@ watch(
   { immediate: true },
 );
 function confirmRun(list, mode) {
-  const chosen = list.filter(
-    (r) =>
-      !r.busy &&
-      !r.held &&
-      !r.blocked &&
-      (mode !== "tower" || canRunCycle(r, mode)) &&
-      (mode !== "rewards" || allowed(r.plan, mode)),
-  );
+  const chosen = list.filter((r) => eligible(r, mode));
   if (!chosen.length)
-    return message.warning("没有可执行的角色，请检查连接和计划中的领奖选项");
+    return message.warning("没有可执行的角色，请检查解锁条件、计划和连接");
   const charges = chosen.filter((r) =>
-    r.plan.spend.some(
-      (k) => mode === "all" || mode === (k === "box" ? "7" : "4"),
-    ),
+    r.plan.spend.some((k) => {
+      const id = k === "box" ? "7" : "4";
+      return (mode === "all" || mode === id) && canRunCycle(r, id);
+    }),
   );
   const doing = (id) =>
-    mode === id || (mode === "all" && chosen.some((r) => allowed(r.plan, id)));
+    mode === id ||
+    (mode === "all" && chosen.some((r) => r.managed && canRunCycle(r, id)));
   const climbers = chosen.filter(
     (r) => (mode === "all" || mode === "tower") && canRunCycle(r, "tower"),
   );
@@ -1030,7 +1098,7 @@ function confirmRun(list, mode) {
       : "");
   dialog.info({
     title: taskName(mode),
-    content: `将核对 ${chosen.length} 个角色（${chosen.map((r) => r.name).join("、")}），仅补未完成的次数或奖励。${notice}${mode === "13" ? "竞技场按当天免费 3 场补差。" : ""}${charges.length ? `包含已授权的道具消耗：${charges.map((r) => r.name).join("、")}。` : climbers.length ? "" : "不使用库存道具。"}${list.length > chosen.length ? "已跳过占用、等待连接或未启用的角色。" : ""}${chosen.some((r) => !r.managed) ? "本机角色请保持此页打开。" : ""}`,
+    content: `将核对 ${chosen.length} 个角色（${chosen.map((r) => r.name).join("、")}），仅补未完成的次数或奖励。${notice}${mode === "13" ? "竞技场按当天免费 3 场补差。" : ""}${charges.length ? `包含已授权的道具消耗：${charges.map((r) => r.name).join("、")}。` : climbers.length ? "" : "不使用库存道具。"}${list.length > chosen.length ? "已跳过占用、等待连接、未解锁或未启用的角色。" : ""}${chosen.some((r) => !r.managed) ? "本机角色请保持此页打开。" : ""}`,
     positiveText: "确认执行",
     negativeText: "取消",
     onPositiveClick: () => {
@@ -1426,6 +1494,13 @@ function play(r) {
 .cell:not(.warn, .info, .good, .bad),
 .unknown {
   color: var(--faint);
+}
+.matrix .cell.locked,
+.detail .locked {
+  color: var(--sub);
+  background: color-mix(in srgb, var(--stroke) 45%, var(--sheet));
+  font-size: 11px;
+  white-space: nowrap;
 }
 .cell:hover {
   outline: 1px solid var(--teal);

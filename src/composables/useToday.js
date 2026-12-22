@@ -5,8 +5,8 @@ import { appStorage } from "@/persistence/store";
 import { useTokenStore } from "@/stores/tokenStore";
 import { api, authorizeRole, knownRole, session } from "@/tasks/api";
 import { gameConfig } from "@/tasks/config.js";
+import { canRunCycle } from "@/tasks/cycleProgress";
 import {
-  allowed,
   clock,
   defaults,
   eventIds,
@@ -46,12 +46,18 @@ function roleSchedule(row, now) {
     .filter(
       ([id, at]) =>
         taskNames.has(id) &&
-        allowed(row.plan, id) &&
+        canRunCycle(row, id) &&
         Number.isSafeInteger(at) &&
         at > 0 &&
         at <= now + 8 * 86400000,
     )
     .sort((a, b) => a[1] - b[1]);
+  if (!entries.length && !canRunCycle(row, "all"))
+    return {
+      label: "待解锁",
+      title: "已勾选的任务均未解锁，解锁后自动安排",
+      byTask: {},
+    };
   if (!entries.length)
     return {
       label: "等待排程",
@@ -77,7 +83,7 @@ function roleSchedule(row, now) {
 }
 function roleStatus(
   row,
-  { waiting, busy, blocked, issue, last, unclaimed, done, view },
+  { waiting, busy, blocked, issue, last, unclaimed, done, total, view },
 ) {
   if (waiting)
     return row.connection.state === "cooldown" ? "重连冷却" : "等待重连";
@@ -87,11 +93,12 @@ function roleStatus(
   if (row.held) return "前台使用中";
   if (issue) return labels[last.status];
   if (unclaimed) return "待领取";
-  if (done === 10) return "已达标";
+  if (view && !total) return "待解锁";
+  if (total && done === total) return "已达标";
   return view ? "未完成" : "未同步";
 }
 export const goalState = (row, goal) =>
-  row.view?.states.find((t) => t.condition === goal.condition);
+  row.view?.states?.find((t) => t.condition === goal.condition);
 export function useToday() {
   const store = useTokenStore();
   const online = useRoleOnline();
@@ -146,32 +153,50 @@ export function useToday() {
         (row.managed
           ? row.weekView
           : local.value.find((r) => r.id === id && r.view)?.view);
-      const done = goals.filter((goal) =>
-        ["claimable", "claimed"].includes(goalState({ view }, goal)?.status),
+      const locks = view?.locks ?? row.locks ?? {};
+      const openGoals = goals.filter((g) => !locks[g.id]);
+      const total = openGoals.length;
+      const states = openGoals.map((goal) => goalState({ view }, goal)?.status);
+      const done = states.filter(
+        (status) => status === "claimed" || status === "claimable",
       ).length;
       const freshWeek =
         weekView?.updated >= weekStart(now.value) ? weekView : null;
       const eventData = eventIds
+        .filter((id) => !locks[id])
         .map((id) => view?.passes?.[id])
         .filter((item) => item && (!item.until || now.value < item.until));
       const eventReady = eventData.filter(
         (t) => t.status === "claimable",
       ).length;
-      const pass = freshWeek?.passes?.["pass-weekly"];
+      const pass = !locks["pass-weekly"] && freshWeek?.passes?.["pass-weekly"];
       const weekReady =
-        (freshWeek?.weekly?.unclaimed.length ?? 0) +
+        (locks["weekly-points"]
+          ? 0
+          : (freshWeek?.weekly?.unclaimed?.length ?? 0)) +
         Number(
           pass?.status === "claimable" &&
             (!pass.until || now.value < pass.until),
         );
       const unclaimed =
-        (view?.states.filter((t) => t.status === "claimable").length ?? 0) +
-        (view?.daily?.unclaimed.length ?? 0) +
+        (locks.points
+          ? 0
+          : states.filter((status) => status === "claimable").length +
+            (view?.daily?.unclaimed?.length ?? 0)) +
         weekReady +
-        Number(view?.passes?.["tower-rewards"]?.status === "claimable") +
+        Number(
+          !locks["tower-rewards"] &&
+            view?.passes?.["tower-rewards"]?.status === "claimable",
+        ) +
         eventReady;
       const busy = row.busy || pending.value.has(id);
-      const issue = ["failed", "partial"].includes(last?.status);
+      const unresolved = Object.entries(last?.results ?? {}).filter(
+        ([, task]) => ["deferred", "sent"].includes(task.status),
+      );
+      const issue =
+        last?.status === "failed" ||
+        (last?.status === "partial" &&
+          (!unresolved.length || unresolved.some(([task]) => !locks[task])));
       const connection = online.connection(id);
       const waiting = Boolean(connection.retryAt);
       const blocked =
@@ -188,17 +213,22 @@ export function useToday() {
           last,
           unclaimed,
           done,
+          total,
           view,
         },
       );
       return {
         ...row,
         view,
+        levelId: view?.levelId ?? row.levelId,
+        level: view?.level ?? row.level,
         connection,
         connectionLabel: online.label(id, now.value),
         waiting,
         weekView: freshWeek,
         done,
+        total,
+        locks,
         unclaimed,
         history,
         last,
@@ -207,7 +237,7 @@ export function useToday() {
         issue,
         label,
         plan: row.plan ?? defaults(),
-        schedule: roleSchedule(row, now.value),
+        schedule: roleSchedule({ ...row, locks }, now.value),
       };
     });
   });
@@ -322,11 +352,38 @@ export function useToday() {
     }
   }
   async function run(list, mode) {
-    const chosen = list.filter(
-      (r) => !r.busy && !r.blocked && !r.held && !pending.value.has(r.id),
-    );
+    // A role may be refreshed or revoked while the confirmation is open.
+    // Require a new confirmation if an action can spend or compete that could not before.
+    const sameConsent = (old, row) =>
+      isSync(mode) ||
+      (JSON.stringify(old.plan) === JSON.stringify(row.plan) &&
+        ![...participation, "4", "7"].some(
+          (id) =>
+            (mode === "all" || mode === id) &&
+            old.locks[id] &&
+            canRunCycle(row, id),
+        ));
+    const chosen = list
+      .map((old) =>
+        rows.value.find(
+          (r) =>
+            r.id === old.id &&
+            !!r.managed === !!old.managed &&
+            r.gameId === old.gameId &&
+            sameConsent(old, r),
+        ),
+      )
+      .filter(
+        (r) =>
+          r &&
+          !r.busy &&
+          !r.blocked &&
+          !r.held &&
+          !pending.value.has(r.id) &&
+          canRunCycle(r, mode),
+      );
     if (!chosen.length)
-      return message.warning("没有可执行的角色，请检查前台占用和后台连接");
+      return message.warning("没有可执行的角色，请检查解锁条件、计划和连接");
     for (const row of chosen) pending.value.add(row.id);
     let queued = 0;
     for (const row of chosen.toSorted(

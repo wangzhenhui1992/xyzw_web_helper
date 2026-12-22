@@ -51,6 +51,8 @@ function fixture() {
   };
   const role = {
     roleId: 813,
+    levelId: 8001,
+    level: 6000,
     statistics: {},
     statisticsTime: {},
     items: { 1001: { quantity: 5 }, 2001: { quantity: 100 } },
@@ -1615,6 +1617,8 @@ test("竞技场拒绝请求只跳过该项，继续后续免费领奖，原始�
   };
   const { results } = await run();
   assert.match(results["13"].note, /200160/);
+  assert.match(results["13"].note, /尚未开放/);
+  assert.equal(results["13"].status, "skipped");
   assert.doesNotMatch(JSON.stringify(results), /private-content/);
   assert.equal(count("fight_startareaarena"), 0);
   assert.equal(count("mail_claimallattachment"), 1);
@@ -2208,4 +2212,73 @@ test("普通塔中途限流不重发，保留最后一场已核实的进度", as
   assert.equal(latest.tower.cleared, 2);
   assert.equal(latest.tower.energy, 6);
   assert.match(latest.note, /挑战 2 场.*200400/);
+});
+
+test("主线不足 4001 时同步、补领和手动重做均不访问珍宝阁或怪异塔，历史待领失效", async () => {
+  const { role, run, count, raw } = addTowers(fixture());
+  role.levelId = 4000;
+  role.level = 6100;
+  raw.EvoTowerScheduleConf[0].evoGachaStart = dayStart;
+  raw.EvoTowerScheduleConf[0].evoGachaEnd = dayStart + 86400;
+  const previous = {
+    roleId: "813",
+    passes: { "weird-tower-tasks": { at: morning, status: "claimable" } },
+  };
+  const result = await run({ mode: "collection" });
+  assert.equal(count("collection_goodslist"), 0);
+  assert.equal(count("collection_claimfreereward"), 0);
+  assert.equal(result.results.collection.status, "skipped");
+  assert.match(result.results.collection.note, /4001/);
+  for (const mode of ["overview-sync", "events-sync", "rewards", "all"]) {
+    const { view } = await run({ mode, previous });
+    assert.match(view.locks.collection, /4001/);
+    assert.match(view.locks["weird-tower-tasks"], /4001/);
+    assert.equal(view.passes["weird-tower-tasks"], undefined);
+    assert.equal(view.locks.peach, undefined);
+    assert.equal(view.locks.tower, undefined);
+    assert.equal(view.locks["camp-attack"], undefined);
+  }
+  for (const cmd of [
+    "collection_goodslist",
+    "collection_claimfreereward",
+    "evotower_getinfo",
+    "evotower_claimreward",
+    "mergebox_getinfo",
+  ])
+    assert.equal(count(cmd), 0, cmd);
+  role.levelId = 4001;
+  role.level = 4000;
+  const advanced = await run({ mode: "collection" });
+  assert.equal(count("collection_claimfreereward"), 1);
+  assert.match(advanced.view.locks.peach, /主公.*4001/);
+});
+
+test("未解锁项目不占排程时段，前台升级后重连当日可正常执行", async (t) => {
+  const { service, role, count, advance } = backend(t);
+  role.levelId = 4000;
+  role.level = 6000;
+  const id = credentials.id;
+  await service.authorize(credentials);
+  service.configure(id, {
+    ...defaults(),
+    enabled: true,
+    tasks: ["collection"],
+  });
+  service.tick();
+  await idle(service);
+  const locked = service.status();
+  assert.equal(locked.runs.length, 0);
+  assert.deepEqual(locked.roles[0].upcoming, {});
+  assert.match(locked.roles[0].locks.collection, /4001/);
+  assert.deepEqual(locked.roles[0].plan.tasks, ["collection"]);
+  service.hold(id);
+  role.levelId = 4001;
+  advance(91000);
+  service.tick();
+  await idle(service);
+  assert.equal(count("collection_claimfreereward"), 1);
+  assert.equal(service.status().roles[0].locks.collection, undefined);
+  service.tick();
+  await idle(service);
+  assert.equal(count("collection_claimfreereward"), 1);
 });

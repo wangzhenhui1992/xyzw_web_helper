@@ -1,14 +1,15 @@
+import {
+  compareBlackMarketPurchaseLists,
+  normalizeBlackMarketPurchaseList,
+  toStorePurchaseItemList,
+} from "./blackMarketConfig";
 /**
  * 商店类任务
  * 包含: legion_storebuygoods, legionStoreBuySkinCoins, store_purchase,
  * store_syncpurchaseconfig, collection_claimfreereward
  */
 
-import {
-  compareBlackMarketPurchaseLists,
-  normalizeBlackMarketPurchaseList,
-  toStorePurchaseItemList,
-} from "./blackMarketConfig";
+import { connectTask } from "./connectTask.js";
 
 /**
  * 创建商店类任务执行器
@@ -22,7 +23,6 @@ export function createTasksStore(deps) {
     tokenStatus,
     isRunning,
     shouldStop,
-    ensureConnection,
     releaseConnectionSlot,
     connectionQueue,
     batchSettings,
@@ -154,7 +154,7 @@ export function createTasksStore(deps) {
           type: "info",
         });
 
-        await ensureConnection(tokenId);
+        if (!(await connectTask(deps, tokenId, "club"))) return;
 
         addLog({
           time: new Date().toLocaleTimeString(),
@@ -252,7 +252,7 @@ export function createTasksStore(deps) {
           type: "info",
         });
 
-        await ensureConnection(tokenId);
+        if (!(await connectTask(deps, tokenId, "club"))) return;
 
         addLog({
           time: new Date().toLocaleTimeString(),
@@ -355,7 +355,7 @@ export function createTasksStore(deps) {
           type: "info",
         });
 
-        await ensureConnection(tokenId);
+        if (!(await connectTask(deps, tokenId, "collection"))) return;
 
         addLog({
           time: new Date().toLocaleTimeString(),
@@ -438,7 +438,7 @@ export function createTasksStore(deps) {
           type: "info",
         });
 
-        await ensureConnection(tokenId);
+        if (!(await connectTask(deps, tokenId, "purchase"))) return;
         await updateBlackMarketPurchaseConfig(tokenId, token.name);
         tokenStatus.value[tokenId] = "completed";
       } catch (error) {
@@ -492,7 +492,7 @@ export function createTasksStore(deps) {
           type: "info",
         });
 
-        await ensureConnection(tokenId);
+        if (!(await connectTask(deps, tokenId, "purchase"))) return;
 
         addLog({
           time: new Date().toLocaleTimeString(),
