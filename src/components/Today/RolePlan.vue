@@ -8,22 +8,38 @@
           只上传「{{ row.name }}」的游戏 Token、标识和显示信息。服务器核验游戏
           ID 后加密保存 Token，不上传 BIN 或账号备份。
         </p>
-        <p>
-          授权会断开当前角色的本机连接。授权后计划暂停，确认开启后才会定时执行。
+        <p v-if="!secure">
+          当前为 HTTP 本机页，无法上传托管凭据。请在 HTTPS 或 SSH
+          隧道的托管页操作。
         </p>
-        <button v-if="!session" class="btn primary" @click="connect">
-          先连接后台
+        <button v-else-if="!session" class="btn primary" @click="connect">
+          首次验证设备
         </button>
         <template v-else>
+          <p>
+            授权会断开此角色的本机连接。{{
+              renew
+                ? "更新后计划和常驻均暂停。"
+                : "可立即开启全天在线，默认每天 08:00 和 20:30 执行免费任务及领奖。错过的时段会补做一次，不消耗库存、不参加营地挑战或竞猜。"
+            }}
+          </p>
           <label class="tools"
             ><input v-model="consent" type="checkbox" />同意托管此角色</label
           >
           <button
+            v-if="!renew"
             class="btn primary"
+            :disabled="saving || !consent || row.busy || row.held"
+            @click="submit('quick')"
+          >
+            授权并开启免费托管
+          </button>
+          <button
+            class="btn"
             :disabled="saving || !consent || row.busy || row.held"
             @click="submit('authorize')"
           >
-            {{ saving ? "核验中…" : "确认授权" }}
+            {{ saving ? "核验中…" : renew ? "确认更新" : "仅授权，暂不开启" }}
           </button>
           <button v-if="renew" class="btn" @click="renew = false">取消</button>
         </template>
@@ -221,7 +237,7 @@ import { ShieldCheckmarkOutline } from "@vicons/ionicons5";
 import { useMessage } from "naive-ui";
 import { ref, watch } from "vue";
 import CampSettingsFields from "@/components/Club/CampSettingsFields.vue";
-import { api, session } from "@/tasks/api";
+import { api, secure, session } from "@/tasks/api";
 import {
   costs,
   defaults,
@@ -277,10 +293,14 @@ watch(
 async function submit(action) {
   saving.value = true;
   try {
-    if (action === "authorize") {
+    if (action === "quick") {
+      await props.authorize(props.row, true);
+      emit("saved");
+    } else if (action === "authorize") {
       await props.authorize(props.row);
       draft.value = copyPlan();
       draft.value.enabled = false;
+      draft.value.keepOnline = false;
       renew.value = false;
       consent.value = false;
     } else {

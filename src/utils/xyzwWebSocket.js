@@ -156,6 +156,7 @@ export class XyzwWebSocketClient {
     this.socket = socket;
     this.serverTime = undefined;
     this.wireSeq = 0;
+    this.lastRoleAt = undefined;
     this.ack = 0;
 
     if (this.maintain?.()) {
@@ -563,6 +564,7 @@ export class XyzwWebSocketClient {
       request: options.request,
     };
 
+    if (cmd === "role_getroleinfo") this.lastRoleAt = Date.now();
     this.sendQueue.push(task);
     return task;
   }
@@ -739,6 +741,7 @@ export class XyzwWebSocketClient {
           request.seq = wireSeq;
           this.promises[wireSeq] = request;
         }
+        if (task.cmd === "role_getroleinfo") this.lastRoleAt = Date.now();
         socket.send(bin);
         if (wireSeq !== 0) this.wireSeq = wireSeq;
 

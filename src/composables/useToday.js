@@ -2,7 +2,7 @@ import { useMessage } from "naive-ui";
 import { computed, inject, onUnmounted, ref } from "vue";
 import { useRoleOnline } from "@/composables/useRoleOnline";
 import { useTokenStore } from "@/stores/tokenStore";
-import { api, knownRole, session } from "@/tasks/api";
+import { api, authorizeRole, knownRole, session } from "@/tasks/api";
 import { gameConfig } from "@/tasks/config.js";
 import {
   defaults,
@@ -154,9 +154,6 @@ export function useToday() {
         connection,
         connectionLabel: online.label(id, now.value),
         waiting,
-        eventReady,
-        weekReady,
-        eventCount: eventData.length,
         weekView: freshWeek,
         done,
         unclaimed,
@@ -233,6 +230,7 @@ export function useToday() {
           previous: row.weekView,
           check,
           session: {
+            lastRoleAt: client?.lastRoleAt,
             battleVersion: battleVersion || store.getBattleVersion(id),
             send: async (cmd, args) => {
               if (
@@ -311,24 +309,19 @@ export function useToday() {
     pending.value.delete(row.id);
     await refresh();
   }
-  async function authorize(row) {
+  async function authorize(row, startFree = false) {
     if (!session.value) return connect();
-    const token = store.gameTokens.find((t) => t.id === row.id);
-    if (!token) throw new Error("请先导入本机角色");
-    if (token.wsUrl)
-      throw new Error("托管仅支持官方游戏连接，请先核对自定义地址");
-    const { id, name, server, roleId } = token;
-    const parsed = store.parseBase64Token(token.token);
-    const actual = parsed.success ? parsed.data.actualToken : token.token;
-    if (
-      store.isKeptOnline(id) ||
-      store.reconnectState(id) ||
-      store.getWebSocketStatus(id) !== "disconnected"
-    )
-      await store.closeWebSocketConnectionAsync(id);
-    await api("authorize", { id, name, server, roleId, token: actual });
+    await authorizeRole(
+      store,
+      store.gameTokens.find((t) => t.id === row.id),
+      startFree,
+    );
     await refresh();
-    message.success("已核验角色，请确认计划并开启定时执行");
+    message.success(
+      startFree
+        ? "已开启全天在线、免费任务和领奖"
+        : "已核验角色，请确认计划并开启定时执行",
+    );
   }
   return {
     rows,

@@ -1686,3 +1686,88 @@ test("竞技场首场达标立即收积分，第二场掉线不丢失首场奖�
   assert.equal(daily.complete[13], -1);
   assert.equal(count("fight_startareaarena"), 1);
 });
+
+test("托管设备自动恢复，重启后可用，退出、到期或换密钥即失效", async (t) => {
+  const { service, path } = backend(t);
+  let time = morning;
+  const serve = async (access = "synthetic-key") => {
+    const app = createApp({
+      scheduler: service,
+      access,
+      dist: "dist",
+      devicesPath: `${path}.devices`,
+      now: () => time,
+      origin: "https://private.invalid",
+    });
+    app.listen(0, "127.0.0.1");
+    await once(app, "listening");
+    t.after(() => {
+      if (app.listening) app.close();
+    });
+    return app;
+  };
+  let app = await serve();
+  const send = (op, cookie = "", data = {}) =>
+    fetch(`http://127.0.0.1:${app.address().port}/api/automation/${op}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "https://private.invalid",
+        "X-XYZW": "1",
+        Cookie: cookie,
+      },
+      body: JSON.stringify(data),
+    });
+  const login = async () => {
+    const response = await send("login", "", {
+      key: "synthetic-key",
+      remember: true,
+    });
+    const header = response.headers.get("set-cookie");
+    assert.match(header, /HttpOnly; SameSite=Strict; Secure; Max-Age=2592000/);
+    return header.split(";")[0];
+  };
+  const cookie = await login();
+  app.close();
+  await once(app, "close");
+  assert.equal(
+    readFileSync(`${path}.devices`).includes(cookie.split("=")[1]),
+    false,
+  );
+  time += 86400000;
+  app = await serve();
+  assert.equal((await send("status", cookie)).status, 200);
+  await send("logout", cookie);
+  assert.equal((await send("status", cookie)).status, 401);
+  const next = await login();
+  time += 30 * 86400000;
+  assert.equal((await send("status", next)).status, 401);
+  const other = await login();
+  app.close();
+  await once(app, "close");
+  app = await serve("changed");
+  assert.equal((await send("status", other)).status, 401);
+});
+
+test("勾选立即托管复用核验连接，默认只做免费任务，不覆盖已有计划", async (t) => {
+  const { service, count } = backend(t);
+  const role = { ...credentials, roleId: "813", startFree: true };
+  await assert.rejects(service.authorize({ ...role, roleId: "814" }), /不一致/);
+  assert.equal(service.status().roles.length, 0);
+  await service.authorize(role);
+  const { plan, connection } = service.status().roles[0];
+  assert.ok(plan.enabled && plan.keepOnline);
+  assert.equal(connection.state, "online");
+  assert.deepEqual(plan.spend, []);
+  assert.equal(
+    plan.tasks.includes("camp-attack") || plan.tasks.includes("apex-guess"),
+    false,
+  );
+  await assert.rejects(service.authorize(role), /已托管/);
+  assert.equal(count("role_getroleinfo"), 2);
+  assert.deepEqual(service.status().roles[0].plan, plan);
+  service.tick();
+  await idle(service);
+  assert.equal(service.status().runs.length, 1);
+  assert.equal(count("item_openbox"), 0);
+});

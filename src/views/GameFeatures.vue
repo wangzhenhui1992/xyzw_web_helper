@@ -325,7 +325,10 @@ watch(
 const initializeGameData = async (tokenId) => {
   try {
     // 获取初始化数据（静默）
-    tokenStore.sendMessage(tokenId, "role_getroleinfo");
+    // The connection already requests the role as soon as the socket opens.
+    const lastRoleAt = tokenStore.getWebSocketClient(tokenId)?.lastRoleAt;
+    if (!lastRoleAt || Date.now() - lastRoleAt >= 1100)
+      tokenStore.sendMessage(tokenId, "role_getroleinfo");
     tokenStore.sendMessage(tokenId, "tower_getinfo");
     tokenStore.sendMessage(tokenId, "evotower_getinfo");
     tokenStore.sendMessage(tokenId, "presetteam_getinfo");

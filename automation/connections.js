@@ -108,6 +108,13 @@ export function createConnections({ db, now, dial }) {
     release,
     hasCapacity: () => opening < 3,
     current: (id) => links.get(id)?.session,
+    adopt(id, session) {
+      // The authorization handshake just verified this identity. Keep its
+      // socket rather than immediately opening another game login.
+      const link = { controller: new AbortController(), attempt: 0, session };
+      links.set(id, link);
+      session.closed?.then(() => lost(id, link));
+    },
     reset(id) {
       release(id);
       clear.run(id);

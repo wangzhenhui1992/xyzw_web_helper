@@ -27,7 +27,11 @@
       <span>玩法与动作</span><span>开放时间 / 触发</span><span>产出与奖励</span
       ><span>后台支持</span>
     </div>
-    <details v-for="row of filtered" :key="row.code">
+    <details
+      v-for="row of filtered"
+      :key="row.code"
+      :open="!!props.code && row.code === props.code && query === props.code"
+    >
       <summary class="catalog-row">
         <div>
           <b>{{ row.title }}</b>
@@ -103,7 +107,7 @@
 import { ChevronDownOutline } from "@vicons/ionicons5";
 import { computed, ref } from "vue";
 import { catalog, cycleWindow, windowFor } from "@/tasks/catalog";
-const props = defineProps({ now: Number });
+const props = defineProps({ now: Number, code: String });
 const filter = ref("全部");
 const groups = [
   "全部",
@@ -119,7 +123,7 @@ const groups = [
   "可托管",
   "仅查阅",
 ];
-const query = ref("");
+const query = ref(props.code || "");
 const source = computed(() =>
   catalog.map((r) =>
     r.event ? { ...r, window: cycleWindow(r.code, props.now) } : r,

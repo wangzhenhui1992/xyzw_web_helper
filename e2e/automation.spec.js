@@ -4,6 +4,7 @@ import { expect, test } from "@playwright/test";
 import { createApp } from "../automation/http.js";
 import { createScheduler } from "../automation/scheduler.js";
 import { gameDay, goals } from "../src/tasks/plan.js";
+import { g_utils } from "../src/utils/bonProtocol.js";
 import { seedGameRoles } from "./helpers/gameRoles.js";
 
 async function answerInitialRole(page) {
@@ -114,6 +115,7 @@ test("真实后台配合模拟游戏，逐个角色授权，关闭页面后定�
     await p.goto(url);
     await p.getByRole("button", { name: "连接后台" }).click();
     await p.locator('input[type="password"]').fill("demo-key");
+    await p.getByLabel(/信任此设备/).check();
     await p.getByRole("button", { name: "连接托管服务" }).click();
     await expect(p.getByRole("button", { name: "后台已连接" })).toBeVisible();
   }
@@ -127,9 +129,9 @@ test("真实后台配合模拟游戏，逐个角色授权，关闭页面后定�
       tokens.updateToken("role-a", { wsUrl: null });
     });
     await page.getByText("设置托管", { exact: true }).first().click();
-    await expect(page.getByText("确认授权")).toBeDisabled();
+    await expect(page.getByText("仅授权，暂不开启")).toBeDisabled();
     await page.getByLabel("同意托管此角色").check();
-    await page.getByText("确认授权").click();
+    await page.getByText("仅授权，暂不开启").click();
     await expect(page.getByText("保存计划")).toBeVisible();
     await expect(page.getByLabel("授权消耗招募令")).not.toBeChecked();
     await expect(page.getByLabel("授权消耗木质宝箱")).not.toBeChecked();
@@ -150,7 +152,10 @@ test("真实后台配合模拟游戏，逐个角色授权，关闭页面后定�
     await expect.poll(() => scheduler.status().roles[0].busy).toBe(false);
     expect(daily.dailyPoint).toBe(10);
     const reopened = await context.newPage();
-    await login(reopened);
+    await reopened.goto(url);
+    await expect(
+      reopened.getByRole("button", { name: "后台已连接" }),
+    ).toBeVisible();
     await expect(
       reopened.getByRole("button", { name: "测试主号 分享 已领取" }),
     ).toBeVisible();
@@ -174,7 +179,7 @@ test("真实后台配合模拟游戏，逐个角色授权，关闭页面后定�
   }
 });
 
-test("周任务按角色勾选补领和保存本周手动核对，活动页按轮换周和奖励筛选", async ({
+test("日常、周任务和活动每角色同一行，横向定位保留选择、领奖、手动核对及图鉴", async ({
   page,
 }) => {
   await seedGameRoles(page);
@@ -256,40 +261,61 @@ test("周任务按角色勾选补领和保存本周手动核对，活动页按�
   await expect(
     page.getByRole("group", { name: "查看进度" }).getByRole("button"),
   ).toHaveCount(2);
-  await expect(button("测试主号 查看本周进度")).toContainText("225 / 500");
-  await expect(button("测试主号 查看活动进度")).toContainText("1 待领");
-  await button("测试主号 查看本周进度").click();
-  await expect(page.getByRole("table", { name: "本周任务进度" })).toBeVisible();
-  await expect(button("测试主号 周活跃")).toContainText("225 分");
-  await expect(button("测试主号 周活跃")).toContainText("领 200");
-  const details = page
-    .locator("details")
-    .filter({ hasText: "测试主号 · 周任务明细" });
-  await details.locator("summary").click();
+  const table = page.getByRole("table", { name: "角色任务进度" });
+  await expect(page.getByRole("table")).toHaveCount(1);
+  await expect(table.locator("tbody tr")).toHaveCount(2);
+  const row = table.locator("tbody tr").filter({ hasText: "测试主号" });
+  await expect(row.locator("td")).toHaveCount(27);
+  await expect(row.getByRole("button", { name: /测试主号 招募/ })).toHaveCount(
+    1,
+  );
+  await expect(
+    row.getByRole("button", { name: "测试主号 周活跃宝箱" }),
+  ).toContainText("225/500");
+  await expect(
+    row.getByRole("button", { name: "测试主号 蟠桃大会领奖" }),
+  ).toContainText("待领");
+  await page.getByLabel("选择 测试主号").check();
+  const top = await page.evaluate(() => scrollY);
+  await button("本周任务").click();
+  expect(await page.evaluate(() => scrollY)).toBe(top);
+  expect(
+    await page.locator(".scroll-x").evaluate((el) => el.scrollLeft),
+  ).toBeGreaterThan(200);
+  await button("测试主号 通行证周任务").click();
+  await expect(page.locator(".tiers")).toContainText("领 200");
+  const details = page.locator(".missions");
   await expect(details.getByText("还差 18")).toBeVisible();
   await expect(details).toContainText("开启宝箱");
   await expect(details).toContainText("经验 600");
-  await page.getByLabel("选择 测试主号").check();
-  await button("同步周任务").click();
-  await expect.poll(() => selections.length).toBe(1);
-  await button("补领所选 (1)").click();
-  await button("确认执行").click();
-  await expect.poll(() => selections.length).toBe(2);
   const manual = page.getByRole("checkbox", { name: "十殿试炼", exact: true });
   await manual.check();
-  await page.getByLabel("手动核对角色").selectOption("role-b");
+  const close = async () => {
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".n-drawer")).toHaveCount(0);
+  };
+  await close();
+  await button("测试小号 周活跃宝箱").click();
   await expect(manual).not.toBeChecked();
-  await page.getByLabel("手动核对角色").selectOption("role-a");
-  await expect(manual).toBeChecked();
+  await close();
+  await button("分组操作").click();
+  await button("同步周任务").click();
+  await expect.poll(() => selections.length).toBe(1);
+  await button("分组操作").click();
+  await button("补领本周奖励").click();
+  await button("确认执行").click();
+  await expect.poll(() => selections.length).toBe(2);
   await button("切换主题").click();
   await button("限时活动").click();
   await button("测试主号 蟠桃大会领奖").click();
+  await button("核对并补领").click();
   await button("确认执行").click();
   await expect.poll(() => selections.length).toBe(3);
   expect(selections).toEqual(
     ["weekly-sync", "weekly", "peach"].map((mode) => ({ id: "role-a", mode })),
   );
-  await expect(page.getByLabel("活动勾选 测试主号")).toBeChecked();
+  await close();
+  await expect(page.getByLabel("选择 测试主号")).toBeChecked();
   await button("只领奖").click();
   await expect(page.getByText(/跳过战斗、抽奖和竞猜/)).toBeVisible();
   await button("确认执行").click();
@@ -307,9 +333,10 @@ test("周任务按角色勾选补领和保存本周手动核对，活动页按�
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(390);
-  await expect(button("本周任务")).toHaveAttribute("aria-expanded", "true");
+  await close();
+  await button("测试主号 周活跃宝箱").click();
   await expect(manual).toBeChecked();
-  await page.getByRole("button", { name: "计划", exact: true }).first().click();
+  await button("托管计划").click();
   await expect(page.getByLabel("周活跃宝箱", { exact: true })).toBeChecked();
   await expect(page.getByLabel("周二", { exact: true })).not.toBeChecked();
   await expect(page.getByLabel("周五", { exact: true })).toBeChecked();
@@ -386,16 +413,22 @@ test("功法和赛事可分角色授权，补领与挑战、选队分开确认�
   await page.goto("/");
   const btn = (name) => page.getByRole("button", { name, exact: true });
   await btn("限时活动").click();
-  await btn("功法探索 · 篝火营地 · 竞猜").click();
+  await expect(btn("测试主号 功法探索")).toContainText("已满");
+  await expect(btn("测试主号 篝火营地挑战")).toContainText("2/10");
+  await expect(btn("测试主号 盐山竞猜")).toHaveAttribute("title", /未启用/);
+  await page.getByLabel("筛选角色").selectOption("可挑战或竞猜");
+  await expect(page.locator(".matrix tbody tr")).toHaveCount(1);
+  await btn("测试主号 功法探索").click();
   await expect(page.locator(".cycles .schedule")).toContainText("第8期 决赛");
   await expect(page.locator(".cycles .schedule")).toContainText(
     "12-22 20:00 截止",
   );
-  await expect(btn("测试主号 功法探索")).toContainText("基础容量已满");
-  await expect(btn("测试主号 篝火营地挑战")).toContainText("挑战 2/10");
-  await expect(btn("测试主号 盐山竞猜")).toContainText("未启用");
+  await expect(page.locator(".cycles")).toContainText("基础容量已满");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".n-drawer")).toHaveCount(0);
   await page.getByLabel("选择 测试主号").check();
   await btn("测试主号 篝火营地挑战").click();
+  await btn("未启用 · 设置").click();
   const check = (name) => page.getByRole("checkbox", { name, exact: true });
   for (const label of ["每 6 小时加收功法残卷", "篝火营地挑战", "盐山竞猜"]) {
     await expect(check(label)).not.toBeChecked();
@@ -408,8 +441,9 @@ test("功法和赛事可分角色授权，补领与挑战、选队分开确认�
   expect(plan.tasks).toContain("apex-guess");
   expect(plan.campSettings.campFormation).toEqual(1);
   expect(requests).toEqual([]);
-  await expect(btn("测试主号 盐山竞猜")).toContainText("已启用");
-  for (const label of ["补领所选 (1)", "挑战营地", "盐山竞猜", "收残卷"]) {
+  await expect(btn("测试主号 盐山竞猜")).toHaveAttribute("title", /已启用/);
+  for (const label of ["补领活动奖励", "挑战营地", "盐山竞猜", "收残卷"]) {
+    await btn("分组操作").click();
     await btn(label).click();
     if (label === "盐山竞猜")
       await expect(page.getByText(/已提交的选择不能撤回/)).toBeVisible();
@@ -459,10 +493,13 @@ test("本机多号同步识别新建的连接，读取成功后逐个释放", as
     .waitFor({ state: "attached" });
   await page.evaluate((date) => {
     const dailyTime = Date.parse(`${date}T00:00:00+08:00`) / 1000;
+    window.readGaps = [];
     // 走真实的 Pinia 连接和收发队列。每条连接先初始化，再同步进度。
     window.WebSocket.prototype.send = function () {
       this.sequence = (this.sequence || 0) + 1;
       const resp = this.sequence;
+      if (resp === 1) this.firstRead = performance.now();
+      if (resp === 2) window.readGaps.push(performance.now() - this.firstRead);
       const roleId = window.__testWebSockets.created + 100;
       const role = {
         roleId,
@@ -499,6 +536,9 @@ test("本机多号同步识别新建的连接，读取成功后逐个释放", as
     });
   await expect(page.getByText(/游戏连接已断开/)).toHaveCount(0);
   await expect(page.locator(".matrix .points")).toHaveCount(2);
+  const gaps = await page.evaluate(() => window.readGaps);
+  expect(gaps).toHaveLength(2);
+  expect(Math.min(...gaps)).toBeGreaterThanOrEqual(1000);
 });
 
 test("今日进度按角色显示托管在线、重连序号和跨日冷却，不绕过等待补做", async ({
@@ -592,4 +632,157 @@ test("Token 列表全部上线，切换到别的角色仍会独立重连，返�
   await expect(page.getByText("在线 0 / 9")).toBeVisible();
   await page.clock.fastForward(60000);
   expect(await page.evaluate(() => window.__testWebSockets.created)).toBe(10);
+});
+
+test("模拟微信扫码导入多个角色，只上传明确勾选的一个，失败后可以重试", async ({
+  page,
+}) => {
+  await seedGameRoles(page);
+  const requests = [];
+  await page.route("**/api/automation/*", (route) => {
+    const op = route.request().url().split("/").at(-1);
+    if (op === "authorize") {
+      requests.push(route.request().postDataJSON());
+      if (requests.length === 1)
+        return route.fulfill({ status: 400, json: { error: "核验暂时失败" } });
+      return route.fulfill({ json: { gameId: "201", freeEnabled: true } });
+    }
+    return route.fulfill({
+      json: { day: gameDay(Date.now()), roles: [], runs: [] },
+    });
+  });
+  await page.route("**/api/weixin/connect/app/qrconnect?*", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: '<img class="auth_qrcode" src="/icons/xiaoyugan.png">',
+    }),
+  );
+  await page.route("**/api/weixin/connect/l/qrconnect?*", (route) =>
+    route.fulfill({
+      body: "window.wx_errcode=405;window.wx_redirecturl='/?code=fakecode';",
+    }),
+  );
+  await page.route("**/api/hortor/**", (route) =>
+    route.fulfill({
+      json: {
+        meta: { errCode: 0 },
+        data: { combUser: { uid: "fake-user", secret: "synthetic-only" } },
+      },
+    }),
+  );
+  const reply = (data) =>
+    Buffer.from(g_utils.encode({ body: g_utils.bon.encode(data) }));
+  await page.route("**/login/serverlist?*", (route) =>
+    route.fulfill({
+      body: reply({
+        roles: [
+          { name: "扫码甲", roleId: 201, serverId: 1027, power: 100 },
+          { name: "扫码乙", roleId: 202, serverId: 1028, power: 90 },
+        ],
+      }),
+    }),
+  );
+  await page.route("**/login/authuser?*", (route) =>
+    route.fulfill({ body: reply({ token: "synthetic-qr-only" }) }),
+  );
+  await page.goto("/tokens");
+  await page
+    .getByRole("complementary", { name: "角色列表" })
+    .getByRole("button", { name: "添加角色" })
+    .click();
+  await page.getByText("微信扫码获取", { exact: true }).click();
+  await page.getByRole("button", { name: "获取二维码", exact: true }).click();
+  const form = page.locator(".wx-qrcode-import");
+  for (const label of ["扫码甲", "扫码乙"]) {
+    await form
+      .getByRole("row")
+      .filter({ hasText: label })
+      .getByRole("button", { name: "添加" })
+      .click({ timeout: 7500 });
+    await expect(
+      form.getByRole("checkbox", {
+        name: new RegExp(`${label}.*同时开启后台托管`),
+      }),
+    ).not.toBeChecked();
+  }
+  await expect(form).not.toContainText("synthetic-qr-only");
+  await form
+    .getByRole("checkbox", { name: /扫码甲.*同时开启后台托管/ })
+    .check();
+  expect(requests).toEqual([]);
+  await page.getByLabel("管理密钥").fill("synthetic-admin-key");
+  await page.getByRole("button", { name: "连接托管服务" }).click();
+  await expect(page.getByRole("button", { name: "后台已连接" })).toBeVisible();
+  const submit = form.getByRole("button", { name: /导入并开启托管/ });
+  await submit.click();
+  await expect(form.getByText("核验暂时失败")).toBeVisible();
+  await expect(form.locator(".role-choice")).toHaveCount(1);
+  await submit.click();
+  await expect(form).not.toBeVisible();
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).toEqual(requests[0]);
+  expect(requests[0]).toEqual({
+    id: expect.any(String),
+    name: expect.stringContaining("扫码甲"),
+    roleId: 201,
+    token: expect.stringContaining("synthetic-qr-only"),
+    server: "1000服",
+    startFree: true,
+  });
+  expect(
+    await page.evaluate(
+      () =>
+        JSON.parse(localStorage.gameTokens).filter(
+          (t) => t.importMethod === "wxQrcode",
+        ).length,
+    ),
+  ).toBe(2);
+});
+
+test("九个长名角色同一行显示日常、周常和活动，笔记本和手机精简模式都能看全九行", async ({
+  page,
+}) => {
+  await seedGameRoles(page);
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto("/");
+  await page.locator(".matrix").waitFor();
+  await page.evaluate(() => {
+    const store = document
+      .querySelector("#app")
+      .__vue_app__.config.globalProperties.$pinia._s.get("tokens");
+    for (let i = 3; i <= 9; i++)
+      store.addToken({
+        id: `mock-${i}`,
+        name: `模拟角色长名称-${i}-64920584`,
+        server: "测试服",
+        token: `synthetic-token-role-${i}`,
+        wsUrl: "wss://game-test.invalid/ws",
+      });
+  });
+  const items = page.locator(".matrix tbody tr");
+  await expect(items).toHaveCount(9);
+  const inView = () =>
+    items
+      .last()
+      .evaluate((row) => row.getBoundingClientRect().bottom <= innerHeight);
+  await expect.poll(inView).toBe(true);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "只看表格" }).click();
+  await expect.poll(inView).toBe(true);
+  await page.getByRole("button", { name: "限时活动", exact: true }).click();
+  const position = await page
+    .locator(".scroll-x")
+    .evaluate((el) => el.scrollLeft);
+  await page.getByRole("button", { name: "功法", exact: true }).click();
+  await expect(page.locator(".library details[open] summary")).toContainText(
+    "功法探索",
+  );
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".n-drawer")).toHaveCount(0);
+  expect(
+    await page.locator(".scroll-x").evaluate((el) => el.scrollLeft),
+  ).toEqual(position);
+  await page.getByRole("button", { name: "展开概览" }).click();
+  await expect(page.getByRole("button", { name: "全部上线" })).toBeVisible();
+  expect(await page.evaluate(() => window.__testWebSockets.created)).toBe(0);
 });

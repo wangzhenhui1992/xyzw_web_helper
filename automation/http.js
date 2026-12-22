@@ -1,8 +1,9 @@
 import { Buffer } from "node:buffer";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createReadStream, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { extname, resolve, sep } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { TaskError } from "../src/tasks/run.js";
 import { forwardLogin, loginRoute } from "./login.js";
 
@@ -45,12 +46,25 @@ export function createApp({
   dist,
   origin,
   loginRequest = forwardLogin,
+  devicesPath = ":memory:",
+  now: clock = Date.now,
 }) {
   const flags = `Path=/api/; HttpOnly; SameSite=Strict${origin ? "; Secure" : ""}`;
   const sessions = new Map();
+  const lifetime = 30 * 86400;
+  const devices = new DatabaseSync(devicesPath);
+  devices.exec(
+    "PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, expires INTEGER NOT NULL)",
+  );
+  const lookup = devices.prepare("SELECT expires FROM devices WHERE id=?");
+  const forget = devices.prepare("DELETE FROM devices WHERE id=?");
+  const remember = devices.prepare("INSERT INTO devices VALUES (?,?)");
+  // Bind the cookie to this deployment and invalidate it on admin-key rotation.
+  const deviceId = (token, site) =>
+    createHmac("sha256", access).update(`${site}\n${token}`).digest("hex");
   let attempts = [];
   const root = resolve(dist);
-  return createServer(async (req, res) => {
+  const server = createServer(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
@@ -74,11 +88,18 @@ export function createApp({
           !/^(?:localhost|127\.0\.0\.1):\d+$/.test(req.headers.host)
         )
           return json(403, {});
-        const now = Date.now();
+        const now = clock();
         for (const [id, end] of sessions) if (now >= end) sessions.delete(id);
         const token = req.headers.cookie?.match(
           /(?:^|;\s*)xyzw_admin=([\w-]{43})(?:;|$)/,
         )?.[1];
+        const digest = token && deviceId(token, allowed);
+        const authenticated =
+          token && (sessions.has(token) || lookup.get(digest)?.expires > now);
+        function revoke() {
+          sessions.delete(token);
+          if (digest) forget.run(digest);
+        }
         if (!path.startsWith("/api/automation/")) {
           const route = loginRoute(req.method, url);
           if (!route) return json(404, {});
@@ -88,7 +109,7 @@ export function createApp({
               : req.headers.origin !== allowed
           )
             return json(403, {});
-          if (origin && !sessions.has(token))
+          if (origin && !authenticated)
             return json(401, { error: "请先连接托管服务" });
           const data = req.method === "POST" ? await readBytes(req) : undefined;
           const response = await loginRequest(route, data);
@@ -124,13 +145,19 @@ export function createApp({
             return json(401, { error: "管理密钥错误" });
           }
           const session = randomBytes(32).toString("base64url");
-          sessions.delete(token);
-          sessions.set(session, now + 12 * 3600000);
-          res.setHeader("Set-Cookie", `xyzw_admin=${session}; ${flags}`);
+          revoke();
+          const trusted = data.remember === true;
+          if (trusted) {
+            devices.prepare("DELETE FROM devices WHERE expires<=?").run(now);
+            remember.run(deviceId(session, allowed), now + lifetime * 1000);
+          } else sessions.set(session, now + 12 * 3600000);
+          res.setHeader(
+            "Set-Cookie",
+            `xyzw_admin=${session}; ${flags}${trusted ? `; Max-Age=${lifetime}` : ""}`,
+          );
           return json(200, { ok: true });
         }
-        if (!sessions.has(token))
-          return json(401, { error: "请先连接托管服务" });
+        if (!authenticated) return json(401, { error: "请先连接托管服务" });
         const data = await body(req);
         const id = data?.id;
         if (
@@ -148,13 +175,16 @@ export function createApp({
           throw new TaskError("缺少角色");
         switch (action) {
           case "logout":
-            sessions.delete(token);
+            revoke();
             res.setHeader("Set-Cookie", `xyzw_admin=; Max-Age=0; ${flags}`);
             break;
           case "status":
             return json(200, scheduler.status());
           case "authorize":
-            return json(200, { gameId: await scheduler.authorize(data) });
+            return json(200, {
+              gameId: await scheduler.authorize(data),
+              ...(data.startFree === true ? { freeEnabled: true } : {}),
+            });
           case "plan":
             scheduler.configure(id, data.plan);
             break;
@@ -206,4 +236,6 @@ export function createApp({
         });
     }
   });
+  server.once("close", () => devices.close());
+  return server;
 }

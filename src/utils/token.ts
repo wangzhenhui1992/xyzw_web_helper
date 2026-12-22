@@ -160,13 +160,8 @@ export const getServerList = async (arrayBuffer: ArrayBuffer) => {
       responseType: "arraybuffer",
     },
   );
-  // console.log("res:", res);
-
   const msg = g_utils.parse(res.data);
-  // console.log("解析结果:", msg);
-
   const data = msg.getData();
-  console.log("数据内容:", data);
   return JSON.stringify({
     ...data.roles,
   });

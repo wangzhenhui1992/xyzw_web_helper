@@ -104,7 +104,14 @@ export function createScheduler({
     );
     links.release(id);
   }
-  async function authorize({ id, name, server, token, roleId }) {
+  async function authorize({
+    id,
+    name,
+    server,
+    token,
+    roleId,
+    startFree = false,
+  }) {
     requireValue(
       typeof id === "string" &&
         /^[\w.-]{1,128}$/.test(id) &&
@@ -114,7 +121,16 @@ export function createScheduler({
         clean(name),
       "授权资料不完整",
     );
+    requireValue(typeof startFree === "boolean", "托管设置无效");
     ensureIdle(id);
+    if (startFree) {
+      requireValue(!row(id), "此角色已托管，请在托管计划中更新凭据");
+      if (roleId)
+        requireValue(
+          !db.prepare("SELECT 1 FROM roles WHERE gameId=?").get(String(roleId)),
+          "此角色已托管，请在托管计划中更新凭据",
+        );
+    }
     requireValue(!inUse(id), "请断开前台游戏连接，等待接管保护结束");
     authorizing.add(id);
     links.release(id);
@@ -136,8 +152,10 @@ export function createScheduler({
         "此游戏角色已授权，请勿重复绑定",
       );
       const plan = previous ? JSON.parse(previous.plan) : defaults();
-      plan.enabled = false;
-      plan.keepOnline = false;
+      // Quick setup is only available for new roles. Never accept a plan or a
+      // spending permission from an import form.
+      plan.enabled = startFree;
+      plan.keepOnline = startFree;
       db.prepare(
         `INSERT INTO roles(id,gameId,name,server,secret,plan) VALUES(?,?,?,?,?,?)
        ON CONFLICT(id) DO UPDATE SET secret=excluded.secret,name=excluded.name,server=excluded.server,plan=excluded.plan`,
@@ -150,6 +168,10 @@ export function createScheduler({
         encode(plan),
       );
       links.reset(id);
+      if (startFree) {
+        links.adopt(id, session);
+        session = null;
+      }
       return gameId;
     } finally {
       session?.close();

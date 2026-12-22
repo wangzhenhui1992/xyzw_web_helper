@@ -61,8 +61,7 @@
         </template>
         <template v-else>
           <p>
-            后台可在关掉网页后继续运行。连接只读取托管状态，逐个角色授权后才会发送该角色的
-            Token。
+            首次使用托管需要验证这台设备。验证后可在扫码导入时逐个角色开启免费托管。
           </p>
           <form v-if="secure" @submit.prevent="login">
             <label
@@ -74,15 +73,26 @@
                 autocomplete="off"
                 placeholder="输入 admin.key 中的密钥"
             /></label>
+            <label class="tools"
+              ><input type="checkbox" v-model="remember" />信任此设备 30
+              天，重新打开自动连接</label
+            >
+            <small class="muted"
+              >仅在私人设备上勾选。退出管理会话后需重新验证。</small
+            >
             <button class="btn primary" :disabled="sending">
               连接托管服务
             </button>
           </form>
-          <p v-else>当前连接不安全，请改用 HTTPS 或 SSH 隧道。</p>
+          <p v-else>
+            当前 HTTP 入口仅支持本机操作。请从 HTTPS 或 SSH
+            隧道进入托管版，勿在此输入管理密钥。
+          </p>
           <details>
             <summary>如何连接</summary>
-            在服务器构建后运行 pnpm run automation，通过 SSH 隧道访问本机 3100
-            端口。密钥保存在服务器的 ~/.config/xyzw/admin.key。
+            使用已配置的 HTTPS 地址，或通过 SSH 隧道访问本机 3100
+            端口。密钥在服务器 XYZW_KEYS 目录的 admin.key，默认目录为
+            ~/.config/xyzw。
           </details>
         </template>
       </div>
@@ -132,6 +142,7 @@ const active = computed(() =>
 const show = ref(false);
 const password = ref("");
 const sending = ref(false);
+const remember = ref(false);
 const unreachable = ref(false);
 const state = ref({ roles: [], runs: [] });
 let timer;
@@ -157,7 +168,11 @@ async function refresh() {
 async function login() {
   sending.value = true;
   try {
-    await api("login", { key: password.value.trim() });
+    await api("login", {
+      key: password.value.trim(),
+      remember: remember.value,
+    });
+    remember.value = false;
     show.value = false;
     await renew();
   } catch (e) {

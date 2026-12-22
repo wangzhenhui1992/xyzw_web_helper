@@ -7,13 +7,19 @@
         <li>点击下方按钮获取微信登录二维码</li>
         <li>使用微信扫码并确认登录</li>
         <li>
-          系统将获取<strong color="red">该微信下所有角色</strong
-          >的Token信息，并保存可用于刷新Token的登录凭据
+          选择要导入的角色，逐个勾选是否同时开启后台托管。未勾选的角色仅保存到本机。
         </li>
       </ol>
       <NCheckbox v-model:checked="saveCombUser">强制下线账号请勾选</NCheckbox>
     </div>
 
+    <p class="hosting-tip" v-if="!secure">
+      当前 HTTP 页面仅支持本机导入。需要离线托管时，请在安全入口扫码。
+    </p>
+    <div class="hosting-tip" v-else-if="!session">
+      第一次使用托管需要验证设备，可选择记住 30 天。
+      <NButton size="small" @click="backend?.connect()">验证设备</NButton>
+    </div>
     <!-- 二维码显示区域 -->
     <div class="qrcode-container">
       <div
@@ -86,30 +92,47 @@
       @download="handleDownload"
     />
 
-    <a-list>
-      <a-list-item v-for="(role, roleIndex) in roleList" :key="roleIndex">
-        <div
-          style="
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            width: 100%;
-          "
-        >
-          <div>
-            <strong>角色名称:</strong> {{ role.name || "未命名角色" }}<br />
-            <strong>Token:</strong>
-            <span style="word-break: break-all">{{ role.token }}</span
-            ><br />
-            <strong>服务器:</strong> {{ role.server || "未指定" }}<br />
-            <strong>角色序号:</strong> {{ role.roleIndex }}
-          </div>
-          <NButton type="error" size="small" @click="removeRole(roleIndex)">
-            删除
-          </NButton>
+    <div v-if="roleList.length" class="enrollment">
+      <p v-if="secure">
+        勾选后将该角色的 Token
+        及必要信息交给服务器核验并加密保存，开启全天在线，每天 08:00、20:30
+        免费补做和领奖。错过时段会补一次。不消耗库存，不参加营地挑战或竞猜。
+      </p>
+      <div
+        v-for="(role, roleIndex) in roleList"
+        :key="role.id"
+        class="role-choice"
+      >
+        <div>
+          <b>{{ role.name }}</b> · {{ role.server }}
         </div>
-      </a-list-item>
-    </a-list>
+        <NButton
+          type="error"
+          size="small"
+          :disabled="isImporting"
+          @click="removeRole(roleIndex)"
+          >移除</NButton
+        >
+        <small v-if="alreadyHosted(role)"
+          >已托管，保留原计划。请在托管计划中更新凭据。</small
+        >
+        <label v-else-if="secure">
+          <input
+            type="checkbox"
+            v-model="enrollIds"
+            :disabled="isImporting"
+            :value="role.id"
+            :aria-label="`${role.name} 同时开启后台托管`"
+            @change="requestPairing"
+          />
+          同时开启后台托管
+        </label>
+        <small v-else>仅本机</small>
+        <small v-if="failures[role.id]" class="failure">{{
+          failures[role.id]
+        }}</small>
+      </div>
+    </div>
 
     <!-- 操作按钮 -->
     <div class="form-actions">
@@ -125,10 +148,18 @@
             <CloudUpload />
           </NIcon>
         </template>
-        添加Token
+        {{
+          enrollIds.length
+            ? `导入并开启托管（${enrollIds.length} 个）`
+            : "添加Token"
+        }}
       </NButton>
 
-      <NButton block @click="$emit('cancel')" :disabled="isProcessing">
+      <NButton
+        block
+        @click="$emit('cancel')"
+        :disabled="isProcessing || isImporting"
+      >
         <template #icon>
           <NIcon>
             <Close />
@@ -151,9 +182,10 @@ import {
   NInput,
   useMessage,
 } from "naive-ui";
-import { onMounted, onUnmounted, reactive, ref } from "vue";
+import { inject, onMounted, onUnmounted, reactive, ref } from "vue";
 import useIndexedDB from "@/hooks/useIndexedDB";
 import { useTokenStore } from "@/stores/tokenStore";
+import { authorizeRole, disconnect, secure, session } from "@/tasks/api";
 import {
   buildRoleBin,
   downloadBinFile,
@@ -168,6 +200,21 @@ const { storeArrayBuffer } = useIndexedDB();
 
 const message = useMessage();
 const isImporting = ref(false);
+const backend = inject<{
+  state: { value: { roles: Array<{ id: string; gameId: string }> } };
+  connect: () => void;
+  refresh: () => Promise<void>;
+}>("automation");
+const enrollIds = ref<string[]>([]);
+const failures = ref<Record<string, string>>({});
+const alreadyHosted = (role: { id: string; roleId: string }) =>
+  backend?.state.value.roles.some(
+    (r) => r.id === role.id || String(r.gameId) === String(role.roleId),
+  );
+function requestPairing() {
+  if (!session.value && enrollIds.value.length) backend?.connect();
+}
+
 const importForm = reactive({
   name: "",
   server: "",
@@ -176,7 +223,9 @@ const importForm = reactive({
 });
 
 const removeRole = (index: number) => {
-  roleList.value.splice(index, 1);
+  const [role] = roleList.value.splice(index, 1);
+  enrollIds.value = enrollIds.value.filter((id) => id !== role.id);
+  delete failures.value[role.id];
 };
 
 // 响应式数据
@@ -185,15 +234,12 @@ const qrcodeUUID = ref<string | null>(null);
 const isProcessing = ref(false);
 const statusMessage = ref("点击获取微信登录二维码");
 const statusType = ref("info");
-const accountName = ref<string | null>(null);
 const isScanning = ref(false);
 const scanInterval = ref<any>(null);
 const timeout = 120000; // 120秒超时
 const startTime = ref<number | null>(null);
 
 const serverListData = ref<any[]>([]);
-const currentBinData = ref<ArrayBuffer | null>(null);
-const binDecodedResult = ref("");
 const originalBinData = ref<any>(null);
 const roleList = ref<
   Array<{
@@ -223,12 +269,12 @@ const handleDownload = (roleInfo: any) => {
     downloadBinFile(fileName, newBinBuffer);
     message.success(`已开始下载: ${fileName}`);
   } catch (e: any) {
-    console.error("下载失败", e);
     message.error(`下载失败: ${e.message}`);
   }
 };
 
 const addSelectedRole = async (roleInfo: any) => {
+  if (isImporting.value) return;
   if (!originalBinData.value) {
     message.error("Bin数据丢失，请重新上传");
     return;
@@ -236,7 +282,15 @@ const addSelectedRole = async (roleInfo: any) => {
 
   try {
     const newBinBuffer = buildRoleBin(originalBinData.value, roleInfo.serverId);
-    const tokenId = getTokenId(newBinBuffer);
+    // A new QR credential can change the binary ID. Reuse the verified role's
+    // existing record so a refresh cannot open a competing local connection.
+    const sameRole = (id: unknown) =>
+      !!id && String(id) === String(roleInfo.roleId);
+    const hosted = backend?.state.value.roles.find((r) => sameRole(r.gameId));
+    const previous = tokenStore.gameTokens.find(
+      (t) => t.importMethod === "wxQrcode" && sameRole(t.roleId),
+    );
+    const tokenId = hosted?.id ?? previous?.id ?? getTokenId(newBinBuffer);
     const roleToken = await transformToken(newBinBuffer);
     const roleName = roleInfo.name || `角色_${roleInfo.roleId}`;
 
@@ -263,9 +317,9 @@ const addSelectedRole = async (roleInfo: any) => {
       .replace(/\{id\}/g, () => String(roleInfo.roleId))
       .replace(/\{server\}/g, () => `${String(serverNum)}服`);
 
-    // 检查是否已存在相同配置 (根据角色名称和roleId)
+    // A role may be selected only once, even if its display name changes.
     const exists = roleList.value.some(
-      (r) => r.roleId === roleInfo.roleId && r.name === finalName,
+      (r) => String(r.roleId) === String(roleInfo.roleId) || r.id === tokenId,
     );
 
     if (exists) {
@@ -288,7 +342,6 @@ const addSelectedRole = async (roleInfo: any) => {
 
     message.success(`已添加角色: ${finalName}`);
   } catch (e: any) {
-    console.error("添加角色失败", e);
     message.error(`添加角色失败: ${e.message}`);
   }
 };
@@ -312,7 +365,6 @@ const generateQRCode = async () => {
     }
   } catch (error) {
     updateStatus(`二维码获取失败：${error.message}`, "error");
-    console.error("获取二维码失败:", error);
   } finally {
     isProcessing.value = false;
   }
@@ -341,6 +393,12 @@ const tryGetWeixinQR = async () => {
       xhr.send();
     });
 
+    if (response.status === 401 && secure) {
+      disconnect();
+      backend?.connect();
+      updateStatus("请验证设备后再获取二维码", "info");
+      return true;
+    }
     if (response.status !== 200) {
       throw new Error(`HTTP 状态码：${response.status}`);
     }
@@ -370,7 +428,6 @@ const tryGetWeixinQR = async () => {
     startScanMonitoring();
     return true;
   } catch (err) {
-    console.error("二维码解析失败:", err);
     updateStatus(`二维码获取失败：${err.message}`, "error");
     return false;
   }
@@ -463,9 +520,7 @@ const checkScanStatus = async () => {
     if (remain % 30 === 0) {
       updateStatus(`请扫码，剩余 ${remain} 秒`, "info");
     }
-  } catch (err) {
-    console.error("扫码状态检查失败:", err);
-  }
+  } catch (err) {}
 };
 
 /**
@@ -493,7 +548,6 @@ const handleScanSuccess = async (code: string, nickname = "") => {
     }
   } catch (err: any) {
     updateStatus(`处理失败：${err.message}`, "error");
-    console.error("扫码处理失败:", err);
   } finally {
     isProcessing.value = false;
   }
@@ -520,15 +574,9 @@ const getEncryptedData = async (code) => {
   };
 
   const rawJson = JSON.stringify(payload);
-  console.log("原始登录 JSON:", rawJson);
 
   // 调用encodePayload加密
   const encoded = encodePayload(rawJson);
-
-  try {
-    console.log("加密后的登录 JSON:", encoded);
-    console.log("解密:", decodePayload(encoded));
-  } catch (err) {}
 
   const loginUrl =
     `/api/hortor/comb-login-server/api/v1/login` +
@@ -566,8 +614,6 @@ const getEncryptedData = async (code) => {
   }
   currentCombUser.value = combUser;
 
-  // 这里简化处理，实际应该调用游戏加密模块生成bin
-  // 由于是前端环境，我们模拟生成一个token
   const dm = (window as any).__require?.("13");
   if (!dm?.encMsg || !dm?.lz4XorEncode)
     throw new Error("游戏加密模块未加载，不能生成 bin");
@@ -599,28 +645,9 @@ const encodePayload = (text) => {
   const shuffleTimes = 6;
   const step = 3;
 
-  console.log("原始文本长度:", text.length);
   const mid = codeBase64(text, cipherTable, shuffleTimes, step, xorShift);
-  console.log("codeBase64:", `${mid?.substring(0, 100)}...`);
   const final = encodeBase64(mid);
-  console.log("编码结果长度:", final?.length);
   return final;
-};
-
-const decodePayload = (cipherText) => {
-  const xorShift = 1;
-  const shuffleTimes = 6;
-  const step = 3;
-
-  const cipherTable = encodePayload
-    .toString()
-    .match(/const cipherTable = "([^"]+)"/)[1];
-
-  const mid = atob(cipherText);
-  const shuffled = transCode(cipherTable, shuffleTimes);
-  const key = getCodeKey(shuffled, step);
-  const base64Text = dealWithString(mid, key, xorShift);
-  return decodeURIComponent(escape(atob(base64Text)));
 };
 
 const codeBase64 = (text, cipherTable, shuffleTimes, step, xorShift) => {
@@ -687,13 +714,8 @@ const dealWithString = (src, key, shift) => {
  * 保存账号
  */
 const saveAccount = async (arrBuf: ArrayBuffer) => {
-  const name = accountName.value?.trim();
-
-  console.log("name:", name);
-
   const bin = new Uint8Array(arrBuf);
-  // console.log("bin:", bin);
-  currentBinData.value = bin.buffer;
+  originalBinData.value = null;
 
   try {
     const listStr = await getServerList(bin.buffer);
@@ -706,10 +728,8 @@ const saveAccount = async (arrBuf: ArrayBuffer) => {
     } else {
       serverListData.value = [];
     }
-    console.log("Server List:", parsedList);
     message.success("获取服务器角色列表成功，请选择角色添加");
   } catch (err) {
-    console.error("Failed to get server list", err);
     message.warning("获取服务器角色列表失败");
     serverListData.value = [];
   }
@@ -718,43 +738,60 @@ const saveAccount = async (arrBuf: ArrayBuffer) => {
     const binMsg = g_utils.parse(bin.buffer);
     let binData = binMsg.getData();
     if (!binData && (binMsg as any)._raw) {
-      console.log("Bin文件 getData() 为空，尝试使用 _raw");
       binData = { ...(binMsg as any)._raw };
     }
 
-    console.log("Bin文件解析:", binData);
-    binDecodedResult.value = JSON.stringify(binData, null, 2);
     originalBinData.value = binData;
-  } catch (err: any) {
-    console.error("Bin文件解析失败", err);
-    binDecodedResult.value = `Bin文件解析失败: ${err.message || err}`;
+  } catch {
+    message.error("登录数据解析失败，请重新扫码");
   }
 };
 
 const handleImport = async () => {
-  if (roleList.value.length === 0) {
-    message.error("请先上传bin文件！");
-    return;
-  }
-  roleList.value.forEach((role) => {
-    // tokenStore.gameTokens中发现已存在的重复名称，则移出token后重新添加
-    const gameToken = tokenStore.gameTokens.find((t) => t.id === role.id);
-    if (gameToken) {
-      console.log("移除同名token:", gameToken);
-      // tokenStore.removeToken(gameToken.id);
-      tokenStore.updateToken(gameToken.id, {
-        ...role,
-      });
-    } else {
-      tokenStore.addToken({
-        ...role,
-      });
+  if (isImporting.value) return;
+  if (!roleList.value.length) return message.warning("请先选择要导入的角色");
+  if (enrollIds.value.length && !session.value) return backend?.connect();
+  isImporting.value = true;
+  failures.value = {};
+  let hosted = 0;
+  const selected = new Set(enrollIds.value);
+  const batch = [...roleList.value];
+  try {
+    for (const role of batch) {
+      const existing = tokenStore.gameTokens.find((t) => t.id === role.id);
+      if (existing) tokenStore.updateToken(role.id, { ...role });
+      else tokenStore.addToken({ ...role });
+      if (!selected.has(role.id)) continue;
+      try {
+        if (alreadyHosted(role)) throw new Error("已托管，请在计划中更新凭据");
+        if (!role.roleId) throw new Error("缺少角色 ID，请重新扫码");
+        await authorizeRole(tokenStore, role, true);
+        hosted++;
+      } catch (error) {
+        failures.value[role.id] =
+          error instanceof Error ? error.message : "授权失败，请重试";
+      }
     }
-  });
-  console.log("当前Token列表:", tokenStore.gameTokens);
-  message.success("Token添加成功");
-  roleList.value = [];
-  emit("ok");
+    roleList.value = roleList.value.filter(
+      (role) => !batch.includes(role) || failures.value[role.id],
+    );
+    enrollIds.value = enrollIds.value.filter((id) => failures.value[id]);
+    if (selected.size) await backend?.refresh();
+    if (enrollIds.value.length) {
+      message.warning(
+        `已保存到本机，${hosted} 个已开启托管，${enrollIds.value.length} 个待重试`,
+      );
+      return;
+    }
+    message.success(
+      hosted
+        ? `已导入 ${batch.length} 个角色，${hosted} 个已开启免费托管`
+        : "Token添加成功",
+    );
+    if (!roleList.value.length) emit("ok");
+  } finally {
+    isImporting.value = false;
+  }
 };
 
 /**
@@ -787,6 +824,41 @@ onUnmounted(() => {
 </script>
 
 <style scoped lang="scss">
+.hosting-tip,
+.enrollment {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--pond);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.7;
+  margin: 12px 0;
+}
+.role-choice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  border-top: 1px solid var(--stroke);
+  padding: 10px 0;
+  overflow-wrap: anywhere;
+}
+.role-choice label,
+.role-choice small {
+  grid-column: 1/-1;
+}
+.role-choice label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.role-choice input {
+  accent-color: var(--teal);
+}
+.failure {
+  color: var(--rose);
+}
 .wx-qrcode-import {
   display: flex;
   flex-direction: column;

@@ -1,0 +1,154 @@
+import { cycleWindow } from "@/tasks/catalog";
+import {
+  allowed,
+  extras,
+  participation,
+  trackingIds,
+  weeklyIds,
+} from "@/tasks/plan";
+const shortNames = {
+  "weekly-points": "周活跃",
+  "deep-sea": "深海",
+  "pass-weekly": "通行证",
+  dream: "梦境",
+  peach: "蟠桃",
+  camp: "营地奖",
+  "weird-tower-free": "寻宝",
+  "weird-tower-tasks": "怪异塔",
+  "legacy-hangup": "功法",
+  "camp-attack": "篝火",
+  "apex-guess": "盐山",
+  "salt-cup": "盐杯",
+};
+const readOnly = {
+  dream: {
+    name: "咸王梦境",
+    code: "B24",
+    note: "周三、周日开放，每期 48 小时。请在游戏中选将。",
+  },
+  "salt-cup": {
+    name: "盐杯竞猜",
+    code: "C18",
+    note: "仅核对赛程与已猜场次，不会提交竞猜。",
+  },
+};
+export const weekColumns = [...weeklyIds, "dream"];
+export const cycleColumns = [...weekColumns, ...trackingIds].map((id) => ({
+  id,
+  short: shortNames[id],
+  weekly: weekColumns.includes(id),
+  readOnly: !!readOnly[id],
+  ...(readOnly[id] ?? extras.find((t) => t.id === id)),
+}));
+export const canRunCycle = (row, id) =>
+  allowed(row.plan, id) ||
+  (!row.managed && row.local && participation.includes(id));
+function state(row, id, now) {
+  const view = weekColumns.includes(id) ? row.weekView : row.view;
+  if (id === "dream") {
+    const hero = row.view?.dream;
+    return {
+      label: hero === "" ? "待选将" : hero || "待同步",
+      tone: hero === "本期已选将" ? "good" : "",
+    };
+  }
+  if (id === "weekly-points") {
+    const w = view?.weekly;
+    if (!w) return { label: "待同步" };
+    const pending = w.unclaimed.length;
+    return {
+      label: `${w.points} / 500 分`,
+      short: `${w.points}/500`,
+      tone: pending ? "warn" : w.points >= 500 ? "good" : "info",
+      note: pending ? `${pending} 档待领` : "",
+    };
+  }
+  if (id === "deep-sea") {
+    const d = view?.deepSea;
+    if (!d) return { label: "待同步" };
+    if (!d.unlocked) return { label: "未通关" };
+    return d.claimed
+      ? { label: "已扫荡", tone: "good" }
+      : { label: "免费 1 次", tone: "warn" };
+  }
+  const item = view?.passes?.[id];
+  if (
+    id === "salt-cup" &&
+    ((!item && cycleWindow("C18", now).order === 2) ||
+      (item?.status === "skipped" && !item.until))
+  )
+    return { label: "无后续赛程", note: "等待本服公告" };
+  if (!item) return { label: "待同步" };
+  if (item.until && now >= item.until)
+    return { label: "待同步", note: "时段已变化" };
+  if (item.status === "available")
+    return {
+      label: id === "apex-guess" ? "可竞猜" : "可挑战",
+      tone: "info",
+      note: item.note,
+      available: true,
+    };
+  const fields = {
+    claimable: ["可领取", "warn"],
+    completed: ["已核实", "good"],
+    deferred: ["待核实", "bad"],
+    skipped: ["已检查", ""],
+    checked: ["已检查", "info"],
+  };
+  const [label, tone] = fields[item.status] ?? ["待核实", ""];
+  return { label, tone, note: item.note };
+}
+
+const captions = {
+  待同步: "—",
+  本期已选将: "已选",
+  今天未开放: "未开",
+  已扫荡: "✓",
+  "免费 1 次": "免费",
+  未通关: "未通",
+  无后续赛程: "休赛",
+  已核实: "✓",
+  待核实: "待核",
+  已检查: "已查",
+  可领取: "待领",
+  可竞猜: "可猜",
+  可挑战: "可战",
+};
+export function cycleCell(row, column, now) {
+  const { id } = column;
+  const value = state(row, id, now);
+  const item = (column.weekly ? row.weekView : row.view)?.passes?.[id];
+  let short = value.short ?? captions[value.label] ?? value.label;
+  if (item && (!item.until || now < item.until)) {
+    if (
+      id === "legacy-hangup" &&
+      item.production &&
+      item.production.estimated >= item.production.capacity
+    )
+      short = "已满";
+    if (id === "pass-weekly" && item.missions?.length)
+      short = `${item.missions.filter((m) => m.claimed).length}/${
+        item.missions.length
+      }`;
+    if (id === "camp-attack" || id === "apex-guess")
+      short = item.note?.match(/(?:挑战|已猜)\s*(\d+\/\d+)/)?.[1] ?? short;
+  }
+  const enabled = canRunCycle(row, id);
+  const tip = [
+    column.name,
+    value.label,
+    value.note,
+    column.readOnly
+      ? "只读核对"
+      : !enabled
+        ? "未启用 · 设置"
+        : participation.includes(id)
+          ? row.managed
+            ? "已启用"
+            : "手动执行"
+          : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return { ...value, enabled, short, tip };
+}

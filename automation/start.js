@@ -46,6 +46,7 @@ const key = Buffer.from(secret("vault.key"), "base64url");
 let scheduler;
 const server = createApp({
   dist,
+  devicesPath: join(dir, "devices.sqlite"),
   access,
   origin,
   scheduler: new Proxy({}, { get: (_, prop) => scheduler[prop] }),
