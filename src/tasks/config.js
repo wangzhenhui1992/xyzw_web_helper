@@ -25,13 +25,23 @@ async function load() {
       ? {
           // Audited StoreConf 1, single-item prices in gold bricks. Refresh
           // costs are separate and never authorize a purchase.
+          blackMarketOrder: Array.from({ length: 16 }, (_, i) => i + 1),
           GoodsConf: Object.fromEntries(
             [
               400, 375, 625, 300, 200, 2500, 400, 300, 200, 1000, 1000, 2500,
               300, 1600, 500, 800,
             ].map((price, i) => [
               i + 1,
-              { id: i + 1, price, coin: 3, costItemID: 0, limit: 1 },
+              {
+                id: i + 1,
+                price,
+                coin: 3,
+                costItemID: 0,
+                limit: 1,
+                ...(i === 0 && {
+                  merchandise: [{ type: 3, itemId: 2002, value: 2 }],
+                }),
+              },
             ]),
           ),
           genieConf: Object.fromEntries(

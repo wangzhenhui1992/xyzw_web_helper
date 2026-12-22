@@ -217,6 +217,12 @@ export const costs = [
     max: 3,
   },
   {
+    id: "market-first",
+    name: "黑市第 1 件 · 青铜宝箱 ×2",
+    note: "按游戏配置第 1 项，每天最多买一份，按实时折扣最高 400 金砖。售罄不换购，不刷新，不执行采购清单",
+    max: 1,
+  },
+  {
     id: "market",
     name: "黑市首格购买",
     note: "只买当前首格一次，每天至多 1 次，按售价最高 2500 金砖。不刷新、不换格、不执行清单采购",
@@ -280,6 +286,7 @@ export function validPlan(plan) {
     valid(plan.spend, costs) &&
     (!plan.spend.includes("recruit") || plan.tasks.includes("4")) &&
     !(plan.spend.includes("box") && plan.spend.includes("box-all")) &&
+    !(plan.spend.includes("market") && plan.spend.includes("market-first")) &&
     (plan.tasks.length > 0 || plan.spend.length > 0)
   );
 }
@@ -363,6 +370,7 @@ export function allowed(plan, id) {
     return true;
   if (id === "7")
     return plan.spend.includes("box") || plan.spend.includes("box-all");
-  if (id === "12") return plan.spend.includes("market");
+  if (id === "12")
+    return plan.spend.includes("market") || plan.spend.includes("market-first");
   return plan.tasks.includes(id);
 }

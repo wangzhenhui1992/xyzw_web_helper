@@ -21,7 +21,12 @@ import {
   saltCupStatus,
 } from "./contests.js";
 import { peachRewards, summarizeCamp, weeklyPass } from "./cycles.js";
-import { boxSequence, firstMarketOffer } from "./dailySpend.js";
+import {
+  boxSequence,
+  catalogOffer,
+  chestName,
+  firstMarketOffer,
+} from "./dailySpend.js";
 import { runEvoTower } from "./evoTower.js";
 import { runFreeDaily } from "./freeDaily.js";
 import { runMoreEvents } from "./moreEvents.js";
@@ -180,9 +185,12 @@ export async function runPlan({
   let role;
   let view;
   let currentTask;
+  let opening;
   let serverDay;
   let lastRead = session.lastRoleAt ?? -Infinity;
   let lastSent = -Infinity;
+  let lastTowerStart = -Infinity;
+  let towerStarts = 0;
   const results = {};
   const inspectOnly = isSync(mode);
   const weekAllowed =
@@ -230,7 +238,11 @@ export async function runPlan({
       throw new TaskError("游戏日已切换，请重新同步");
   };
   async function send(cmd, params = {}, guard) {
+    const towerStart = cmd === "fight_starttower";
+    // Include time spent waiting for the previous result or another role.
+    const pace = towerStarts % 10 === 0 ? 10000 : 5000;
     const delay = Math.max(
+      towerStart ? lastTowerStart + pace - now() : 0,
       lastSent + (selected ? 1050 : 550) - now(),
       cmd === "role_getroleinfo"
         ? lastRead + (selected ? 1700 : 1100) - now()
@@ -243,7 +255,18 @@ export async function runPlan({
     if (cmd !== "role_getroleinfo" && selected?.get(currentTask) <= now())
       throw new StepDeferred("本轮任务时段已结束");
     guard?.();
+    if (cmd === "item_openbox")
+      opening = {
+        itemId: params.itemId,
+        number: params.number,
+        stock: quantity(role, params.itemId),
+        progress: state(7)?.progress,
+      };
     lastSent = now();
+    if (towerStart) {
+      lastTowerStart = lastSent;
+      towerStarts++;
+    }
     if (cmd === "role_getroleinfo") lastRead = lastSent;
     const body = await session.send(cmd, params);
     assertLive();
@@ -356,6 +379,16 @@ export async function runPlan({
         throw error;
       // A business rejection can be isolated only after a fresh same-role, same-day read.
       await read();
+      if (id === "7" && error.gameCode === 400122 && opening) {
+        const { itemId, number, stock, progress } = opening;
+        const same =
+          quantity(role, itemId) === stock && state(7)?.progress === progress;
+        return result(
+          id,
+          "deferred",
+          `${chestName(itemId)} ×${number} · ${note} · ${same ? "库存和任务计数未变" : "库存或计数变化，请在游戏中核对"}，已保留额度，本轮不再开箱`,
+        );
+      }
       if (
         error.gameCode === 200020 &&
         ["14", "bottle-auto", "gacha"].includes(id)
@@ -499,20 +532,51 @@ export async function runPlan({
         rest ? `可用宝箱不足，尚缺 ${rest} 次` : "已核实当日开箱 3 次",
       );
     }
-    if (condition === 12 && plan.spend.includes("market")) {
+    if (condition === 12) {
+      const catalog = plan.spend.includes("market-first");
       const shelf = await send("store_goodslist", { storeId: 1 });
-      const offer = firstMarketOffer(shelf, raw, role);
+      const offer = catalog
+        ? catalogOffer(shelf, raw, role)
+        : firstMarketOffer(shelf, raw, role);
+      if (offer?.reason) return result(id, "deferred", offer.reason);
+      if (
+        !offer &&
+        !catalog &&
+        shelf?.goodsList?.[1]?.buy_quantity !== undefined &&
+        !Array.isArray(shelf.goodsList)
+      )
+        return result(
+          id,
+          "deferred",
+          "游戏未提供首格位置，未购买。可在托管计划中改选「黑市第 1 件 · 青铜宝箱 ×2」",
+        );
       if (!offer)
         return result(
           id,
           "deferred",
           "黑市首格不可买、价格待核实或金砖不足，未购买",
         );
+      const balance = role.diamond;
       await send("store_buy", { goodsId: offer.id }, () => {
         if (!reserve(started, "market", 1, 1))
           throw new StepDeferred("今日黑市购买已尝试，等待确认");
       });
       await read();
+      if (catalog) {
+        const confirmed =
+          state(12)?.remaining === 0 && balance - role.diamond === offer.price;
+        return confirmed
+          ? result(
+              id,
+              "completed",
+              `黑市购物已达标 · 青铜宝箱 ×2，已核实扣减 ${offer.price} 金砖`,
+            )
+          : result(
+              id,
+              "deferred",
+              "购买回读与预期不符，请核对金砖与购物记录，今日不再购买",
+            );
+      }
       return state(12)?.remaining === 0
         ? result(
             id,

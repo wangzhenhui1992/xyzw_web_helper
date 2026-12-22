@@ -211,7 +211,8 @@
       <section>
         <h3>道具和金砖 · 每日上限</h3>
         <p class="muted">
-          开箱范围二选一，切换后共用每日 3 个的上限。取消两项即不自动开箱。
+          开箱和黑市各选一种，切换模式仍共用当天额度。黑市没有返回位置时，只有「黑市第
+          1 件」能按游戏配置购买。
         </p>
         <div v-for="t of spendOptions" :key="t.id" class="between cost">
           <div>
@@ -330,9 +331,13 @@ const taskGroups = [
     note: "怪异塔和寻宝按各自赛程核对，蟠桃大会赛后领奖。功法探索需先在游戏中开启，当季约每 6 小时收取残卷。领奖不会自动参赛。",
   },
 ];
-const spendOptions = ["recruit", "box", "box-all", "market"].map((id) =>
-  costs.find((t) => t.id === id),
-);
+const spendOptions = [
+  "recruit",
+  "box",
+  "box-all",
+  "market-first",
+  "market",
+].map((id) => costs.find((t) => t.id === id));
 const copyPlan = () => {
   const old = JSON.parse(JSON.stringify(props.row.plan));
   if (
@@ -358,9 +363,7 @@ watch(
 );
 function toggleSpend(id, checked) {
   draft.value.spend = draft.value.spend.filter(
-    (key) =>
-      key !== id &&
-      !(checked && spendTask[id] === "7" && spendTask[key] === "7"),
+    (key) => key !== id && !(checked && spendTask[id] === spendTask[key]),
   );
   if (checked) draft.value.spend.push(id);
 }

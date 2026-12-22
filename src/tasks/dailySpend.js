@@ -1,5 +1,9 @@
 // Keep the old wood-only authorization separate. Both modes debit "box".
 const chests = [2001, 2002, 2003, 2004, 2005];
+export const chestName = (id) =>
+  ["木质宝箱", "青铜宝箱", "黄金宝箱", "铂金宝箱", "钻石宝箱"][
+    chests.indexOf(id)
+  ] ?? "宝箱";
 const count = (n) => Number.isSafeInteger(n) && n >= 0;
 
 export function boxSequence(items, remaining) {
@@ -26,6 +30,59 @@ export function boxSequence(items, remaining) {
     if (order.length === remaining) break;
   }
   return order;
+}
+
+// The live shop returns a product-indexed map, without any screen positions.
+// Use the pinned catalog only with explicit product consent. Treat all
+// server fields as untrusted, including single-precision discount factors.
+export function catalogOffer(body, config, role) {
+  const order = config.blackMarketOrder;
+  const list = body?.goodsList;
+  if (
+    !Array.isArray(order) ||
+    order.length !== 16 ||
+    order[0] !== 1 ||
+    !list ||
+    typeof list !== "object" ||
+    Array.isArray(list) ||
+    Object.keys(list).length !== order.length ||
+    order.some((id, i) => id !== i + 1 || !Object.hasOwn(list, id)) ||
+    (body.storeId != null && body.storeId !== 1)
+  )
+    return { reason: "黑市商品表或配置版本已变化，未购买" };
+  const item = config.GoodsConf?.[1];
+  const pack = item?.merchandise?.[0];
+  const offer = list[1];
+  if (
+    item?.id !== 1 ||
+    item.coin !== 3 ||
+    item.costItemID !== 0 ||
+    item.limit !== 1 ||
+    item.price !== 400 ||
+    item.merchandise?.length !== 1 ||
+    pack?.type !== 3 ||
+    pack.itemId !== 2002 ||
+    pack.value !== 2 ||
+    !offer ||
+    Object.keys(offer).some(
+      (key) => !["buy_quantity", "discount"].includes(key),
+    ) ||
+    !count(offer.buy_quantity) ||
+    (body.buyMap?.[1] ?? 0) !== 0
+  )
+    return { reason: "青铜宝箱规格、价格或可购状态不符，未购买" };
+  if (offer.buy_quantity > 0)
+    return { reason: "黑市第 1 件已售罄，不改买其他商品" };
+  const rate = offer.discount;
+  if (!Number.isFinite(rate) || rate <= 0 || rate > 1)
+    return { reason: "黑市折扣无效，未购买" };
+  const tenths = Math.round(rate * 10);
+  if (tenths < 1 || Math.abs(rate - tenths / 10) > 1e-6)
+    return { reason: "黑市折扣待核实，未购买" };
+  const price = (item.price * tenths) / 10;
+  if (!count(role.diamond) || role.diamond < price)
+    return { reason: `青铜宝箱 ×2 需 ${price} 金砖，余额不足或未确认` };
+  return { id: 1, price };
 }
 
 // goodsId is a product, not a position. Object keys alone cannot tell us
@@ -90,6 +147,7 @@ export function firstMarketOffer(body, config, role) {
     first.bought ||
     first.isBuy ||
     (first.buyCount ?? 0) !== 0 ||
+    (first.buy_quantity ?? 0) !== 0 ||
     (first.buyNum ?? 0) !== 0 ||
     (first.remaining ?? 1) !== 1 ||
     (first.stock ?? 1) !== 1 ||

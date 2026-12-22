@@ -152,7 +152,10 @@ test("计划逐项展示授权，开箱范围互斥，黑市单独同意，补�
   await spend("box").check();
   await expect(spend("box-all")).not.toBeChecked();
   await spend("box-all").check();
+  await spend("market-first").check();
+  await expect(spend("market")).not.toBeChecked();
   await spend("market").check();
+  await expect(spend("market-first")).not.toBeChecked();
   await button("保存计划").click();
   await expect(form).toHaveCount(0);
   expect(role.plan.spend).toEqual(["box-all", "market"]);

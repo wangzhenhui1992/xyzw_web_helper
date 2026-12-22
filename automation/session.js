@@ -5,6 +5,27 @@ import {
   registerDefaultCommands,
 } from "../src/utils/commandRegistry.js";
 
+// Hints can reach persistent history. Reject the entire line on unexpected
+// content, including identifiers split up with spaces or punctuation.
+function chestHint(hint) {
+  if (
+    typeof hint !== "string" ||
+    hint.length > 48 ||
+    !/^[\u4E00-\u9FFF0-9 ，。、！（）]+$/u.test(hint) ||
+    !/开箱|宝箱|背包|数量|道具|次数|积分|仓库|物品|钥匙/u.test(hint) ||
+    (hint.match(/[0-9零〇一二三四五六七八九]/gu)?.length ?? 0) > 4
+  )
+    return;
+  const words = hint.replace(/[^\u4E00-\u9FFF]/gu, "");
+  if (
+    /密|令牌|口令|验证码|授权|凭据|凭证|签名|登录|会话|账号|帐号|账户|角色|玩家|昵称|用户|联系|地址|手机|电话|微信|邮箱/u.test(
+      words,
+    )
+  )
+    return;
+  return hint.trim();
+}
+
 // Only the official endpoint is allowed. No user-provided callback or WebSocket URL.
 export function connect(token, Socket = WebSocket, signal) {
   const registry = registerDefaultCommands(
@@ -75,6 +96,7 @@ export function connect(token, Socket = WebSocket, signal) {
             pending = {
               ok,
               reject: fail,
+              cmd,
               id: ++seq,
               timer: setTimeout(
                 () => close("游戏回执超时，请先同步进度"),
@@ -108,13 +130,19 @@ export function connect(token, Socket = WebSocket, signal) {
         const request = pending;
         pending = null;
         clearTimeout(request.timer);
-        if (code !== 0)
-          request.reject(
-            Object.assign(new TaskError("游戏拒绝请求，请重新核对状态"), {
-              gameCode: code,
-            }),
-          );
-        else request.ok(body);
+        if (code !== 0) {
+          const error = new TaskError("游戏拒绝请求，请重新核对状态");
+          error.gameCode = code;
+          if (request.cmd === "item_openbox" && code === 400122) {
+            // Normal BON ProtoMsg has no hint getter. Read only its top-level
+            // hint, never the error body, arbitrary message fields or packet.
+            const reason = chestHint(
+              typeof data === "string" ? packet.hint : packet._raw?.hint,
+            );
+            if (reason) error.gameReason = reason;
+          }
+          request.reject(error);
+        } else request.ok(body);
       } catch {
         close("游戏回执无法识别，已停止");
       }

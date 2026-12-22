@@ -13,6 +13,7 @@ export const spendTask = {
   box: "7",
   "box-all": "7",
   market: "12",
+  "market-first": "12",
 };
 const shortNames = {
   "weekly-points": "周活跃",

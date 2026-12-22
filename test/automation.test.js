@@ -2661,3 +2661,120 @@ test("同时补做时先加钟、留出挂机冷却并收取，再开始长时�
   assert.equal(f.count("system_claimhangupreward"), 1);
   assert.equal(f.count("fight_starttower"), 1);
 });
+
+test("实服黑市商品表须确认配置首件，按浮点折扣核算，只买青铜箱两枚装", async () => {
+  const f = marketFixture();
+  const ids = Array.from({ length: 16 }, (_, i) => i + 1);
+  f.raw.blackMarketOrder = ids;
+  f.raw.GoodsConf[1] = {
+    id: 1,
+    coin: 3,
+    price: 400,
+    costItemID: 0,
+    limit: 1,
+    merchandise: [{ type: 3, itemId: 2002, value: 2 }],
+  };
+  f.shelf.goodsList = Object.fromEntries(
+    ids.map((id) => [id, { buy_quantity: 0, discount: 1 }]),
+  );
+  const first = f.shelf.goodsList[1];
+  const buy = () =>
+    f.run({
+      mode: "12",
+      plan: { ...defaults(), tasks: [], spend: ["market-first"] },
+      reserve: (_, key, n, max) => {
+        assert.deepEqual([key, n, max], ["market", 1, 1]);
+        return true;
+      },
+    });
+  await f.shop();
+  assert.equal(f.count("store_buy"), 0);
+  for (const changes of [
+    { buy_quantity: 1 },
+    { buy_quantity: null },
+    { buy_quantity: 0, discount: 0 },
+    { discount: 1.1 },
+    { discount: 0.641 },
+    { discount: "0.6" },
+  ]) {
+    Object.assign(first, changes);
+    await buy();
+    assert.equal(f.count("store_buy"), 0);
+  }
+  first.discount = 0.6000000238418579;
+  f.role.diamond = 239;
+  await buy();
+  assert.equal(f.count("store_buy"), 0);
+  f.role.diamond = 500;
+  const send = f.session.send;
+  f.session.send = async (cmd, args) => {
+    const response = await send(cmd, args);
+    if (cmd === "store_buy") {
+      f.role.diamond -= 240;
+      first.buy_quantity++;
+    }
+    return response;
+  };
+  const result = await buy();
+  assert.equal(result.results["12"].status, "completed");
+  assert.match(result.results["12"].note, /240 金砖/);
+  assert.deepEqual(
+    f.calls.filter((c) => c.cmd === "store_buy").map((c) => c.data),
+    [{ goodsId: 1 }],
+  );
+  assert.equal(f.count("store_purchase"), 0);
+  assert.equal(
+    validPlan({ ...defaults(), spend: ["market", "market-first"] }),
+    false,
+  );
+});
+
+test("400122 安全回读箱种库存和进度，保留额度且不切换下一档", async () => {
+  const f = fixture();
+  f.role.items = { 2002: { quantity: 2 }, 2003: { quantity: 5 } };
+  const send = f.session.send;
+  f.session.send = async (cmd, args) => {
+    if (cmd === "item_openbox") {
+      f.calls.push({ cmd, data: args });
+      throw Object.assign(new Error("private"), { gameCode: 400122 });
+    }
+    return send(cmd, args);
+  };
+  const result = await f.run({
+    plan: { ...defaults(), tasks: [], spend: ["box-all"] },
+    mode: "7",
+    reserve: () => true,
+  });
+  assert.equal(result.results["7"].status, "deferred");
+  assert.equal(f.count("item_openbox"), 1);
+  assert.match(result.results["7"].note, /青铜宝箱.*400122.*库存.*未变/);
+  assert.doesNotMatch(result.results["7"].note, /private/);
+});
+
+test("普通塔长轮次逐场间隔至少五秒，十场后额外休息，截止不再开战", async () => {
+  const f = addTowers(fixture());
+  f.role.tower = { id: 1, reward: {}, energy: 12 };
+  let now = morning;
+  const times = [];
+  const send = f.session.send;
+  f.session.send = async (cmd, args) => {
+    if (cmd !== "fight_starttower") return send(cmd, args);
+    times.push(now);
+    f.role.tower.energy--;
+    return { battleData: { result: { sponsor: { ext: { curHP: 0 } } } } };
+  };
+  const outcome = await f.run({
+    plan: { ...defaults(), tasks: ["tower"] },
+    scheduled: true,
+    slots: [{ id: "tower", until: morning + 58000 }],
+    now: () => now,
+    sleep: async (ms) => {
+      now += ms;
+    },
+  });
+  assert.equal(times.length, 11);
+  assert.ok(times.slice(1).every((time, i) => time - times[i] >= 5000));
+  assert.ok(times[10] - times[9] >= 10000);
+  assert.equal(outcome.results.tower.status, "deferred");
+  assert.equal(f.role.tower.energy, 1);
+});
