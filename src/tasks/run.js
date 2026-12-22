@@ -50,6 +50,37 @@ const positiveId = (id) =>
 
 export class TaskError extends Error {}
 class BudgetExhausted extends TaskError {}
+
+// Never persist raw WebSocket errors, server hints or connection URLs in role history.
+export function taskFailure(error) {
+  const code = error?.gameCode;
+  if (Number.isSafeInteger(code) && code > 0) {
+    const reason =
+      {
+        200400: "操作过快，稍后再试",
+        200760: "登录状态已变化，请重新登录",
+        12400000: "挂机领取过于频繁，稍后再试",
+      }[code] ||
+      error.gameReason ||
+      "游戏拒绝请求";
+    return `${reason}（${code}）`;
+  }
+  if (error instanceof TaskError) return error.message;
+  if (/超时|timeout/i.test(error?.message)) return "游戏回执超时，请先同步进度";
+  if (/WebSocket.*(?:关闭|未连接|断开)|连接已断开/i.test(error?.message))
+    return "游戏连接已断开，请先同步进度";
+  if (error?.message === "该账号的日常或挂机任务正在执行中")
+    return error.message;
+  return "任务未能完成，请同步进度后查看执行记录";
+}
+export function currentStep(results) {
+  const id = Object.keys(results).find(
+    (id) => results[id].status === "running",
+  );
+  if (!id) return "";
+  if (id.startsWith("claim-")) return "领取任务积分";
+  return [...goals, ...extras].find((t) => t.id === id)?.name || "核对进度";
+}
 export function getIdentity(role) {
   const id = role?.roleId ?? role?.id;
   if (!positiveId(id)) throw new TaskError("无法确认游戏角色 ID，已停止");
@@ -122,6 +153,8 @@ export async function runPlan({
   const weekAllowed =
     !scheduled || !plan.weekdays || plan.weekdays.includes(gameWeekday(now()));
   function active(id) {
+    if (mode === "overview-sync")
+      return trackingIds.includes(id) || id === "pass-weekly";
     if (mode === "events-sync") return trackingIds.includes(id);
     if (mode === "camp-attack" && id === "camp") return allowed(plan, "camp");
     if (mode === "weekly-sync") return id === "pass-weekly";
@@ -213,12 +246,14 @@ export async function runPlan({
     } catch (error) {
       if (error instanceof BudgetExhausted)
         return result(id, "deferred", error.message);
+      result(id, "deferred", taskFailure(error));
       if (
-        !Number.isSafeInteger(error.gameCode) ||
+        !Number.isSafeInteger(error?.gameCode) ||
+        error.gameCode <= 0 ||
         [200400, 200760, 12400000].includes(error.gameCode)
       )
         throw error;
-      result(id, "deferred", `游戏返回 ${error.gameCode}，请核对`);
+      // A business rejection can be isolated only after a fresh same-role, same-day read.
       await read();
     }
   }
@@ -343,6 +378,7 @@ export async function runPlan({
         );
         await read();
         if (view.arena === null || view.arena <= previous) break;
+        await collectProgress();
       }
       return result(
         id,
@@ -358,79 +394,102 @@ export async function runPlan({
       done ? "游戏已确认达标" : "尚有缺口，等待下次核对",
     );
   }
-  for (const goal of goals)
-    if (active(goal.id)) await step(goal.id, () => runGoal(goal));
-
-  // Always collect eligible points for the selected goal. A points-only run never performs its actions.
-  if (mode === "all" || mode === "points" || goals.some((g) => g.id === mode)) {
+  // Claim confirmed progress before starting another task. Never replay an
+  // unconfirmed claim in the same run, even if a later snapshot still shows it.
+  const attempted = new Set();
+  let dailyClaimed = 0;
+  let weeklyClaimed = 0;
+  async function collectProgress() {
     for (const task of view.states) {
-      if (state(task.condition).status !== "claimable") continue;
+      const id = String(task.condition);
       if (
-        task.status !== "claimable" ||
-        (mode !== "all" && mode !== "points" && String(task.condition) !== mode)
+        state(task.condition)?.status !== "claimable" ||
+        !(active("points") || active(id))
       )
         continue;
-      if (
-        mode === "all" &&
-        !active("points") &&
-        !active(String(task.condition))
-      )
-        continue;
-      await step(`claim-${task.id}`, async () => {
+      const key = `claim-${task.id}`;
+      if (attempted.has(key)) continue;
+      attempted.add(key);
+      await step(key, async () => {
         await send("task_claimdailypoint", { taskId: task.id });
         await read();
-        const claimed = state(task.condition).status === "claimed";
+        const ok = state(task.condition).status === "claimed";
         result(
-          `claim-${task.id}`,
-          claimed ? "completed" : "deferred",
-          claimed ? "积分已领取" : "积分待核验",
+          key,
+          ok ? "completed" : "deferred",
+          ok ? "积分已领取" : "积分待核验",
         );
       });
     }
-  }
-  if (active("points"))
-    await step("points", async () => {
-      if (view.daily?.unclaimed.length) {
-        await send("task_claimdailyreward", { rewardId: 0 });
-        await read();
-      }
-      const ok = view.daily?.unclaimed.length === 0;
-      result(
-        "points",
-        ok ? "completed" : "deferred",
-        ok ? "已核对日活跃档位" : "日活跃档位待核对",
-      );
-    });
-  if (active("weekly-points"))
-    await step("weekly-points", async () => {
-      const stamp = role.dailyTask.weekTime;
-      let claimed = 0;
-      for (const rewardId of view.weekly?.unclaimed ?? []) {
-        if (!view.weekly?.unclaimed.includes(rewardId)) continue;
-        await send("task_claimweekreward", { rewardId });
-        await read();
-        if (
-          stamp !== role.dailyTask.weekTime ||
-          !view.weekly?.tiers.some((t) => t.id === rewardId && t.claimed)
-        )
-          return result(
+    if (active("points") && results.points?.status !== "deferred") {
+      const ids = view.daily?.unclaimed;
+      if (ids?.length) {
+        await step("points", async () => {
+          if (ids.some((id) => attempted.has(`day-${id}`)))
+            return result("points", "deferred", "日奖励标记变化，请重新同步");
+          for (const id of ids) attempted.add(`day-${id}`);
+          await send("task_claimdailyreward", { rewardId: 0 });
+          await read();
+          if (
+            !ids.every((id) =>
+              view.daily?.tiers.some((t) => t.id === id && t.claimed),
+            )
+          )
+            return result("points", "deferred", "日活跃宝箱待核验");
+          dailyClaimed += ids.length;
+          result("points", "completed", `已核实领取 ${dailyClaimed} 档日奖励`);
+        });
+      } else if (!results.points && ids)
+        result("points", "completed", "暂无可领日奖励");
+    }
+    if (
+      active("weekly-points") &&
+      results["weekly-points"]?.status !== "deferred"
+    ) {
+      const ids = view.weekly?.unclaimed;
+      if (ids?.length) {
+        await step("weekly-points", async () => {
+          const stamp = role.dailyTask.weekTime;
+          for (const rewardId of ids) {
+            if (!view.weekly?.unclaimed.includes(rewardId)) continue;
+            const key = `week-${rewardId}`;
+            if (attempted.has(key))
+              return result(
+                "weekly-points",
+                "deferred",
+                "周奖励标记变化，请重新同步",
+              );
+            attempted.add(key);
+            await send("task_claimweekreward", { rewardId });
+            await read();
+            if (
+              stamp !== role.dailyTask.weekTime ||
+              !view.weekly?.tiers.some((t) => t.id === rewardId && t.claimed)
+            )
+              return result(
+                "weekly-points",
+                "deferred",
+                "周积分领奖未确认，请重新同步",
+              );
+            weeklyClaimed++;
+          }
+          result(
             "weekly-points",
-            "deferred",
-            "周积分领奖未确认，请重新同步",
+            "completed",
+            `已核实领取 ${weeklyClaimed} 档周奖励`,
           );
-        claimed++;
-      }
-      const ok = view.weekly?.unclaimed.length === 0;
-      result(
-        "weekly-points",
-        ok ? "completed" : "deferred",
-        ok
-          ? claimed
-            ? `已核实领取 ${claimed} 档周奖励`
-            : "本周暂无可领档位"
-          : "周积分状态待核对",
-      );
-    });
+        });
+      } else if (!results["weekly-points"] && ids)
+        result("weekly-points", "completed", "本周暂无可领档位");
+    }
+  }
+
+  await collectProgress();
+  for (const goal of goals) {
+    if (!active(goal.id)) continue;
+    await step(goal.id, () => runGoal(goal));
+    await collectProgress();
+  }
   const write = inspectOnly
     ? () => {
         throw new TaskError("只读核对期间不能领奖");
@@ -446,7 +505,7 @@ export async function runPlan({
     inspectOnly,
     roleId: identity,
   };
-  if (mode === "events-sync")
+  if (mode === "events-sync" || mode === "overview-sync")
     await step("salt-cup", async () => {
       const outcome = await saltCupStatus(contest);
       result("salt-cup", outcome.status, outcome.reason, outcome);
@@ -648,5 +707,10 @@ export async function runPlan({
     });
   }
   await read();
+  await collectProgress();
+  if (active("points") && !view.daily)
+    result("points", "deferred", "日活跃档位待核对");
+  if (active("weekly-points") && !view.weekly)
+    result("weekly-points", "deferred", "周积分状态待核对");
   return { view, results };
 }

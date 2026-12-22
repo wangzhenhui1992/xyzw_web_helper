@@ -196,6 +196,7 @@ import { CloudDone } from "@vicons/ionicons5";
 import { useMessage } from "naive-ui";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import { useRoleOnline } from "@/composables/useRoleOnline";
 import { useTokenStore } from "@/stores/tokenStore";
 import { isNowInLegionWarTime } from "@/utils/clubBattleUtils";
 import TokenImport from "@/views/TokenImport/TokenImport.vue";
@@ -228,10 +229,15 @@ const connectionLabels = {
   disconnected: "未连接",
   error: "连接失败",
 };
-const getRoleStatusText = (tokenId) =>
-  tokenStore.reconnectingTokenId === tokenId
-    ? "等待重连"
-    : connectionLabels[tokenStore.getWebSocketStatus(tokenId)] || "未连接";
+const online = useRoleOnline();
+const getRoleStatusText = (id) => {
+  const state = online.connection(id);
+  if (!state.local) return online.label(id);
+  if (state.retryAt)
+    return state.state === "cooldown" ? "重连冷却" : "等待重连";
+  if (state.state === "connecting") return "连接中";
+  return connectionLabels[tokenStore.getWebSocketStatus(id)] || "未连接";
+};
 
 // 计算属性
 const connectionStatus = computed(() => {

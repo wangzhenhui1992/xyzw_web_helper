@@ -134,9 +134,15 @@ export function createApp({
         const data = await body(req);
         const id = data?.id;
         if (
-          ["authorize", "plan", "revoke", "stop", "run", "hold"].includes(
-            action,
-          ) &&
+          [
+            "authorize",
+            "plan",
+            "presence",
+            "revoke",
+            "stop",
+            "run",
+            "hold",
+          ].includes(action) &&
           typeof id !== "string"
         )
           throw new TaskError("缺少角色");
@@ -151,6 +157,9 @@ export function createApp({
             return json(200, { gameId: await scheduler.authorize(data) });
           case "plan":
             scheduler.configure(id, data.plan);
+            break;
+          case "presence":
+            scheduler.presence(id, data.enabled);
             break;
           case "revoke":
             scheduler.revoke(id);

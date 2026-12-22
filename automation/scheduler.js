@@ -13,7 +13,13 @@ import {
   validPlan,
   weekStart,
 } from "../src/tasks/plan.js";
-import { getIdentity, runPlan, TaskError } from "../src/tasks/run.js";
+import {
+  currentStep,
+  getIdentity,
+  runPlan,
+  TaskError,
+  taskFailure,
+} from "../src/tasks/run.js";
 import { createConnections } from "./connections.js";
 import { connect } from "./session.js";
 
@@ -131,6 +137,7 @@ export function createScheduler({
       );
       const plan = previous ? JSON.parse(previous.plan) : defaults();
       plan.enabled = false;
+      plan.keepOnline = false;
       db.prepare(
         `INSERT INTO roles(id,gameId,name,server,secret,plan) VALUES(?,?,?,?,?,?)
        ON CONFLICT(id) DO UPDATE SET secret=excluded.secret,name=excluded.name,server=excluded.server,plan=excluded.plan`,
@@ -154,6 +161,7 @@ export function createScheduler({
     requireValue(validPlan(plan), "任务或时间设置无效");
     const {
       enabled,
+      keepOnline,
       times,
       tasks,
       spend,
@@ -165,6 +173,7 @@ export function createScheduler({
       db.prepare("UPDATE roles SET plan=? WHERE id=?").run(
         encode({
           enabled,
+          keepOnline,
           times: times.toSorted(),
           tasks,
           spend,
@@ -176,7 +185,16 @@ export function createScheduler({
       ).changes,
       "角色未授权",
     );
-    if (!enabled || !scheduledToday(plan, now())) links.release(id);
+    if (!wantsConnection(plan)) links.release(id);
+  }
+  function presence(id, enabled) {
+    requireValue(typeof enabled === "boolean", "在线设置无效");
+    const account = row(id);
+    requireValue(account, "角色未授权");
+    configure(id, { ...JSON.parse(account.plan), keepOnline: enabled });
+  }
+  function wantsConnection(plan) {
+    return plan.keepOnline || (plan.enabled && scheduledToday(plan, now()));
   }
   function stop(id) {
     const job = jobs.get(id);
@@ -269,7 +287,7 @@ export function createScheduler({
       const { raw, battleVersion } = await configuration();
       check();
       const plan = JSON.parse(account.plan);
-      job.persistent = plan.enabled && scheduledToday(plan, now());
+      job.persistent = wantsConnection(plan);
       job.session = job.persistent
         ? await links.acquire(account)
         : await dial(account, job.controller.signal);
@@ -294,9 +312,11 @@ export function createScheduler({
             encode(view),
             id,
           );
-          db.prepare(
-            "UPDATE runs SET results=?,note='已回读进度' WHERE n=?",
-          ).run(encode(results), n);
+          db.prepare("UPDATE runs SET results=?,note=? WHERE n=?").run(
+            encode(results),
+            currentStep(results) || "已回读进度",
+            n,
+          );
         },
       });
       const pending = Object.values(outcome.results).some((r) =>
@@ -313,8 +333,7 @@ export function createScheduler({
       );
     } catch (e) {
       if (closed) return;
-      const reason =
-        e instanceof TaskError ? e.message : "执行中断，请检查配置与登录状态";
+      const reason = taskFailure(e);
       finish(
         job,
         job.cancelled ? "stopped" : "failed",
@@ -335,16 +354,17 @@ export function createScheduler({
     }
   }
   function eligible(id, schedule) {
-    return (
-      schedule.enabled &&
-      scheduledToday(schedule, now()) &&
-      !inUse(id) &&
-      !authorizing.has(id)
-    );
+    return wantsConnection(schedule) && !inUse(id) && !authorizing.has(id);
   }
   function scheduleDue({ id, lastSlot, plan }) {
     const schedule = JSON.parse(plan);
-    if (jobs.has(id) || !eligible(id, schedule)) return;
+    if (
+      jobs.has(id) ||
+      !schedule.enabled ||
+      !scheduledToday(schedule, now()) ||
+      !eligible(id, schedule)
+    )
+      return;
     const day = gameDay(now());
     const { times } = schedule;
     // Coalesce missed slots into one reconciliation after a restart or foreground session.
@@ -424,8 +444,7 @@ export function createScheduler({
         const state = links.status(r.id);
         const connection = held
           ? { state: "held" }
-          : (plan.enabled && scheduledToday(plan, now())) ||
-              state.retryAt > now()
+          : wantsConnection(plan) || state.retryAt > now()
             ? state
             : { state: "paused" };
         return {
@@ -457,6 +476,7 @@ export function createScheduler({
     status,
     authorize,
     configure,
+    presence,
     revoke,
     stop,
     enqueue,

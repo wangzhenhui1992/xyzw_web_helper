@@ -14,7 +14,7 @@
         </p>
         <p class="muted" v-else>
           今天已核对 {{ synced }}/{{ rows.length }} 个角色 ·
-          {{ pending }} 个角色有可领奖励 · 赛程与奖励见下方
+          {{ pending }} 个角色有可领奖励 · 奖励档位见任务图鉴
         </p>
       </div>
       <div v-if="rows.length" class="tools">
@@ -74,17 +74,10 @@
     <template v-if="rows.length">
       <div class="between bar">
         <div class="tools">
-          <input
-            class="field"
-            v-model.trim="query"
-            aria-label="搜索周期角色"
-            placeholder="搜索角色或区服"
-          />
-          <select class="field" v-model="filter" aria-label="筛选周期角色">
-            <option v-for="f in filters" :key="f">
-              {{ f }}
-            </option>
-          </select>
+          <label v-if="contests"
+            ><input type="checkbox" v-model="availableOnly" />
+            仅看可挑战或竞猜</label
+          >
           <button
             v-if="selected.length"
             class="text-btn"
@@ -124,7 +117,7 @@
                       !!selected.length
                     "
                     @change="toggleAll"
-                    aria-label="全选当前角色"
+                    :aria-label="weekly ? '全选本周角色' : '全选活动角色'"
                   />角色 / 区服</label
                 >
               </th>
@@ -137,14 +130,19 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="row of visible" :key="row.id">
+            <tr
+              v-for="row of visible"
+              :key="row.id"
+              :id="`cycle-${scope}-${row.id}`"
+              tabindex="-1"
+            >
               <td class="who">
                 <label class="tools">
                   <input
                     type="checkbox"
                     v-model="selected"
                     :value="row.id"
-                    :aria-label="`选择 ${row.name}`"
+                    :aria-label="`${weekly ? '本周' : '活动'}勾选 ${row.name}`"
                   />
                   <span
                     ><b>{{ row.name }}</b
@@ -303,7 +301,11 @@
       <section ref="manualSection" class="checklist" v-if="visible.length">
         <div class="tools">
           <h3>{{ weekly ? "周常手动核对" : "轮换活动核对" }}</h3>
-          <select class="field" v-model="manualId" aria-label="手动核对角色">
+          <select
+            class="field"
+            v-model="manualId"
+            :aria-label="weekly ? '手动核对角色' : '活动核对角色'"
+          >
             <option v-for="r in visible" :key="r.id" :value="r.id">
               {{ r.name }} · {{ r.server }}
             </option>
@@ -327,17 +329,6 @@
         </div>
       </section>
     </template>
-    <div class="library-title">
-      <h2>{{ weekly ? "周任务与奖励" : "活动日历与奖励" }}</h2>
-      <p class="muted">
-        {{
-          weekly
-            ? "周活跃按游戏返回的积分和领奖标记计算。赛季、梦境和活动有各自的起止时间。"
-            : "优先显示当前赛程和最近将要开放的活动。轮换周需核对本服公告，比赛结束后仍可能有奖励可领。"
-        }}
-      </p>
-    </div>
-    <TaskCatalog :now="now" :scope="scope" />
   </div>
 </template>
 <script setup>
@@ -356,7 +347,7 @@ import {
   trackingIds,
   weekStart,
 } from "@/tasks/plan";
-import TaskCatalog from "./TaskCatalog.vue";
+
 const props = defineProps({
   rows: { type: Array, required: true },
   scope: String,
@@ -366,13 +357,7 @@ const emit = defineEmits(["run", "sync", "plan", "play", "stop"]);
 const message = useMessage();
 const weekly = computed(() => props.scope === "weekly");
 const contests = ref(false);
-const filters = computed(() => [
-  "全部角色",
-  "待领取",
-  ...(contests.value ? ["可挑战或竞猜"] : []),
-  "未同步",
-  "已托管",
-]);
+const availableOnly = ref(false);
 const agenda = computed(() =>
   [
     ["A14", "功法探索", "基础容量 6 小时 · 可定时加收"],
@@ -501,37 +486,24 @@ function hasRewards(row) {
 }
 const synced = computed(() => props.rows.filter((r) => stamp(r)).length);
 const pending = computed(() => props.rows.filter(hasRewards).length);
-const filter = ref("全部角色");
-const query = ref("");
-const selected = ref([]);
+const selected = defineModel("selected", { type: Array, required: true });
 const visible = computed(() =>
-  props.rows.filter(
-    (row) =>
-      [row.name, row.server, row.gameId]
-        .join(" ")
-        .toLowerCase()
-        .includes(query.value.toLowerCase()) &&
-      (filter.value === "全部角色" ||
-        (filter.value === "可挑战或竞猜" &&
-          participation.some((id) => cell(row, id).available)) ||
-        (filter.value === "已托管" && row.managed) ||
-        (filter.value === "未同步" && !stamp(row)) ||
-        (filter.value === "待领取" && hasRewards(row))),
-  ),
+  contests.value && availableOnly.value
+    ? props.rows.filter((r) =>
+        participation.some((id) => cell(r, id).available),
+      )
+    : props.rows,
 );
-watch(contests, () => {
-  filter.value = "全部角色";
-});
-watch([filter, query], () => {
-  selected.value = [];
-});
 const targets = computed(() =>
   selected.value.length
     ? visible.value.filter((r) => selected.value.includes(r.id))
     : visible.value,
 );
 function toggleAll(e) {
-  selected.value = e.target.checked ? visible.value.map((r) => r.id) : [];
+  const ids = visible.value.map((r) => r.id);
+  selected.value = e.target.checked
+    ? [...new Set([...selected.value, ...ids])]
+    : selected.value.filter((id) => !ids.includes(id));
 }
 const blocked = (r) => r.busy || r.held || r.blocked;
 function sync(list) {
@@ -676,15 +648,13 @@ function mark(code, done) {
 
 .intro,
 .bar,
-.checklist,
-.library-title {
+.checklist {
   padding: 18px 23px;
 }
 .intro {
   background: linear-gradient(110deg, var(--pond), var(--sheet));
 }
-.intro p,
-.library-title p {
+.intro p {
   margin-top: 5px;
 }
 .bar {
@@ -709,6 +679,10 @@ th {
   color: var(--sub);
   font-weight: 500;
   background: var(--canvas);
+}
+.cycle-table tr:focus {
+  outline: 2px solid var(--teal);
+  outline-offset: -2px;
 }
 .who {
   position: sticky;
@@ -792,8 +766,7 @@ small {
   padding: 28px;
   text-align: center;
 }
-.checklist,
-.library-title {
+.checklist {
   border-top: 1px solid var(--stroke);
 }
 .checks {
@@ -813,17 +786,14 @@ small {
   color: var(--teal);
   background: var(--pond);
 }
-.library-title {
-  padding-bottom: 0;
-}
+
 .error {
   color: var(--rose);
 }
 @media (max-width: 760px) {
   .intro,
   .bar,
-  .checklist,
-  .library-title {
+  .checklist {
     padding: 14px;
   }
   .schedule small:last-child {

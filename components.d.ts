@@ -57,6 +57,7 @@ declare module 'vue' {
     MessageTester: typeof import('./src/components/Test/MessageTester.vue')['default']
     MonthlyTasksCard: typeof import('./src/components/cards/MonthlyTasksCard.vue')['default']
     MyCard: typeof import('./src/components/Common/MyCard.vue')['default']
+    OnlineControls: typeof import('./src/components/Today/OnlineControls.vue')['default']
     PeachBattleRecords: typeof import('./src/components/Club/PeachBattleRecords.vue')['default']
     PeachInfo: typeof import('./src/components/Club/PeachInfo.vue')['default']
     PeachInfoV2: typeof import('./src/components/Club/PeachInfoV2.vue')['default']

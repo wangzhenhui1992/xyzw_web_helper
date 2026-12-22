@@ -39,7 +39,13 @@
       </div>
       <p class="muted">
         启用后，后台在执行日保持游戏连接。断线最多重连 5 次，连续失败后等 1
-        小时再试。暂停或前台接管会释放连接。
+        小时再试。前台接管时会释放连接。
+      </p>
+      <label class="extra-slot">
+        <input type="checkbox" v-model="draft.keepOnline" />全天保持在线
+      </label>
+      <p class="muted">
+        独立于定时执行。暂停任务后仍可在线，前台使用时让出连接。关闭两项可让后台下线。
       </p>
       <div class="tools times">
         <label v-for="(_, i) in draft.times" :key="i" class="tools"
@@ -81,8 +87,8 @@
           >
         </div>
         <p class="muted">
-          登录随连接完成。黑市购买保留手动操作。竞技场按当前阵容在 06:00–22:00
-          内补场。
+          按计划自动领取已达标积分和已勾选的奖励。登录随连接完成。黑市购买保留手动操作。竞技场按当前阵容在
+          06:00–22:00 内补场。
         </p>
       </section>
       <section>

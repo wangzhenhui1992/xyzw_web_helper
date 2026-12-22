@@ -60,6 +60,7 @@ declare interface WebSocketConnection {
   closeCode?: number;
   reconnectAttempts: number;
   reconnectBlocked?: boolean;
+  verified?: boolean;
   lastError: { timestamp: string; error: string } | null;
   tokenId: string;
   sessionId: string;
@@ -116,18 +117,45 @@ export const tokenGroups = useLocalStorage<TokenGroup[]>("tokenGroups", []);
 export const useTokenStore = defineStore("tokens", () => {
   const wsConnections = ref<WebCtx>({}); // WebSocket连接状态
   const connectionLocks = ref<LockCtx>({}); // 连接操作锁，防止竞态条件
-  // 仅当前角色等待自动重连。任务、页面和手动连接共用同一条连接。
-  const reconnectingTokenId = ref<string | null>(null);
-  let reconnectTimer: ReturnType<typeof setTimeout>;
+  // 本机常驻只在当前网页有效，各角色独立计时；普通控制台仍只重连当前角色。
+  const keptOnline = shallowReactive(new Set<string>());
+  const retries = shallowReactive(
+    new Map<
+      string,
+      {
+        timer: ReturnType<typeof setTimeout>;
+        attempt: number;
+        retryAt: number;
+        cooldown: boolean;
+      }
+    >(),
+  );
+  const isKeptOnline = (id: string) => keptOnline.has(id);
+  const reconnectState = (id: string) => retries.get(id);
+  const reconnectingTokenId = computed(() =>
+    retries.has(selectedTokenId.value) ? selectedTokenId.value : null,
+  );
   const cancelReconnect = (tokenId: string) => {
-    if (reconnectingTokenId.value !== tokenId) return;
-    clearTimeout(reconnectTimer);
-    reconnectingTokenId.value = null;
+    const retry = retries.get(tokenId);
+    if (!retry) return;
+    clearTimeout(retry.timer);
+    retries.delete(tokenId);
   };
-  watch(selectedTokenId, (_, previous) => cancelReconnect(previous), {
-    flush: "sync",
+  function stopKeeping(id: string) {
+    keptOnline.delete(id);
+    cancelReconnect(id);
+  }
+  watch(
+    selectedTokenId,
+    (_, previous) => {
+      if (!isKeptOnline(previous)) cancelReconnect(previous);
+    },
+    { flush: "sync" },
+  );
+  onScopeDispose(() => {
+    for (const id of retries.keys()) cancelReconnect(id);
+    for (const id of keptOnline) closeWebSocketConnection(id);
   });
-  onScopeDispose(() => cancelReconnect(selectedTokenId.value));
 
   // 每个角色保留独立数据，切换角色后旧连接的响应不会覆盖当前页面。
   const createGameData = () =>
@@ -314,6 +342,7 @@ export const useTokenStore = defineStore("tokens", () => {
    * @returns {Promise<boolean>} Resolves to true when token cleanup finishes.
    */
   const removeToken = async (tokenId: string) => {
+    stopKeeping(tokenId);
     gameTokens.value = gameTokens.value.filter((token) => token.id !== tokenId);
 
     // 关闭对应的WebSocket连接
@@ -358,7 +387,11 @@ export const useTokenStore = defineStore("tokens", () => {
     // 更新最后使用时间
     updateToken(tokenId, { lastUsed: new Date().toISOString() });
     //避免点击断开链接
-    if (isConnected) {
+    if (
+      isConnected ||
+      isConnecting ||
+      (isKeptOnline(tokenId) && retries.has(tokenId))
+    ) {
       return token;
     }
     // 智能连接判断
@@ -532,6 +565,7 @@ export const useTokenStore = defineStore("tokens", () => {
         gameLogger.warn(`消息处理跳过 [${tokenId}]:`, message.error);
         if (conn && loginConflict.test(errText)) {
           conn.reconnectBlocked = true;
+          if (isKeptOnline(tokenId)) closeWebSocketConnection(tokenId);
           return;
         }
         if (errText.includes("token") && errText.includes("expired")) {
@@ -559,9 +593,26 @@ export const useTokenStore = defineStore("tokens", () => {
       }
 
       const cmd = message.cmd?.toLowerCase();
-      const body = message.getData();
+      const body = message.getData?.() ?? message.decodedBody ?? message.body;
 
       if (cmd === "role_getroleinforesp") {
+        if (body?.role && wsConnections.value[tokenId]?.client === client) {
+          const conn = wsConnections.value[tokenId];
+          const token = gameTokens.value.find((t) => t.id === tokenId);
+          const roleId = body.role.roleId ?? body.role.id;
+          if (
+            isKeptOnline(tokenId) &&
+            token?.roleId &&
+            String(token.roleId) !== String(roleId)
+          ) {
+            closeWebSocketConnection(tokenId);
+            return;
+          }
+          if (roleId) {
+            conn.verified = true;
+            conn.reconnectAttempts = 0;
+          }
+        }
         syncRandomSeedFromStatistics(tokenId, body, client);
 
         // 更新头像
@@ -752,15 +803,20 @@ export const useTokenStore = defineStore("tokens", () => {
     action: string,
     sessionId: string = currentSessionId,
   ) => {
-    const state = useLocalStorage(`ws_connection_${tokenId}`, {
+    const state = {
       action, // 'connecting', 'connected', 'disconnecting', 'disconnected'
       sessionId,
       timestamp: Date.now(),
-      url: window.location.href,
-    });
-
+    };
+    try {
+      if (action.startsWith("disconnect") && checkCrossTabConnection(tokenId))
+        return;
+      localStorage.setItem(`ws_connection_${tokenId}`, JSON.stringify(state));
+    } catch {
+      wsLogger.warn("无法更新跨标签页状态");
+    }
     if (activeConnections.value) {
-      activeConnections.value[tokenId] = state.value;
+      activeConnections.value[tokenId] = state;
     }
   };
 
@@ -789,6 +845,20 @@ export const useTokenStore = defineStore("tokens", () => {
     return null;
   };
 
+  // A WebSocket handshake alone cannot confirm that the role is online.
+  async function verifyOnline(connection: WebCtx[string]) {
+    const client = connection.client;
+    if (!client || connection.verified) return;
+    const socket = client.socket;
+    try {
+      await client.sendWithPromise("role_getroleinfo", {}, 15000);
+    } catch {
+      // Disconnect and replacement already own their retry/cleanup.
+    }
+    if (connection.status === "connected" && !connection.verified)
+      client.dropUnresponsiveSocket(socket);
+  }
+
   // WebSocket连接管理（重构版 - 防重连）
   const createWebSocketConnection = async (
     tokenId: string,
@@ -796,6 +866,7 @@ export const useTokenStore = defineStore("tokens", () => {
     customWsUrl = null,
     retryOf?: WebCtx[string],
   ) => {
+    const pinned = isKeptOnline(tokenId);
     if (!retryOf) cancelReconnect(tokenId);
     wsLogger.info(`开始创建连接: ${tokenId}`);
 
@@ -803,8 +874,8 @@ export const useTokenStore = defineStore("tokens", () => {
     const lockAcquired = await acquireConnectionLock(tokenId, "connect");
     if (retryOf) {
       const stillPending =
-        reconnectingTokenId.value === tokenId &&
-        selectedToken.value?.id === tokenId &&
+        retries.has(tokenId) &&
+        (pinned || selectedToken.value?.id === tokenId) &&
         wsConnections.value[tokenId] === retryOf &&
         retryOf.status === "disconnected";
       cancelReconnect(tokenId);
@@ -819,9 +890,14 @@ export const useTokenStore = defineStore("tokens", () => {
     }
 
     try {
+      if (pinned && !isKeptOnline(tokenId)) {
+        releaseConnectionLock(tokenId, "connect");
+        return null;
+      }
       // 2. 检查跨标签页连接状态
       const crossTabState = checkCrossTabConnection(tokenId);
       if (crossTabState) {
+        stopKeeping(tokenId);
         wsLogger.debug(`跳过创建，其他标签页已有连接: ${tokenId}`);
         releaseConnectionLock(tokenId, "connect");
         return null;
@@ -829,15 +905,18 @@ export const useTokenStore = defineStore("tokens", () => {
 
       // 已托管角色先请求前台使用权，避免重复登录挤掉后台。
       await foreground(tokenId);
-      // 3. 更新跨标签页状态为连接中
-      updateCrossTabConnectionState(tokenId, "connecting");
 
       // 4. 如果存在现有连接，先优雅关闭
       // 自动重试来自 onclose，旧传输已经关闭并清理了请求和定时器。
       if (!retryOf && wsConnections.value[tokenId]) {
         wsLogger.debug(`优雅关闭现有连接: ${tokenId}`);
-        await closeWebSocketConnectionAsync(tokenId);
+        await closeWebSocketConnectionAsync(tokenId, true);
       }
+      if (pinned && !isKeptOnline(tokenId)) {
+        releaseConnectionLock(tokenId, "connect");
+        return null;
+      }
+      updateCrossTabConnectionState(tokenId, "connecting");
 
       // 5. 解析token
       const parseResult = parseBase64Token(base64Token);
@@ -879,7 +958,9 @@ export const useTokenStore = defineStore("tokens", () => {
         connectedAt: null,
         lastMessage: null,
         lastError: null,
-        reconnectAttempts: retryOf ? (retryOf.reconnectAttempts ?? 0) + 1 : 0,
+        reconnectAttempts: retryOf
+          ? ((retryOf.reconnectAttempts ?? 0) % 5) + 1
+          : 0,
         randomSeedSynced: false,
         lastRandomSeedSource: null,
         lastRandomSeed: null,
@@ -890,6 +971,7 @@ export const useTokenStore = defineStore("tokens", () => {
       const isCurrentConnection = () =>
         wsConnections.value[tokenId] === connection;
 
+      wsClient.maintain = () => isCurrentConnection() && isKeptOnline(tokenId);
       // 9. 设置事件监听（增强版）
       wsClient.onConnect = () => {
         if (!isCurrentConnection()) return;
@@ -899,7 +981,8 @@ export const useTokenStore = defineStore("tokens", () => {
         if (wsConnections.value[tokenId]) {
           wsConnections.value[tokenId].status = "connected";
           wsConnections.value[tokenId].connectedAt = new Date().toISOString();
-          wsConnections.value[tokenId].reconnectAttempts = 0;
+          // 常驻角色需等游戏确认角色，避免反复握手成功后立刻掉线导致无限重试。
+          if (!isKeptOnline(tokenId)) connection.reconnectAttempts = 0;
           wsConnections.value[tokenId].randomSeedSynced = false;
           wsConnections.value[tokenId].lastRandomSeedSource = null;
           wsConnections.value[tokenId].lastRandomSeed = null;
@@ -908,7 +991,8 @@ export const useTokenStore = defineStore("tokens", () => {
         releaseConnectionLock(tokenId, "connect");
         localStorage.removeItem("xyzw_chat_msg_list");
         try {
-          wsClient.send("role_getroleinfo");
+          if (isKeptOnline(tokenId)) void verifyOnline(connection);
+          else wsClient.send("role_getroleinfo");
         } catch (error) {
           wsLogger.warn(`初始化角色信息请求失败 [${tokenId}]`, error);
         }
@@ -925,16 +1009,16 @@ export const useTokenStore = defineStore("tokens", () => {
         updateCrossTabConnectionState(tokenId, "disconnected");
         if (!connection.connectedAt) releaseConnectionLock(tokenId, "connect");
 
-        if (
-          wasDisconnecting ||
-          connection.reconnectBlocked ||
-          loginConflict.test(event.reason)
-        )
+        if (wasDisconnecting) return;
+        if (connection.reconnectBlocked || loginConflict.test(event.reason)) {
+          stopKeeping(tokenId);
           return;
+        }
+        const keep = isKeptOnline(tokenId);
 
         // 仅首次握手失败时尝试刷新 Token，重连握手失败沿用当前重试次数。
         const attempts = connection.reconnectAttempts ?? 0;
-        if (!connection.connectedAt && attempts === 0) {
+        if (!keep && !connection.connectedAt && attempts === 0) {
           if (event.code === 1006) {
             wsLogger.warn(`检测到握手失败(1006)，尝试刷新Token [${tokenId}]`);
             await attemptTokenRefresh(tokenId, true);
@@ -942,18 +1026,32 @@ export const useTokenStore = defineStore("tokens", () => {
           return;
         }
 
-        const delay = reconnectDelays[attempts];
         if (
-          selectedToken.value?.id !== tokenId ||
-          !transientCloseCodes.has(event.code) ||
+          !transientCloseCodes.has(event.code) &&
+          !(keep && event.code === 1000)
+        ) {
+          stopKeeping(tokenId);
+          return;
+        }
+        const cooldown = keep && attempts >= 5;
+        const delay = keep
+          ? cooldown
+            ? 3600000
+            : 15000
+          : reconnectDelays[attempts];
+        if (
+          (!keep && selectedToken.value?.id !== tokenId) ||
           delay === undefined ||
-          reconnectingTokenId.value === tokenId
+          retries.has(tokenId)
         )
           return;
-        reconnectingTokenId.value = tokenId;
-        reconnectTimer = setTimeout(() => {
-          const token = selectedToken.value;
-          if (token?.id !== tokenId || !isCurrentConnection()) {
+        const timer = setTimeout(() => {
+          const token = gameTokens.value.find((t) => t.id === tokenId);
+          if (
+            !token ||
+            (!isKeptOnline(tokenId) && selectedToken.value?.id !== tokenId) ||
+            !isCurrentConnection()
+          ) {
             cancelReconnect(tokenId);
             return;
           }
@@ -964,6 +1062,12 @@ export const useTokenStore = defineStore("tokens", () => {
             connection,
           );
         }, delay);
+        retries.set(tokenId, {
+          timer,
+          retryAt: Date.now() + delay,
+          attempt: cooldown ? 1 : attempts + 1,
+          cooldown,
+        });
       };
 
       wsClient.onError = (error) => {
@@ -1002,6 +1106,7 @@ export const useTokenStore = defineStore("tokens", () => {
       wsLogger.verbose(`WebSocket客户端创建成功: ${tokenId}`);
       return wsClient;
     } catch (error) {
+      stopKeeping(tokenId);
       wsLogger.error(`创建连接失败 [${tokenId}]:`, error);
       if (error instanceof Error && !wsConnections.value[tokenId]?.client) {
         wsConnections.value[tokenId] = {
@@ -1019,13 +1124,33 @@ export const useTokenStore = defineStore("tokens", () => {
     }
   };
 
+  async function keepRoleOnline(id: string) {
+    const token = gameTokens.value.find((t) => t.id === id);
+    if (!token) return false;
+    if (isKeptOnline(id)) return true;
+    startCoordination();
+    keptOnline.add(id);
+    if (getWebSocketStatus(id) === "connecting") return true;
+    if (getWebSocketStatus(id) === "connected") {
+      void verifyOnline(wsConnections.value[id]);
+      return true;
+    }
+    if (await createWebSocketConnection(id, token.token, token.wsUrl))
+      return true;
+    stopKeeping(id);
+    return false;
+  }
+
   /**
    * Close the current transport before replacing its connection record.
    * @param {string} tokenId Account connection to close.
    * @returns {Promise<void>} Resolves after transport closure or the five-second limit.
    */
-  const closeWebSocketConnectionAsync = async (tokenId: string) => {
-    cancelReconnect(tokenId);
+  const closeWebSocketConnectionAsync = async (
+    tokenId: string,
+    replacing = false,
+  ) => {
+    if (!replacing) stopKeeping(tokenId);
     const lockAcquired = await acquireConnectionLock(tokenId, "disconnect");
     if (!lockAcquired) {
       wsLogger.warn(`无法获取断开连接锁: ${tokenId}`);
@@ -1475,11 +1600,18 @@ export const useTokenStore = defineStore("tokens", () => {
   const connectionMonitor = {
     // 定期检查连接状态
     startMonitoring: () => {
-      setInterval(() => {
+      if (monitorTimer) return;
+      monitorTimer = setInterval(() => {
         const now = Date.now();
 
         // 检查连接超时（超过30秒未活动）
         Object.entries(wsConnections.value).forEach(([tokenId, connection]) => {
+          if (isKeptOnline(tokenId) && connection.status === "connected") {
+            // Renew this tab's ownership even when the game is quiet.
+            if (!checkCrossTabConnection(tokenId))
+              updateCrossTabConnectionState(tokenId, "connected");
+            return;
+          }
           const lastActivity =
             connection.lastMessage?.timestamp || connection.connectedAt;
           if (lastActivity) {
@@ -1574,39 +1706,52 @@ export const useTokenStore = defineStore("tokens", () => {
   };
 
   // 监听localStorage变化（跨标签页通信）
-  const setupCrossTabListener = () => {
-    window.addEventListener("storage", (event) => {
-      if (event.key?.startsWith("ws_connection_")) {
-        const tokenId = event.key.replace("ws_connection_", "");
-        wsLogger.debug(
-          `检测到跨标签页连接状态变化: ${tokenId}`,
-          event.newValue,
-        );
+  let monitorTimer: ReturnType<typeof setInterval> | undefined;
+  function onConnectionStorage(event: StorageEvent) {
+    if (event.key?.startsWith("ws_connection_")) {
+      const tokenId = event.key.replace("ws_connection_", "");
+      wsLogger.debug(`检测到跨标签页连接状态变化: ${tokenId}`, event.newValue);
 
-        // 如果其他标签页建立了连接，考虑关闭本标签页的连接
-        if (event.newValue) {
-          try {
-            const newState = JSON.parse(event.newValue);
-            const localConnection = wsConnections.value[tokenId];
+      // 如果其他标签页建立了连接，考虑关闭本标签页的连接
+      if (event.newValue) {
+        try {
+          const newState = JSON.parse(event.newValue);
+          const localConnection = wsConnections.value[tokenId];
 
-            if (
-              newState.action === "connected" &&
-              newState.sessionId !== currentSessionId
-            ) {
-              cancelReconnect(tokenId);
-              if (localConnection?.status !== "connected") return;
-              wsLogger.info(
-                `检测到其他标签页已连接同一token，关闭本地连接: ${tokenId}`,
-              );
-              closeWebSocketConnectionAsync(tokenId);
-            }
-          } catch (error) {
-            wsLogger.warn("解析跨标签页状态失败:", error);
+          if (
+            newState.action === "connected" &&
+            newState.sessionId !== currentSessionId
+          ) {
+            stopKeeping(tokenId);
+            if (localConnection?.status !== "connected") return;
+            wsLogger.info(
+              `检测到其他标签页已连接同一token，关闭本地连接: ${tokenId}`,
+            );
+            closeWebSocketConnectionAsync(tokenId);
           }
+        } catch (error) {
+          wsLogger.warn("解析跨标签页状态失败:", error);
         }
       }
-    });
-  };
+    }
+  }
+  function releaseTab() {
+    for (const id of keptOnline) {
+      if (!checkCrossTabConnection(id))
+        updateCrossTabConnectionState(id, "disconnected");
+    }
+  }
+  function startCoordination() {
+    if (!window.addEventListener) return;
+    connectionMonitor.startMonitoring();
+    window.addEventListener("storage", onConnectionStorage);
+    window.addEventListener("pagehide", releaseTab);
+  }
+  onScopeDispose(() => {
+    if (monitorTimer) clearInterval(monitorTimer);
+    window.removeEventListener?.("storage", onConnectionStorage);
+    window.removeEventListener?.("pagehide", releaseTab);
+  });
 
   // 初始化
   const initTokenStore = () => {
@@ -1629,11 +1774,7 @@ export const useTokenStore = defineStore("tokens", () => {
 
     // 清理过期token
     cleanExpiredTokens();
-    // 启动连接监控
-    connectionMonitor.startMonitoring();
-
-    // 设置跨标签页监听
-    setupCrossTabListener();
+    startCoordination();
 
     // 设置限流等待回调
     setAuthUserRateLimiterCallback((waitTimeMs: number, queueSize: number) => {
@@ -1657,8 +1798,8 @@ export const useTokenStore = defineStore("tokens", () => {
     data.value.lastUpdated = new Date().toISOString();
   };
 
-  const getBattleVersion = () => {
-    return gameData.value.battleVersion;
+  const getBattleVersion = (tokenId = selectedTokenId.value) => {
+    return getTokenGameData(tokenId).value.battleVersion;
   };
 
   const setPresetTeam = (tokenId: string, presetTeam: any) => {
@@ -1771,6 +1912,9 @@ export const useTokenStore = defineStore("tokens", () => {
     gameTokens,
     selectedTokenId,
     reconnectingTokenId,
+    keepRoleOnline,
+    isKeptOnline,
+    reconnectState,
     wsConnections,
     gameData,
 

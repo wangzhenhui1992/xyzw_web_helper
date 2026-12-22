@@ -103,6 +103,7 @@ export const costs = [
 ];
 export const defaults = () => ({
   enabled: false,
+  keepOnline: false,
   times: ["08:00", "20:30"],
   tasks: options.map((t) => t.id).filter((id) => !participation.includes(id)),
   campSettings: campDefaults(),
@@ -117,6 +118,7 @@ export function validPlan(plan) {
     list.every((v) => all.some((t) => t.id === v));
   return (
     typeof plan?.enabled === "boolean" &&
+    (plan.keepOnline === undefined || typeof plan.keepOnline === "boolean") &&
     Array.isArray(plan.times) &&
     plan.times.length >= 1 &&
     plan.times.length <= 6 &&
@@ -176,9 +178,24 @@ export const eventIds = [
   "legacy-hangup",
 ];
 export const trackingIds = [...eventIds, ...participation, "salt-cup"];
-export const groups = { weekly: weeklyIds, events: eventIds };
+// An explicit allowlist keeps new challenges, draws and purchases out of claim-only runs.
+export const groups = {
+  weekly: weeklyIds,
+  events: eventIds,
+  rewards: [
+    "points",
+    "weekly-points",
+    "pass-weekly",
+    "gift",
+    "cards",
+    "collection",
+    "mail",
+    "tickets",
+    ...eventIds,
+  ],
+};
 export const isSync = (mode) =>
-  ["sync", "weekly-sync", "events-sync"].includes(mode);
+  ["sync", "weekly-sync", "events-sync", "overview-sync"].includes(mode);
 export const gameWeekday = (now) => new Date(now + 28800000).getUTCDay() || 7;
 export const weekStart = (now) =>
   Math.floor((now + 28800000) / 86400000) * 86400000 -

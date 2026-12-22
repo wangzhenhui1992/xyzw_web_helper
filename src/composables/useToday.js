@@ -1,18 +1,19 @@
 import { useMessage } from "naive-ui";
 import { computed, inject, onUnmounted, ref } from "vue";
+import { useRoleOnline } from "@/composables/useRoleOnline";
 import { useTokenStore } from "@/stores/tokenStore";
 import { api, knownRole, session } from "@/tasks/api";
 import { gameConfig } from "@/tasks/config.js";
 import {
   defaults,
+  eventIds,
   gameDay,
-  gameTime,
   goals,
   isSync,
   participation,
   weekStart,
 } from "@/tasks/plan.js";
-import { runPlan, TaskError } from "@/tasks/run.js";
+import { currentStep, runPlan, TaskError, taskFailure } from "@/tasks/run.js";
 import { runWithDailyTaskLock } from "@/utils/dailyTaskState.js";
 
 const cacheKey = "xyzw:local-task-report:v1";
@@ -47,31 +48,11 @@ function roleStatus(
   if (done === 10) return "已达标";
   return view ? "未完成" : "未同步";
 }
-function connectionLabel(connection, now) {
-  if (!connection) return "";
-  if (connection.retryAt) {
-    const retry = connection.retryAt;
-    const time =
-      (gameDay(retry) === gameDay(now) ? "" : "明天 ") +
-      gameTime(retry).slice(11, 19);
-    return connection.state === "cooldown"
-      ? `5 次失败 · ${time} 再试`
-      : `${time} 重连 · ${connection.failures + 1}/5`;
-  }
-  if (connection.state === "connecting")
-    return connection.attempt
-      ? `正在重连 · ${connection.attempt}/5`
-      : "正在连接";
-  return (
-    { online: "托管在线", offline: "等待连接", paused: "今日未安排" }[
-      connection.state
-    ] ?? ""
-  );
-}
 export const goalState = (row, goal) =>
   row.view?.states.find((t) => t.condition === goal.condition);
 export function useToday() {
   const store = useTokenStore();
+  const online = useRoleOnline();
   const message = useMessage();
   const { state, refresh, unreachable, connect } = inject("automation");
   const now = ref(Date.now());
@@ -126,33 +107,57 @@ export function useToday() {
       const done = goals.filter((goal) =>
         ["claimable", "claimed"].includes(goalState({ view }, goal)?.status),
       ).length;
+      const freshWeek =
+        weekView?.updated >= weekStart(now.value) ? weekView : null;
+      const eventData = eventIds
+        .map((id) => view?.passes?.[id])
+        .filter((item) => item && (!item.until || now.value < item.until));
+      const eventReady = eventData.filter(
+        (t) => t.status === "claimable",
+      ).length;
+      const pass = freshWeek?.passes?.["pass-weekly"];
+      const weekReady =
+        (freshWeek?.weekly?.unclaimed.length ?? 0) +
+        Number(
+          pass?.status === "claimable" &&
+            (!pass.until || now.value < pass.until),
+        );
       const unclaimed =
         (view?.states.filter((t) => t.status === "claimable").length ?? 0) +
         (view?.daily?.unclaimed.length ?? 0) +
-        (view?.weekly?.unclaimed.length ?? 0);
+        weekReady +
+        eventReady;
       const busy = row.busy || pending.value.has(id);
       const issue = ["failed", "partial"].includes(last?.status);
-      const waiting = Boolean(row.connection?.retryAt);
-      const blocked = waiting || (!row.managed && knownRole(id));
-      const label = roleStatus(row, {
-        waiting,
-        busy,
-        blocked,
-        issue,
-        last,
-        unclaimed,
-        done,
-        view,
-      });
+      const connection = online.connection(id);
+      const waiting = Boolean(connection.retryAt);
+      const blocked =
+        waiting ||
+        connection.state === "connecting" ||
+        (row.managed ? unreachable.value : knownRole(id));
+      const label = roleStatus(
+        { ...row, connection },
+        {
+          waiting,
+          busy,
+          blocked,
+          issue,
+          last,
+          unclaimed,
+          done,
+          view,
+        },
+      );
       return {
         ...row,
         view,
-        connectionLabel:
-          row.plan?.enabled || waiting
-            ? connectionLabel(row.connection, now.value)
-            : "",
+        connection,
+        connectionLabel: online.label(id, now.value),
         waiting,
-        weekView: weekView?.updated >= weekStart(now.value) ? weekView : null,
+        eventReady,
+        weekReady,
+        eventCount: eventData.length,
+        weekView: freshWeek,
         done,
         unclaimed,
         history,
@@ -176,7 +181,7 @@ export function useToday() {
     const id = row.id;
     const token = store.gameTokens.find((t) => t.id === id);
     if (!token || knownRole(id)) throw new TaskError("请连接后台核对角色");
-    const owned = store.getWebSocketStatus(id) !== "connected";
+    let owned = false;
     const check = () => {
       if (!pending.value.has(id) || disposed)
         throw new TaskError("手动执行已停止");
@@ -196,6 +201,8 @@ export function useToday() {
     try {
       const { raw, battleVersion } = await gameConfig();
       check();
+      if (store.reconnectState(id)) throw new TaskError("角色正在等待重连");
+      owned = store.getWebSocketStatus(id) !== "connected";
       if (owned) {
         if (store.getWebSocketStatus(id) === "connecting")
           throw new TaskError("已有连接正在建立，请稍后重试");
@@ -226,7 +233,7 @@ export function useToday() {
           previous: row.weekView,
           check,
           session: {
-            battleVersion: battleVersion || store.getBattleVersion(),
+            battleVersion: battleVersion || store.getBattleVersion(id),
             send: async (cmd, args) => {
               if (
                 !client ||
@@ -240,6 +247,7 @@ export function useToday() {
           report: (view, results) => {
             log.view = view;
             log.results = { ...results };
+            log.note = currentStep(results) || "已回读进度";
             save();
           },
         }),
@@ -249,16 +257,23 @@ export function useToday() {
       )
         ? "partial"
         : "done";
-      log.note = isSync(mode) ? "进度已同步" : "本轮核对结束";
+      log.note =
+        log.status === "partial"
+          ? "部分项目待确认"
+          : isSync(mode)
+            ? "进度已同步"
+            : "本轮核对结束";
     } catch (e) {
       log.status = pending.value.has(id) ? "failed" : "stopped";
-      log.note =
-        e instanceof TaskError
-          ? e.message
-          : "操作中断，请检查游戏连接并重新同步";
+      log.note = taskFailure(e);
       if (!disposed) message.error(`${row.name} · ${log.note}`);
     } finally {
-      if (owned && client && store.getWebSocketClient(id) === client)
+      if (
+        owned &&
+        client &&
+        !store.isKeptOnline(id) &&
+        store.getWebSocketClient(id) === client
+      )
         await store.closeWebSocketConnectionAsync(id);
       save();
     }
@@ -305,7 +320,11 @@ export function useToday() {
     const { id, name, server, roleId } = token;
     const parsed = store.parseBase64Token(token.token);
     const actual = parsed.success ? parsed.data.actualToken : token.token;
-    if (store.getWebSocketStatus(id) !== "disconnected")
+    if (
+      store.isKeptOnline(id) ||
+      store.reconnectState(id) ||
+      store.getWebSocketStatus(id) !== "disconnected"
+    )
       await store.closeWebSocketConnectionAsync(id);
     await api("authorize", { id, name, server, roleId, token: actual });
     await refresh();

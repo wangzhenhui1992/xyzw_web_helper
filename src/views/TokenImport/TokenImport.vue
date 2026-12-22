@@ -233,6 +233,7 @@
           </div>
         </div>
 
+        <OnlineControls :ids="tokenStore.gameTokens.map((t) => t.id)" />
         <div class="tokens-grid" v-if="viewMode === 'card'">
           <a-card
             v-for="(gameToken, tokenIndex) in sortedTokens"
@@ -759,6 +760,8 @@ import lz4 from "lz4js";
 import { NAlert, NIcon, useDialog, useMessage } from "naive-ui";
 import { computed, h, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
+import OnlineControls from "@/components/Today/OnlineControls.vue";
+import { useRoleOnline } from "@/composables/useRoleOnline";
 import useIndexedDB from "@/hooks/useIndexedDB";
 
 import { $emit } from "@/stores/events/index.ts";
@@ -804,6 +807,7 @@ const router = useRouter();
 const message = useMessage();
 const dialog = useDialog();
 const tokenStore = useTokenStore();
+const online = useRoleOnline();
 
 // 限流等待状态
 const rateLimitWaiting = ref(false);
@@ -1261,6 +1265,9 @@ const getConnectionStatus = (tokenId) => {
 };
 
 const getConnectionStatusText = (tokenId) => {
+  const c = online.connection(tokenId);
+  if (!c.local || c.retryAt || tokenStore.isKeptOnline(tokenId))
+    return online.label(tokenId);
   const status = getConnectionStatus(tokenId);
   const statusMap = {
     connected: "已连接",
@@ -1273,6 +1280,9 @@ const getConnectionStatusText = (tokenId) => {
 };
 
 const getTokenStyle = (tokenId) => {
+  const c = online.connection(tokenId);
+  if (c.state === "online") return "success";
+  if (c.retryAt || c.state === "connecting") return "warning";
   const status = getConnectionStatus(tokenId);
   const statusMap = {
     connected: "success",

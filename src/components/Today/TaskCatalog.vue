@@ -34,7 +34,7 @@
           <div class="muted">{{ row.action }}</div>
         </div>
         <span>
-          <template v-if="scope === 'events'">
+          <template v-if="row.window">
             <span
               class="tag"
               :class="{
@@ -103,31 +103,27 @@
 import { ChevronDownOutline } from "@vicons/ionicons5";
 import { computed, ref } from "vue";
 import { catalog, cycleWindow, windowFor } from "@/tasks/catalog";
-const props = defineProps({ now: Number, scope: String });
+const props = defineProps({ now: Number });
 const filter = ref("全部");
-const groups = computed(() =>
-  props.scope === "weekly"
-    ? ["全部", "可托管", "仅查阅"]
-    : props.scope === "events"
-      ? ["全部", "当期", "下期", "轮换周", "待本服确认", "可托管"]
-      : ["全部", "每日", "每周", "月度", "其他", "可托管"],
-);
+const groups = [
+  "全部",
+  "每日",
+  "每周",
+  "月度",
+  "其他",
+  "活动",
+  "当期",
+  "下期",
+  "轮换周",
+  "待本服确认",
+  "可托管",
+  "仅查阅",
+];
 const query = ref("");
 const source = computed(() =>
-  props.scope === "weekly"
-    ? catalog.filter((r) => r.weekly)
-    : props.scope === "events"
-      ? catalog
-          .filter((r) => r.event)
-          .map((r) => ({ ...r, window: cycleWindow(r.code, props.now) }))
-          .sort(
-            (a, b) =>
-              a.window.order - b.window.order ||
-              (a.window.order === 0
-                ? a.window.end - b.window.end
-                : a.window.start - b.window.start),
-          )
-      : catalog,
+  catalog.map((r) =>
+    r.event ? { ...r, window: cycleWindow(r.code, props.now) } : r,
+  ),
 );
 const tierCount = computed(() =>
   source.value.reduce((n, r) => n + r.tiers.length, 0),
@@ -137,6 +133,8 @@ const filtered = computed(() =>
     (r) =>
       (filter.value === "全部" ||
         r.group === filter.value ||
+        (filter.value === "每周" && r.weekly) ||
+        (filter.value === "活动" && r.event) ||
         r.window?.label === filter.value ||
         (filter.value === "轮换周" && r.period === "轮换周") ||
         (filter.value === "仅查阅" && r.kind === "仅查阅") ||

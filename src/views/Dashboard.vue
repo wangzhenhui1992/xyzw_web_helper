@@ -7,10 +7,13 @@
           ><NIcon :size="16"><CalendarOutline /></NIcon>{{ dateLabel }}</span
         >
       </div>
-      <div v-if="!scope" class="tools">
+      <div class="tools">
         <template v-if="rows.length">
-          <button class="btn" @click="run(targets, 'sync')">
+          <button class="btn" @click="run(targets, 'overview-sync')">
             <NIcon :size="16"><RefreshOutline /></NIcon>同步进度
+          </button>
+          <button class="btn" @click="confirmRun(targets, 'rewards')">
+            <NIcon :size="16"><GiftOutline /></NIcon>只领奖
           </button>
           <button class="btn primary" @click="confirmRun(targets, 'all')">
             <NIcon :size="16"><Play /></NIcon
@@ -25,7 +28,7 @@
     <div v-if="unreachable" class="server-warning warn">
       托管服务连接异常，当前为上次同步结果。请检查服务后再试。
     </div>
-    <div v-if="rows.length && !scope" class="stats">
+    <div v-if="rows.length" class="stats">
       <section class="sheet metric">
         <div
           class="progress-ring"
@@ -57,14 +60,14 @@
         </div>
       </section>
     </div>
-    <section v-else-if="!scope" class="welcome">
+    <section v-else class="welcome">
       <div>
         <span class="eyeline">多角色日常</span>
         <h2>把每天的任务放在一张表里</h2>
         <p>
           添加角色后可逐项核对进度、补做和领奖。开启后台托管，关掉网页也能按时执行。
         </p>
-        <button class="text-btn" @click="tab = '任务图鉴'">
+        <button class="text-btn" @click="showSection('catalog')">
           浏览任务和奖励 <NIcon><ArrowForwardOutline /></NIcon>
         </button>
       </div>
@@ -103,6 +106,7 @@
       </div>
       <template v-if="tab === tabs[0]">
         <template v-if="rows.length">
+          <OnlineControls class="presence" :ids="rows.map((r) => r.id)" />
           <div class="scroll-x">
             <table class="matrix">
               <thead>
@@ -121,6 +125,8 @@
                     >
                   </th>
                   <th>日活跃</th>
+                  <th>周活跃</th>
+                  <th>活动奖励</th>
                   <th v-for="goal in goals" :key="goal.id">{{ goal.name }}</th>
                   <th>状态</th>
                   <th>下次执行</th>
@@ -141,7 +147,11 @@
                         v-model="selected"
                         :value="r.id"
                       />
-                      <button class="role-btn" @click="inspect(r)">
+                      <button
+                        class="role-btn"
+                        :title="r.name"
+                        @click="inspect(r)"
+                      >
                         <span
                           class="initial"
                           :class="['good', 'info', 'warn', 'bad'][i % 4]"
@@ -170,6 +180,38 @@
                       /></span>
                     </button>
                     <span v-else class="unknown">—</span>
+                  </td>
+                  <td>
+                    <button
+                      class="cell"
+                      :class="r.weekReady ? 'warn' : 'info'"
+                      :aria-label="`${r.name} 查看本周进度`"
+                      @click="showSection('weekly', r.id)"
+                    >
+                      {{
+                        r.weekView?.weekly
+                          ? `${r.weekView.weekly.points} / 500`
+                          : "查看"
+                      }}<small v-if="r.weekReady">
+                        · {{ r.weekReady }} 待领</small
+                      >
+                    </button>
+                  </td>
+                  <td>
+                    <button
+                      class="cell"
+                      :class="r.eventReady ? 'warn' : 'info'"
+                      :aria-label="`${r.name} 查看活动进度`"
+                      @click="showSection('events', r.id)"
+                    >
+                      {{
+                        r.eventReady
+                          ? `${r.eventReady} 待领`
+                          : r.eventCount
+                            ? `已查 ${r.eventCount}/${eventIds.length}`
+                            : "查看"
+                      }}
+                    </button>
                   </td>
                   <td v-for="goal in goals" :key="goal.id">
                     <button
@@ -282,20 +324,42 @@
             每日活跃达到 100 分可领满五档奖励。托管默认不消耗库存道具。
           </footer>
         </template>
+        <section
+          v-for="section in sections"
+          :id="`progress-${section.key}`"
+          :key="section.key"
+          class="progress-detail"
+        >
+          <button
+            class="detail-heading"
+            :aria-label="section.name"
+            :aria-expanded="!!expanded[section.key]"
+            :aria-controls="`content-${section.key}`"
+            @click="expanded[section.key] = !expanded[section.key]"
+          >
+            <b>{{ section.name }}</b
+            ><span class="muted">{{ section.hint }}</span>
+            <NIcon :class="{ expanded: expanded[section.key] }"
+              ><ChevronDownOutline
+            /></NIcon>
+          </button>
+          <div v-show="expanded[section.key]" :id="`content-${section.key}`">
+            <TaskCatalog v-if="section.key === 'catalog'" :now="now" />
+            <CycleBoard
+              v-else
+              :scope="section.key"
+              :rows="visible"
+              v-model:selected="selected"
+              :now="now"
+              @sync="run"
+              @run="confirmRun"
+              @plan="inspect($event, 'plan')"
+              @play="play"
+              @stop="cancel"
+            />
+          </div>
+        </section>
       </template>
-      <CycleBoard
-        v-else-if="scope"
-        :key="scope"
-        :scope="scope"
-        :rows="rows"
-        :now="now"
-        @sync="run"
-        @run="confirmRun"
-        @plan="inspect($event, 'plan')"
-        @play="play"
-        @stop="cancel"
-      />
-      <TaskCatalog v-else-if="tab === '任务图鉴'" :now="now" />
       <template v-else>
         <div v-if="!runs.length" class="blank">
           今天还没有执行记录。同步进度或执行任务后，结果会出现在这里。
@@ -331,7 +395,12 @@
             >
           </summary>
           <div v-for="(v, k) in r.results" :key="k" class="log-entry">
-            {{ taskName(k) }} · {{ v.note }}
+            {{ taskName(k) }} ·
+            {{
+              v.status === "running" && r.status !== "running"
+                ? "已中止 · 结果待确认"
+                : v.note
+            }}
           </div>
           <div v-if="!Object.keys(r.results).length" class="log-entry">
             本轮没有单项操作记录
@@ -402,12 +471,16 @@
               </button>
             </p>
             <p v-if="current.waiting" class="server-warning warn">
-              {{
-                current.connectionLabel
-              }}（北京时间）。后台会自动重连。已发送但未确认的操作请在恢复后先同步进度。
+              {{ current.connectionLabel }}（北京时间）。{{
+                current.connection.local ? "本机" : "后台"
+              }}会自动重连。已发送但未确认的操作请在恢复后先同步进度。
             </p>
             <p v-else-if="current.blocked" class="server-warning warn">
-              本机有托管记录，请先连接后台。
+              {{
+                current.connection.state === "connecting"
+                  ? "正在建立连接，请稍候。"
+                  : "请先连接后台核对托管状态。"
+              }}
             </p>
             <div
               v-for="g in goals"
@@ -453,7 +526,16 @@
                 g.id === "1" ? "自动" : "手动"
               }}</span>
             </div>
-            <h2>活跃奖励</h2>
+            <div class="between">
+              <h2>活跃奖励</h2>
+              <button
+                class="text-btn"
+                :disabled="locked"
+                @click="confirmRun([current], 'rewards')"
+              >
+                只领该角色奖励
+              </button>
+            </div>
             <div
               v-for="(kind, index) in ['daily', 'weekly']"
               :key="kind"
@@ -523,6 +605,7 @@ import {
   CalendarOutline,
   CashOutline,
   Checkmark,
+  ChevronDownOutline,
   CloudDoneOutline,
   CubeOutline,
   FlaskOutline,
@@ -539,9 +622,10 @@ import {
   TrophyOutline,
 } from "@vicons/ionicons5";
 import { useDialog, useMessage } from "naive-ui";
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import CycleBoard from "@/components/Today/CycleBoard.vue";
+import OnlineControls from "@/components/Today/OnlineControls.vue";
 import PondScene from "@/components/Today/PondScene.vue";
 import RolePlan from "@/components/Today/RolePlan.vue";
 import TaskCatalog from "@/components/Today/TaskCatalog.vue";
@@ -550,6 +634,7 @@ import { useTokenStore } from "@/stores/tokenStore";
 import {
   allowed,
   clock,
+  eventIds,
   extras,
   goals,
   nextSlot,
@@ -608,14 +693,39 @@ const bonus = [
     "钻石宝箱 ×1",
   ],
 ];
-const tabs = ["角色进度", "本周任务", "限时活动", "任务图鉴", "执行记录"];
-const scope = computed(() =>
-  tab.value === "本周任务"
-    ? "weekly"
-    : tab.value === "限时活动"
-      ? "events"
-      : "",
-);
+const tabs = ["角色进度", "执行记录"];
+const expanded = ref({});
+const sections = computed(() => [
+  {
+    key: "weekly",
+    name: "本周任务",
+    hint: visible.value.some((r) => r.weekReady)
+      ? `${visible.value.filter((r) => r.weekReady).length} 个角色待领 · 周一重置`
+      : "周活跃、通行证、深海灯神",
+  },
+  {
+    key: "events",
+    name: "限时活动",
+    hint: visible.value.some((r) => r.eventReady)
+      ? `${visible.value.filter((r) => r.eventReady).length} 个角色待领 · 查看赛程`
+      : "功法探索、篝火营地、竞猜与活动奖励",
+  },
+  {
+    key: "catalog",
+    name: "任务图鉴",
+    hint: "查询开放时间、任务条件与奖励档位",
+  },
+]);
+async function showSection(key, id) {
+  tab.value = tabs[0];
+  expanded.value[key] = true;
+  await nextTick();
+  const target = id && document.getElementById(`cycle-${key}-${id}`);
+  (target || document.getElementById(`progress-${key}`))?.scrollIntoView({
+    block: "center",
+  });
+  target?.focus({ preventScroll: true });
+}
 const tab = ref(tabs[0]);
 const query = ref("");
 const filters = ["全部状态", "未同步", "未达标", "待领取", "已托管", "需处理"];
@@ -675,7 +785,7 @@ watch([filter, query], () => {
 });
 const targets = computed(() =>
   selected.value.length
-    ? rows.value.filter((r) => selected.value.includes(r.id))
+    ? visible.value.filter((r) => selected.value.includes(r.id))
     : visible.value,
 );
 function selectVisible(e) {
@@ -706,6 +816,8 @@ function caption(r, g) {
 }
 function taskName(key) {
   const groups = {
+    rewards: "只领奖",
+    "overview-sync": "同步进度",
     weekly: "补领本周奖励",
     events: "补领活动奖励",
     "weekly-sync": "同步周任务",
@@ -756,9 +868,15 @@ watch(
   { immediate: true },
 );
 function confirmRun(list, mode) {
-  const chosen = list.filter((r) => !r.busy && !r.held && !r.blocked);
+  const chosen = list.filter(
+    (r) =>
+      !r.busy &&
+      !r.held &&
+      !r.blocked &&
+      (mode !== "rewards" || allowed(r.plan, mode)),
+  );
   if (!chosen.length)
-    return message.warning("没有空闲角色可执行，请检查前台连接或托管状态");
+    return message.warning("没有可执行的角色，请检查连接和计划中的领奖选项");
   const charges = chosen.filter((r) =>
     r.plan.spend.some(
       (k) => mode === "all" || mode === (k === "box" ? "7" : "4"),
@@ -767,6 +885,11 @@ function confirmRun(list, mode) {
   const doing = (id) =>
     mode === id || (mode === "all" && chosen.some((r) => allowed(r.plan, id)));
   const notice =
+    (mode === "rewards"
+      ? "只领取已启用的积分、宝箱、礼包、邮件和活动奖励，跳过战斗、抽奖和竞猜。"
+      : mode === "all"
+        ? "自动领取已启用的达标奖励。"
+        : "") +
     (doing("camp-attack")
       ? "将按角色设置进行篝火挑战，最多 10 次或 3 胜，本机角色用阵容 1。"
       : "") +
@@ -775,7 +898,7 @@ function confirmRun(list, mode) {
       : "");
   dialog.info({
     title: taskName(mode),
-    content: `将核对 ${chosen.length} 个角色（${chosen.map((r) => r.name).join("、")}），仅补未完成的次数或奖励。${notice}${mode === "13" ? "竞技场按当天免费 3 场补差。" : ""}${charges.length ? `包含已授权的道具消耗：${charges.map((r) => r.name).join("、")}。` : "不使用库存道具。"}${list.length > chosen.length ? "已跳过占用或未连接的角色。" : ""}${chosen.some((r) => !r.managed) ? "本机角色请保持此页打开。" : ""}`,
+    content: `将核对 ${chosen.length} 个角色（${chosen.map((r) => r.name).join("、")}），仅补未完成的次数或奖励。${notice}${mode === "13" ? "竞技场按当天免费 3 场补差。" : ""}${charges.length ? `包含已授权的道具消耗：${charges.map((r) => r.name).join("、")}。` : "不使用库存道具。"}${list.length > chosen.length ? "已跳过占用、等待连接或未启用的角色。" : ""}${chosen.some((r) => !r.managed) ? "本机角色请保持此页打开。" : ""}`,
     positiveText: "确认执行",
     negativeText: "取消",
     onPositiveClick: () => {
@@ -906,6 +1029,33 @@ function play(r) {
 .board {
   margin-top: 22px;
   overflow: hidden;
+}
+.presence {
+  margin: 12px 16px;
+}
+.progress-detail {
+  border-top: 1px solid var(--stroke);
+  scroll-margin-top: 80px;
+}
+.detail-heading {
+  display: grid;
+  width: 100%;
+  grid-template-columns: auto 1fr auto;
+  gap: 16px;
+  align-items: center;
+  padding: 18px 22px;
+  text-align: left;
+  font-size: 15px;
+}
+.detail-heading:hover {
+  background: var(--pond);
+}
+.detail-heading span {
+  font-size: 13px;
+  line-height: 1.6;
+}
+.detail-heading .expanded {
+  transform: rotate(180deg);
 }
 .board-head {
   padding: 0 22px;
@@ -1051,7 +1201,7 @@ function play(r) {
   gap: 9px;
 }
 .name {
-  max-width: 116px;
+  max-width: 164px;
   display: grid;
 }
 .name > * {

@@ -23,6 +23,12 @@ async function fixture({ autoOpen = true, refreshToken } = {}) {
     }
     disconnect() {}
     send() {}
+    async sendWithPromise() {
+      await this.receive({
+        cmd: "role_getroleinforesp",
+        getData: () => ({ role: { roleId: 123 } }),
+      });
+    }
     setMessageListener(listener) {
       this.receive = listener;
     }
@@ -313,4 +319,59 @@ test("background socket events update their own role without replacing the activ
   assert.equal(store.selectedTokenRoleInfo.role.name, "role-b");
   store.selectToken("role-a");
   assert.equal(store.selectedTokenRoleInfo.role.name, "background-role-a");
+});
+
+test("九个角色常驻，切号不抢连接，掉线各自重试五次后等一小时", async (t) => {
+  const { store, clients } = await connectedRole(t);
+  delete store.wsConnections["role-b"];
+  for (let i = 2; i < 9; i++)
+    store.addToken({
+      id: `role-${i}`,
+      name: `role-${i}`,
+      token: `synthetic-token-${i}`,
+    });
+  for (const role of store.gameTokens) await store.keepRoleOnline(role.id);
+  assert.equal(clients.length, 9);
+  for (const client of clients.slice(1)) client.onConnect();
+  store.selectToken("role-b");
+  for (const client of clients.slice(0, 2))
+    await client.onDisconnect({ code: 1006 });
+  store.selectToken("role-a");
+  await store.keepRoleOnline("role-a");
+  store.selectToken("role-8");
+  assert.equal(clients.length, 9);
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    assert.equal(store.reconnectState("role-a").attempt, attempt);
+    t.mock.timers.tick(15000);
+    await flush();
+    if (attempt === 1) {
+      assert.equal(clients.length, 11);
+      store.getWebSocketClient("role-b").onConnect();
+    }
+    await store.wsConnections["role-a"].client.onDisconnect({ code: 1006 });
+  }
+  assert.equal(store.reconnectState("role-a").cooldown, true);
+  assert.equal(store.getWebSocketStatus("role-b"), "connected");
+  t.mock.timers.tick(3599999);
+  await flush();
+  assert.equal(clients.length, 15);
+  t.mock.timers.tick(1);
+  await flush();
+  assert.equal(clients.length, 16);
+  clients.at(-1).onConnect();
+  await clients.at(-1).receive({
+    cmd: "role_getroleinforesp",
+    getData: () => ({ role: { name: "role-a" } }),
+  });
+  await clients.at(-1).onDisconnect({ code: 1006 });
+
+  assert.equal(store.reconnectState("role-a").attempt, 1);
+  await store.closeWebSocketConnectionAsync("role-a");
+  await store
+    .getWebSocketClient("role-b")
+    .onDisconnect({ code: 1000, reason: "异地登录" });
+  assert.equal(store.isKeptOnline("role-b"), false);
+  t.mock.timers.tick(3600000);
+  await flush();
+  assert.equal(clients.length, 16);
 });

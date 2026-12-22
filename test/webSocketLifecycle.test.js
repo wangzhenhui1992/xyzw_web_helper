@@ -155,3 +155,44 @@ for (const [file, name] of [
     assert.deepEqual(errors, []);
   });
 }
+
+test("本机竞技场的序号和命令名回执均保留业务错误码", async () => {
+  const { client, timers } = await createClient(
+    "xyzwWebSocket.js",
+    "XyzwWebSocketClient",
+  );
+  for (const reply of [{ resp: 1 }, { cmd: "arena_startarearesp" }]) {
+    const pending = client.sendWithPromise("arena_startarea");
+    client._handlePromiseResponse({ ...reply, code: 200160 });
+    await assert.rejects(
+      pending,
+      (error) => error.gameCode === 200160 && /模块未开启/.test(error.message),
+    );
+  }
+  assert.equal(timers.size, 0);
+});
+
+test("本机常驻心跳只读探测无回执的连接，清掉旧连接且仅报一次断线", async () => {
+  const { client, timers } = await createClient(
+    "xyzwWebSocket.js",
+    "XyzwWebSocketClient",
+  );
+  client.socket.close = () => {};
+  const socket = client.socket;
+  const closed = [];
+  client.onDisconnect = (event) => closed.push(event.code);
+  client.maintain = () => true;
+  client.lastReceived = Date.now() - 120001;
+  client.sendHeartbeat();
+  client.sendHeartbeat();
+  assert.equal(Object.keys(client.promises).length, 1);
+  assert.equal(
+    Object.values(client.promises)[0].originalCmd,
+    "role_getroleinfo",
+  );
+  for (const callback of [...timers.values()]) callback();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(client.socket, null);
+  client.dropUnresponsiveSocket(socket);
+  assert.deepEqual(closed, [1006]);
+});

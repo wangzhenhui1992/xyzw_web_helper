@@ -6,6 +6,21 @@ import { createScheduler } from "../automation/scheduler.js";
 import { gameDay, goals } from "../src/tasks/plan.js";
 import { seedGameRoles } from "./helpers/gameRoles.js";
 
+async function answerInitialRole(page) {
+  await page.evaluate(() => {
+    window.WebSocket.prototype.send = function () {
+      this.onmessage({
+        data: JSON.stringify({
+          cmd: "role_getroleinforesp",
+          seq: 1,
+          resp: 1,
+          body: { role: { roleId: 1001 } },
+        }),
+      });
+    };
+  });
+}
+
 test("今日进度与任务图鉴在窄屏和深色模式可用，查看不会触发游戏请求", async ({
   page,
 }) => {
@@ -123,6 +138,13 @@ test("真实后台配合模拟游戏，逐个角色授权，关闭页面后定�
     await expect(page.getByText("计划已保存")).toBeVisible();
     expect(scheduler.status().roles).toHaveLength(1);
     expect(scheduler.status().roles[0].plan.enabled).toBe(true);
+    await answerInitialRole(page);
+    await page.getByRole("button", { name: "全部上线" }).click();
+    await expect
+      .poll(() => scheduler.status().roles[0].plan.keepOnline)
+      .toBe(true);
+    await expect(page.getByText("在线 1 / 2", { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => window.__testWebSockets.created)).toBe(1);
     await page.close();
     scheduler.tick();
     await expect.poll(() => scheduler.status().roles[0].busy).toBe(false);
@@ -231,7 +253,12 @@ test("周任务按角色勾选补领和保存本周手动核对，活动页按�
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
   const button = (name) => page.getByRole("button", { name, exact: true });
-  await button("本周任务").click();
+  await expect(
+    page.getByRole("group", { name: "查看进度" }).getByRole("button"),
+  ).toHaveCount(2);
+  await expect(button("测试主号 查看本周进度")).toContainText("225 / 500");
+  await expect(button("测试主号 查看活动进度")).toContainText("1 待领");
+  await button("测试主号 查看本周进度").click();
   await expect(page.getByRole("table", { name: "本周任务进度" })).toBeVisible();
   await expect(button("测试主号 周活跃")).toContainText("225 分");
   await expect(button("测试主号 周活跃")).toContainText("领 200");
@@ -262,6 +289,14 @@ test("周任务按角色勾选补领和保存本周手动核对，活动页按�
   expect(selections).toEqual(
     ["weekly-sync", "weekly", "peach"].map((mode) => ({ id: "role-a", mode })),
   );
+  await expect(page.getByLabel("活动勾选 测试主号")).toBeChecked();
+  await button("只领奖").click();
+  await expect(page.getByText(/跳过战斗、抽奖和竞猜/)).toBeVisible();
+  await button("确认执行").click();
+  await expect
+    .poll(() => selections.at(-1))
+    .toEqual({ id: "role-a", mode: "rewards" });
+  await button("任务图鉴").click();
   await button("轮换周").click();
   await page.getByLabel("搜索图鉴").fill("宝箱达标周");
   const chest = page.locator("summary").filter({ hasText: "宝箱达标周" });
@@ -272,7 +307,7 @@ test("周任务按角色勾选补领和保存本周手动核对，活动页按�
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(390);
-  await button("本周任务").click();
+  await expect(button("本周任务")).toHaveAttribute("aria-expanded", "true");
   await expect(manual).toBeChecked();
   await page.getByRole("button", { name: "计划", exact: true }).first().click();
   await expect(page.getByLabel("周活跃宝箱", { exact: true })).toBeChecked();
@@ -352,8 +387,10 @@ test("功法和赛事可分角色授权，补领与挑战、选队分开确认�
   const btn = (name) => page.getByRole("button", { name, exact: true });
   await btn("限时活动").click();
   await btn("功法探索 · 篝火营地 · 竞猜").click();
-  await expect(page.locator(".schedule")).toContainText("第8期 决赛");
-  await expect(page.locator(".schedule")).toContainText("12-22 20:00 截止");
+  await expect(page.locator(".cycles .schedule")).toContainText("第8期 决赛");
+  await expect(page.locator(".cycles .schedule")).toContainText(
+    "12-22 20:00 截止",
+  );
   await expect(btn("测试主号 功法探索")).toContainText("基础容量已满");
   await expect(btn("测试主号 篝火营地挑战")).toContainText("挑战 2/10");
   await expect(btn("测试主号 盐山竞猜")).toContainText("未启用");
@@ -453,7 +490,9 @@ test("本机多号同步识别新建的连接，读取成功后逐个释放", as
   }, gameDay(Date.now()));
   await page.getByRole("button", { name: "同步进度" }).click();
   await expect
-    .poll(() => page.evaluate(() => window.__testWebSockets), { timeout: 5000 })
+    .poll(() => page.evaluate(() => window.__testWebSockets), {
+      timeout: 22000,
+    })
     .toEqual({
       created: 2,
       closed: 2,
@@ -500,7 +539,57 @@ test("今日进度按角色显示托管在线、重连序号和跨日冷却，�
   await expect(page.getByText("5 次失败 · 明天 00:40:00 再试")).toBeVisible();
   await expect(page.getByText("托管在线", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "同步进度" }).click();
-  await expect.poll(() => selected).toEqual([{ id: "role-c", mode: "sync" }]);
+  await expect
+    .poll(() => selected)
+    .toEqual([{ id: "role-c", mode: "overview-sync" }]);
   await page.getByRole("button", { name: "详情" }).nth(1).click();
   await expect(page.getByText(/后台会自动重连/)).toBeVisible();
+});
+
+test("Token 列表全部上线，切换到别的角色仍会独立重连，返回进度可下线", async ({
+  page,
+}) => {
+  await seedGameRoles(page);
+  await page.clock.install();
+  await page.goto("/tokens");
+  await expect(page.getByText("我的Token列表 (2个)")).toBeVisible();
+  await page.evaluate(() => {
+    const store = document
+      .querySelector("#app")
+      .__vue_app__.config.globalProperties.$pinia._s.get("tokens");
+    for (let i = 3; i <= 9; i++)
+      store.addToken({
+        id: `mock-${i}`,
+        name: `模拟角色${i}`,
+        server: "测试服",
+        token: `synthetic-token-role-${i}`,
+        wsUrl: "wss://game-test.invalid/ws",
+      });
+  });
+  await answerInitialRole(page);
+  const all = page.getByRole("button", { name: "全部上线", exact: true });
+  await all.click();
+  await expect(page.getByText("在线 9 / 9", { exact: true })).toBeVisible();
+  await all.click();
+  await page.getByRole("button", { name: "切换到 测试小号" }).click();
+  await page.evaluate(() => {
+    const store = document
+      .querySelector("#app")
+      .__vue_app__.config.globalProperties.$pinia._s.get("tokens");
+    const socket = store.getWebSocketClient("role-a").socket;
+    socket.readyState = WebSocket.CLOSED;
+    socket.onclose(new CloseEvent("close", { code: 1006 }));
+  });
+  const main = page.getByRole("button", { name: "切换到 测试主号" });
+  await expect(main).toContainText("等待重连");
+  await page.getByRole("link", { name: /今日进度/ }).click();
+  await expect(page.getByText("在线 8 / 9")).toBeVisible();
+  await expect(page.locator(".matrix")).toContainText("重连 · 1/5");
+  await page.clock.fastForward(15000);
+  await expect(page.getByText("在线 9 / 9")).toBeVisible();
+  expect(await page.evaluate(() => window.__testWebSockets.created)).toBe(10);
+  await page.getByRole("button", { name: "本机下线 (9)" }).click();
+  await expect(page.getByText("在线 0 / 9")).toBeVisible();
+  await page.clock.fastForward(60000);
+  expect(await page.evaluate(() => window.__testWebSockets.created)).toBe(10);
 });

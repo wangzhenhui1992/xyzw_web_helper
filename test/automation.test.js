@@ -89,7 +89,7 @@ function fixture() {
         role.statisticsTime["area:arena:last"] = dayStart + 1;
         role.statistics["area:arena:last"] =
           (role.statistics["area:arena:last"] || 0) + 1;
-        daily.complete[13] = 1;
+        if (daily.complete[13] !== -1) daily.complete[13] = 1;
       }
       return {};
     },
@@ -1543,4 +1543,146 @@ test("多个托管角色分批连接，排队时暂停的角色不会补连", as
       .length,
     5,
   );
+});
+
+test("竞技场断线前已核实其他日常积分和新达标的日周宝箱，中断项不再显示执行中", async () => {
+  const { session, daily, run, count } = fixture();
+  daily.dailyPoint = 15;
+  daily.weekPoint = 95;
+  const send = session.send;
+  let last;
+  session.send = async (cmd, args) => {
+    if (cmd === "arena_startarea") throw new Error("WebSocket 连接已关闭");
+    if (cmd === "task_claimdailypoint") {
+      daily.dailyPoint += 5;
+      daily.weekPoint += 5;
+    }
+    return send(cmd, args);
+  };
+  await assert.rejects(
+    run({
+      report: (_, results) => {
+        last = structuredClone(results);
+      },
+    }),
+    /断开|已关闭/,
+  );
+  assert.equal(daily.complete[2], -1);
+  assert.equal(count("task_claimdailyreward"), 1);
+  assert.equal(count("task_claimweekreward"), 1);
+  assert.equal(last["13"].status, "deferred");
+  assert.match(last["13"].note, /断开|已关闭/);
+  assert.ok(!Object.values(last).some((v) => v.status === "running"));
+});
+
+test("竞技场拒绝请求只跳过该项，继续后续免费领奖，原始错误消息不进入日志", async () => {
+  const { session, run, count } = fixture();
+  const send = session.send;
+  session.send = async (cmd, args) => {
+    if (cmd === "arena_getareatarget")
+      throw Object.assign(new Error("private-content"), { gameCode: 200160 });
+    return send(cmd, args);
+  };
+  const { results } = await run();
+  assert.match(results["13"].note, /200160/);
+  assert.doesNotMatch(JSON.stringify(results), /private-content/);
+  assert.equal(count("fight_startareaarena"), 0);
+  assert.equal(count("mail_claimallattachment"), 1);
+});
+
+test("只领奖自动领取积分和日周奖励，不发起战斗、消耗、竞猜或抽奖", async () => {
+  const { run, daily, calls, role } = fixture();
+  role.statistics["recruit:one:free"] = dayStart;
+  const plan = {
+    ...defaults(),
+    spend: ["box", "recruit"],
+    tasks: [
+      "2",
+      "4",
+      "13",
+      "points",
+      "weekly-points",
+      "camp-attack",
+      "apex-guess",
+      "gacha",
+      "mail",
+    ],
+  };
+  await run({ plan, mode: "rewards" });
+  assert.equal(daily.complete[1], -1);
+  assert.deepEqual(
+    calls.filter((c) => c.cmd !== "role_getroleinfo").map((c) => c.cmd),
+    [
+      "task_claimdailypoint",
+      "task_claimdailyreward",
+      "task_claimweekreward",
+      "mail_claimallattachment",
+    ],
+  );
+  await assert.rejects(
+    run({ mode: "rewards", plan: { ...defaults(), tasks: ["13"] } }),
+    /启用/,
+  );
+});
+
+test("九个已授权角色只保持在线，关闭计划不执行任务，掉线独立恢复", async (t) => {
+  const sessions = new Map();
+  let time = morning;
+  const s = createScheduler({
+    key: Buffer.alloc(32, 2),
+    path: ":memory:",
+    now: () => time,
+    transport: async (token) => {
+      const roleId = token.slice(-1);
+      const ended = Promise.withResolvers();
+      const link = {
+        closed: ended.promise,
+        close: ended.resolve,
+        async send(cmd) {
+          assert.equal(cmd, "role_getroleinfo");
+          return { role: { roleId } };
+        },
+      };
+      sessions.set(roleId, link);
+      return link;
+    },
+  });
+  t.after(() => s.close());
+  for (let i = 1; i <= 9; i++) {
+    const id = String(i);
+    await s.authorize({ ...credentials, id, token: credentials.token + i });
+    s.presence(id, true);
+  }
+  s.tick();
+  await setImmediate();
+  const online = () =>
+    s.status().roles.filter((r) => r.connection.state === "online").length;
+  assert.equal(online(), 9);
+  sessions.get("1").close();
+  sessions.get("2").close();
+  await setImmediate();
+  assert.equal(online(), 7);
+  time += 15000;
+  s.tick();
+  await setImmediate();
+  assert.equal(online(), 9);
+  s.presence("1", false);
+  s.tick();
+  await setImmediate();
+  assert.equal(online(), 8);
+  assert.equal(s.status().runs.length, 0);
+  assert.throws(() => s.presence("missing", true), /授权/);
+});
+
+test("竞技场首场达标立即收积分，第二场掉线不丢失首场奖励", async () => {
+  const { session, run, daily, count } = fixture();
+  const send = session.send;
+  session.send = async (cmd, params) => {
+    if (cmd === "arena_getareatarget" && count("fight_startareaarena") === 1)
+      throw new Error("WebSocket 连接已关闭");
+    return send(cmd, params);
+  };
+  await assert.rejects(run(), /关闭/);
+  assert.equal(daily.complete[13], -1);
+  assert.equal(count("fight_startareaarena"), 1);
 });

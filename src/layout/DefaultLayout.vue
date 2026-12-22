@@ -55,7 +55,7 @@
       <div class="today-ui pairing">
         <template v-if="session">
           <p>
-            已登录单用户后台。退出管理会话后，已开启的计划仍继续运行。要停止托管，请在角色计划中暂停或撤销授权。
+            已登录单用户后台。退出管理会话后，已开启的计划仍继续运行。要停止托管，请同时关闭定时执行和全天在线，或撤销授权。
           </p>
           <button class="btn" @click="logout">退出管理会话</button>
         </template>

@@ -51,6 +51,16 @@ const errorCodeMap = {
   2100010: "活动未开放",
 };
 
+function gameError(packet) {
+  const gameCode = Number(packet.code);
+  const gameReason = errorCodeMap[gameCode];
+  const description = gameReason || packet.hint || "未知错误";
+  return Object.assign(
+    new Error(`服务器错误: ${packet.code} - ${description}`),
+    { gameCode, gameReason },
+  );
+}
+
 // 事件节流定义表，根据实际需要调整命令和节流时间
 const CmdDebounceMap = {
   role_getroleinfo: 1000,
@@ -148,8 +158,16 @@ export class XyzwWebSocketClient {
     this.wireSeq = 0;
     this.ack = 0;
 
+    if (this.maintain?.()) {
+      this.openTimer = setTimeout(
+        () => this.dropUnresponsiveSocket(socket),
+        15000,
+      );
+    }
     socket.onopen = () => {
       if (this.socket !== socket) return;
+      clearTimeout(this.openTimer);
+      this.lastReceived = Date.now();
       wsLogger.info("连接成功");
       this.connected = true;
       // 启动心跳机制
@@ -161,6 +179,7 @@ export class XyzwWebSocketClient {
 
     socket.onmessage = (evt) => {
       if (this.socket !== socket) return;
+      this.lastReceived = Date.now();
       try {
         let packet;
         if (typeof evt.data === "string") {
@@ -510,6 +529,8 @@ export class XyzwWebSocketClient {
     if (!this.connected) {
       wsLogger.warn(`WebSocket 未连接，消息已入队: ${cmd}`);
       // 防止频繁重连
+      // Managed connections retry through the store, including after a missed heartbeat.
+      if (this.maintain?.()) return;
       if (!this.dialogStatus && !this.isReconnecting) {
         this.dialogStatus = true;
         wsLogger.info("自动触发重连...");
@@ -587,6 +608,24 @@ export class XyzwWebSocketClient {
   sendHeartbeat() {
     wsLogger.verbose("发送心跳消息");
     this.send("heart_beat", {}, { respKey: "_sys/ack" });
+    // ACK is one-way. After a quiet period, probe with a read only while idle.
+    if (
+      !this.maintain?.() ||
+      Date.now() - this.lastReceived < 120000 ||
+      Object.keys(this.promises).length
+    )
+      return;
+    const socket = this.socket;
+    const received = this.lastReceived;
+    this.sendWithPromise("role_getroleinfo", {}, 15000).catch(() => {
+      if (received === this.lastReceived && this.maintain?.())
+        this.dropUnresponsiveSocket(socket);
+    });
+  }
+  dropUnresponsiveSocket(socket) {
+    if (!socket || socket !== this.socket) return;
+    this.disconnect();
+    this.onDisconnect?.({ code: 1006, reason: "连接超时" });
   }
 
   /** 获取角色信息 */
@@ -774,13 +813,7 @@ export class XyzwWebSocketClient {
       if (packet.code === 0 || packet.code === undefined) {
         promiseData.resolve(responseBody || packet);
       } else {
-        // 获取错误描述
-        const errorDesc =
-          errorCodeMap[packet.code] || packet.hint || "未知错误";
-
-        promiseData.reject(
-          new Error(`服务器错误: ${packet.code} - ${errorDesc}`),
-        );
+        promiseData.reject(gameError(packet));
       }
       return;
     }
@@ -983,13 +1016,7 @@ export class XyzwWebSocketClient {
         if (packet.code === 0 || packet.code === undefined) {
           promiseData.resolve(responseBody || packet);
         } else {
-          // 获取错误描述
-          const errorDesc =
-            errorCodeMap[packet.code] || packet.hint || "未知错误";
-
-          promiseData.reject(
-            new Error(`服务器错误: ${packet.code} - ${errorDesc}`),
-          );
+          promiseData.reject(gameError(packet));
         }
         break;
       }
@@ -1014,6 +1041,7 @@ export class XyzwWebSocketClient {
   _clearTimers() {
     this.sendQueue.length = 0;
     for (const field of [
+      "openTimer",
       "heartbeatStartTimer",
       "reconnectTimer",
       "reconnectResetTimer",
