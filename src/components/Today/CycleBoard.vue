@@ -121,7 +121,7 @@
         {{ markedCount(row.id) }}/{{ checklist.length }}
       </h3>
       <p class="muted">
-        仅在本机记录此角色本周已核对事项，周一清空。勾选不会执行游戏操作。
+        按角色记录本周已核对事项，周一清空。勾选不会执行游戏操作。
       </p>
       <div class="tools checks">
         <label
@@ -140,8 +140,8 @@
   </div>
 </template>
 <script setup>
-import { useLocalStorage } from "@vueuse/core";
 import { computed } from "vue";
+import { useWorkspaceRef } from "@/persistence/store";
 import { catalog, cycleWindow } from "@/tasks/catalog";
 import { shortTime } from "@/tasks/contestTimes";
 import { cycleCell } from "@/tasks/cycleProgress";
@@ -244,7 +244,7 @@ const manualNames = {
   C16: "逐鹿盐山周胜场",
 };
 const manualId = computed(() => props.row.id);
-const marks = useLocalStorage("xyzw:week-checks:v1", { week: 0, items: [] });
+const marks = useWorkspaceRef("xyzw:week-checks:v1", { week: 0, items: [] });
 const checklist = computed(() =>
   catalog.filter((r) =>
     (weekly.value

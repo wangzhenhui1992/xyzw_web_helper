@@ -31,6 +31,21 @@
           </RouterLink>
         </nav>
         <div class="bar-end">
+          <button
+            v-if="databasePage"
+            class="server-link database-link"
+            @click="panel.open()"
+            aria-label="个人数据库"
+            :title="persistence.error || '个人数据库'"
+          >
+            {{
+              persistence.error
+                ? "未保存"
+                : persistence.pending
+                  ? "保存中…"
+                  : "个人数据库"
+            }}
+          </button>
           <button class="server-link" @click="show = true">
             <span class="lamp" :class="{ online: session && !unreachable }" />{{
               session ? (unreachable ? "连接异常" : "后台已连接") : "连接后台"
@@ -44,6 +59,7 @@
         </div>
       </div>
     </header>
+    <WorkspacePanel ref="panel" />
     <RouterView />
     <NModal
       v-model:show="show"
@@ -111,9 +127,17 @@ import { useMessage } from "naive-ui";
 import { computed, onMounted, onUnmounted, provide, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { useTheme } from "@/composables/useTheme";
+import {
+  databasePage,
+  flushWorkspace,
+  notifyLogout,
+  persistence,
+} from "@/persistence/store";
+import WorkspacePanel from "@/persistence/WorkspacePanel.vue";
 import { useTokenStore } from "@/stores/tokenStore";
 import { api, disconnect, foreground, secure, session } from "@/tasks/api";
 import "@/assets/styles/today.scss";
+const panel = ref();
 const route = useRoute();
 const store = useTokenStore();
 const message = useMessage();
@@ -184,12 +208,19 @@ async function login() {
 }
 async function logout() {
   try {
-    await api("logout");
+    await flushWorkspace();
   } catch {
-    message.warning("已退出本机，服务端会话将到期");
-  } finally {
-    disconnect();
+    return message.error("仍有未保存的数据，请导出或重试后退出");
+  }
+  try {
+    await api("logout");
     show.value = false;
+    if (databasePage) {
+      notifyLogout();
+      window.location.reload();
+    } else disconnect();
+  } catch {
+    message.error("未能确认退出，请恢复连接后重试");
   }
 }
 async function renew() {
@@ -349,6 +380,15 @@ nav a:hover {
     font-size: 14px;
     gap: 5px;
     padding: 0;
+  }
+}
+@media (max-width: 550px) {
+  .bar-end .database-link {
+    font-size: 12px;
+    padding-inline: 3px;
+  }
+  .bar-end {
+    gap: 4px;
   }
 }
 </style>

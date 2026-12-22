@@ -54,10 +54,13 @@
           </n-radio-group>
         </div>
 
-        <!-- One-click import from a backup / config file -->
         <div class="config-import-bar">
           <span class="config-import-tip">
-            已有备份文件？可直接导入账号与全部配置
+            {{
+              databasePage
+                ? "确认导入后，角色和登录凭据会加密存入数据库。"
+                : "当前为静态预览，刷新后不会保留新角色。"
+            }}
           </span>
           <n-upload
             :show-file-list="false"
@@ -763,6 +766,8 @@ import { useRouter } from "vue-router";
 import OnlineControls from "@/components/Today/OnlineControls.vue";
 import { useRoleOnline } from "@/composables/useRoleOnline";
 import useIndexedDB from "@/hooks/useIndexedDB";
+import { appStorage, databasePage, flushWorkspace } from "@/persistence/store";
+import { launchStorage } from "@/persistence/temporary";
 
 import { $emit } from "@/stores/events/index.ts";
 import { selectedTokenId, useTokenStore } from "@/stores/tokenStore";
@@ -820,11 +825,13 @@ const showEditModal = ref(false);
 
 const editFormRef = ref(null);
 const editingToken = ref(null);
-const importMethod = ref("manual");
+const importMethod = ref(
+  databasePage && !tokenStore.hasTokens ? "wxQrcode" : "manual",
+);
 const refreshingTokens = ref(new Set());
 const connectingTokens = ref(new Set());
-// 从localStorage读取上次的视图模式，默认为列表视图
-const viewMode = ref(localStorage.getItem("tokenViewMode") || "list");
+// 从工作台读取上次的视图模式，默认为列表视图
+const viewMode = ref(appStorage.getItem("tokenViewMode") || "list");
 const dragIndex = ref(null);
 const multiGameSelectedTokenIds = ref(new Set());
 const isOpeningMultiGame = ref(false);
@@ -833,13 +840,13 @@ const isOpeningMultiGame = ref(false);
 const editingRemark = ref(null); // 当前正在编辑备注的tokenId
 const tempRemarks = ref({}); // 临时保存编辑中的备注内容
 
-// 监听视图模式变化，保存到localStorage
+// 监听视图模式变化，保存到工作台
 watch(viewMode, (newViewMode) => {
-  localStorage.setItem("tokenViewMode", newViewMode);
+  appStorage.setItem("tokenViewMode", newViewMode);
 });
 
-// 排序状态管理 - 从localStorage读取上次的排序设置
-const savedSortConfig = localStorage.getItem("tokenSortConfig");
+// 排序状态管理 - 从工作台读取上次的排序设置
+const savedSortConfig = appStorage.getItem("tokenSortConfig");
 const sortConfig = ref(
   savedSortConfig
     ? JSON.parse(savedSortConfig)
@@ -941,8 +948,8 @@ const toggleSort = (field) => {
     sortConfig.value.direction = "asc";
   }
 
-  // 保存排序设置到localStorage
-  localStorage.setItem("tokenSortConfig", JSON.stringify(sortConfig.value));
+  // 保存排序设置到工作台
+  appStorage.setItem("tokenSortConfig", JSON.stringify(sortConfig.value));
 };
 
 // 获取排序图标
@@ -981,7 +988,7 @@ const handleDrop = (index, event) => {
   // 切换到手动排序模式，防止自动排序打乱顺序
   sortConfig.value.field = "manual";
   // 保存排序设置
-  localStorage.setItem("tokenSortConfig", JSON.stringify(sortConfig.value));
+  appStorage.setItem("tokenSortConfig", JSON.stringify(sortConfig.value));
 
   dragIndex.value = null;
   message.success("Token 顺序已更新");
@@ -1113,7 +1120,6 @@ const refreshToken = async (token) => {
         if (usedOldKey) {
           await storeArrayBuffer(token.id, userToken);
           await deleteArrayBuffer(token.name);
-          console.log("已迁移IndexedDB数据:", token.name, "->", token.id);
         }
         message.success("Token刷新成功");
       }
@@ -1669,7 +1675,7 @@ const handleImportConfigFile = ({ file }) => {
       dialog.warning({
         title: "恢复配置",
         content:
-          "检测到全量备份文件。覆盖模式会先清空当前浏览器的数据再写入备份；合并模式只补充本地不存在的条目。",
+          "检测到全量备份文件。合并只补充新记录，覆盖会替换数据库中的全部个人资料与配置。两种方式均不改变托管计划。",
         positiveText: "覆盖",
         negativeText: "合并",
         onPositiveClick: () => runFullBackupRestore(data, "replace"),
@@ -1712,8 +1718,8 @@ const runFullBackupRestore = async (data, mode) => {
       .map(([name, count]) => `${name} ${count} 条`)
       .join("，");
     message.success(
-      `恢复完成：localStorage ${result.localStorageKeys} 项${
-        idbSummary ? `，IndexedDB ${idbSummary}` : ""
+      `恢复完成，工作台配置 ${result.localStorageKeys} 项${
+        idbSummary ? `，凭据 ${idbSummary}` : ""
       }。页面将刷新以生效`,
     );
     window.setTimeout(() => window.location.reload(), 800);
@@ -1758,7 +1764,7 @@ const importBatchConfig = (data) => {
 
     // Scheduled tasks: append only the ones not present locally.
     const existingTasks = JSON.parse(
-      localStorage.getItem("scheduledTasks") || "[]",
+      appStorage.getItem("scheduledTasks") || "[]",
     );
     const existingTaskIds = new Set(existingTasks.map((t) => t.id));
     data.scheduledTasks.forEach((task) => {
@@ -1767,17 +1773,17 @@ const importBatchConfig = (data) => {
         importedTasks++;
       }
     });
-    localStorage.setItem("scheduledTasks", JSON.stringify(existingTasks));
+    appStorage.setItem("scheduledTasks", JSON.stringify(existingTasks));
 
     // Batch settings and per-account daily settings (overwrite if present).
     if (data.batchSettings) {
-      localStorage.setItem("batchSettings", JSON.stringify(data.batchSettings));
+      appStorage.setItem("batchSettings", JSON.stringify(data.batchSettings));
     }
 
     if (Array.isArray(data.tokenSettings)) {
       data.tokenSettings.forEach((item) => {
         if (item.tokenId && item.settings) {
-          localStorage.setItem(
+          appStorage.setItem(
             `daily-settings:${item.tokenId}`,
             JSON.stringify(item.settings),
           );
@@ -1992,8 +1998,8 @@ async function openSelectedGames() {
     const { launch, failures } = await prepareMultiGameLaunch({
       tokens: tokensToOpen,
       getArrayBuffer,
-      localStorage: window.localStorage,
-      sessionStorage: window.sessionStorage,
+      localStorage: launchStorage,
+      sessionStorage: launchStorage,
     });
 
     if (launch.sessions.length === 0) {
@@ -2019,22 +2025,22 @@ const openGame = async () => {
     message.warning("请先选择一个Token");
     return;
   }
-  // 从 IndexedDB 获取 BIN 数据，同步到 localStorage
+  // 读取当前角色的 BIN，仅在本次启动中传给游戏窗口
   const binData = await getArrayBuffer(token.id);
   if (!binData) {
     message.error("未找到该Token的BIN数据");
     return;
   }
-  // 转换为 lx 格式后存入 localStorage
+  // 转换为 lx 格式供游戏使用
   const converted = convertBinToLx(binData);
   const hex = Array.from(converted)
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
-  localStorage.setItem(`bin_data_${token.id}`, hex);
-  localStorage.setItem("current_bin_id", token.id);
+  launchStorage.setItem(`bin_data_${token.id}`, hex);
+  launchStorage.setItem("current_bin_id", token.id);
   let binList = [];
   try {
-    binList = JSON.parse(localStorage.getItem("bin_file_list") || "[]");
+    binList = JSON.parse(launchStorage.getItem("bin_file_list") || "[]");
   } catch (e) {}
   if (!binList.find((i) => i.id === token.id)) {
     binList.push({
@@ -2044,7 +2050,7 @@ const openGame = async () => {
       size: `${(binData.byteLength / 1024).toFixed(1)} KB`,
       order: binList.length,
     });
-    localStorage.setItem("bin_file_list", JSON.stringify(binList));
+    launchStorage.setItem("bin_file_list", JSON.stringify(binList));
   }
   router.push("/game");
 };
@@ -2062,6 +2068,23 @@ const startTaskManagement = (token) => {
 const handleUrlParams = async () => {
   // 检查是否通过URL传递了token参数
   if (props.token || props.api) {
+    if (databasePage) {
+      const confirmed = await new Promise((resolve) => {
+        dialog.warning({
+          title: "从链接导入角色",
+          content:
+            "链接中的登录资料会加密保存到个人数据库。只导入自己信任的链接。",
+          positiveText: "确认导入角色",
+          negativeText: "取消",
+          onPositiveClick: () => resolve(true),
+          onNegativeClick: () => resolve(false),
+          onClose: () => resolve(false),
+          maskClosable: false,
+          closeOnEsc: false,
+        });
+      });
+      if (!confirmed) return router.replace("/tokens");
+    }
     try {
       isImporting.value = true;
       let tokenResult = null;
@@ -2119,6 +2142,7 @@ const handleUrlParams = async () => {
       }
 
       if (tokenResult && tokenResult.success) {
+        await flushWorkspace();
         message.success(`Token "${tokenResult.tokenName}" 导入成功！`);
 
         // 合并页面内直接选择角色，独立入口保留原有控制台跳转。
@@ -2934,6 +2958,43 @@ onUnmounted(() => {
 
 [data-theme="dark"] .token-card {
   background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+}
+@media (max-width: 760px) {
+  .config-import-bar {
+    flex-wrap: nowrap;
+    gap: 8px;
+    padding: 4px 0;
+    margin: 0;
+    background: transparent;
+    border: none;
+    :deep(.n-upload) {
+      width: auto;
+      flex: none;
+    }
+  }
+  .card-header .import-method-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-auto-rows: 30px;
+    height: auto;
+    align-items: stretch;
+    gap: 6px;
+    width: 100%;
+    margin-top: 0;
+    :deep(.n-radio-group__splitor) {
+      display: none;
+    }
+    :deep(.n-radio-button) {
+      padding: 0 2px;
+      height: 30px;
+      line-height: 30px;
+      box-shadow: inset 0 0 0 1px var(--border-light);
+      font-size: 12px;
+      text-align: center;
+      border-radius: 5px;
+      justify-content: center;
+    }
+  }
 }
 </style>
 

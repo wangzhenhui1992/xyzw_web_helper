@@ -1,33 +1,29 @@
 import { ref } from "vue";
 
-const storageKey = "xyzw-admin-session";
-const remembered = "xyzw-managed-ids";
-const trustedKey = "xyzw-trusted-device";
+import { databasePage, persistence } from "../persistence/store.js";
+const remembered = new Set();
 export const secure =
   window.isSecureContext &&
   (location.protocol === "https:" ||
     ["127.0.0.1", "localhost"].includes(location.hostname));
-// This flag only requests a status check. Authorization always requires the
-// server-verified HttpOnly cookie, never a key in browser storage.
-export const session = ref(
-  secure &&
-    (sessionStorage.getItem(storageKey) === "connected" ||
-      localStorage.getItem(trustedKey) === "yes"),
-);
+// The database service checks its HttpOnly cookie on every page load.
+export const session = ref(false);
 export function disconnect() {
-  localStorage.removeItem(trustedKey);
-  sessionStorage.removeItem(storageKey);
   session.value = false;
+  if (databasePage && persistence.connected)
+    window.dispatchEvent(new Event("workspace-lock"));
 }
-export async function api(action, data = {}) {
+export async function api(action, data = {}, closing = false) {
   if (!secure) throw new Error("请通过 HTTPS 或本机 SSH 隧道连接");
+  const body = JSON.stringify(data);
   const res = await fetch(`/api/automation/${action}`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "X-XYZW": "1",
     },
-    body: JSON.stringify(data),
+    body,
+    keepalive: closing && new Blob([body]).size <= 60000,
     redirect: "error",
     cache: "no-store",
     signal: AbortSignal.timeout(40000),
@@ -37,27 +33,19 @@ export async function api(action, data = {}) {
   const payload = await res.json();
   if (!res.ok) {
     if (res.status === 401) disconnect();
-    throw new Error(payload.error || "服务请求失败");
+    throw Object.assign(new Error(payload.error || "服务请求失败"), {
+      status: res.status,
+    });
   }
-  if (action === "login") {
-    sessionStorage.setItem(storageKey, "connected");
-    if (data.remember === true) localStorage.setItem(trustedKey, "yes");
-    else localStorage.removeItem(trustedKey);
-    session.value = true;
+  if (action === "login" || action === "workspace") session.value = true;
+  if (action === "status") {
+    remembered.clear();
+    for (const row of payload.roles) remembered.add(row.id);
   }
-  if (action === "status")
-    localStorage.setItem(
-      remembered,
-      JSON.stringify(payload.roles.map((r) => r.id)),
-    );
   return payload;
 }
 export function knownRole(id) {
-  try {
-    return JSON.parse(localStorage.getItem(remembered) || "[]").includes(id);
-  } catch {
-    return false;
-  }
+  return remembered.has(id);
 }
 export async function foreground(id) {
   if (!session.value && !knownRole(id)) return;
@@ -65,7 +53,7 @@ export async function foreground(id) {
   await api("hold", { id });
 }
 
-// Use an explicit allowlist. QR import records also contain local-only data.
+// Use an explicit allowlist. QR records include credentials the scheduler does not need.
 export async function authorizeRole(store, token, startFree = false) {
   if (!secure || !session.value) throw new Error("请先在安全入口验证设备");
   if (!token) throw new Error("请先导入本机角色");

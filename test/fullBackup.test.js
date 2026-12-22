@@ -1,41 +1,22 @@
 import assert from "node:assert/strict";
-import { after, beforeEach, test } from "node:test";
-import { IDBFactory } from "fake-indexeddb";
+import { Buffer } from "node:buffer";
+import { afterEach, beforeEach, test } from "node:test";
+import { createScheduler } from "../automation/scheduler.js";
+import { base64ToAb, encodeValue } from "../src/persistence/codec.js";
+import {
+  appStorage,
+  flushWorkspace,
+  initializeWorkspace,
+  persistence,
+  snapshot,
+  useWorkspaceRef,
+} from "../src/persistence/store.js";
 import {
   collectFullBackup,
   restoreFullBackup,
+  snapshotFromBackup,
 } from "../src/utils/fullBackup.js";
-
-const originalStorage = globalThis.localStorage;
-const originalIndexedDB = globalThis.indexedDB;
-
-function createStorage(entries = {}, quota = Infinity) {
-  const values = new Map(Object.entries(entries));
-  return {
-    get length() {
-      return values.size;
-    },
-    key(index) {
-      return [...values.keys()][index] ?? null;
-    },
-    getItem(key) {
-      return values.get(key) ?? null;
-    },
-    removeItem(key) {
-      values.delete(key);
-    },
-    setItem(key, value) {
-      const next = new Map(values).set(key, String(value));
-      const size = [...next].reduce(
-        (total, [name, raw]) => total + name.length + raw.length,
-        0,
-      );
-      if (size > quota)
-        throw new DOMException("Storage is full", "QuotaExceededError");
-      values.set(key, String(value));
-    },
-  };
-}
+import { getAllGameTokens, getUserToken } from "../src/utils/tokenDb.js";
 
 function backup(localStorage = {}, indexedDB = {}) {
   return {
@@ -47,237 +28,226 @@ function backup(localStorage = {}, indexedDB = {}) {
   };
 }
 
-async function openDatabase(name) {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(name, 1);
-    request.onupgradeneeded = () => {
-      const db = request.result;
-      if (name === "xyzw") db.createObjectStore("tokens", { keyPath: "id" });
-      else {
-        db.createObjectStore("kv", { keyPath: "key" });
-        db.createObjectStore("gameTokens", { keyPath: "roleId" });
-      }
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-}
-
-async function seedDatabase(name, stores) {
-  const db = await openDatabase(name);
-  try {
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction(Object.keys(stores), "readwrite");
-      for (const [store, records] of Object.entries(stores)) {
-        for (const record of records) tx.objectStore(store).put(record);
-      }
-      tx.oncomplete = resolve;
-      tx.onabort = () => reject(tx.error);
-    });
-  } finally {
-    db.close();
-  }
-}
-
-async function readStore(name, storeName) {
-  const db = await openDatabase(name);
-  try {
-    return await new Promise((resolve, reject) => {
-      const request = db.transaction(storeName).objectStore(storeName).getAll();
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
-  } finally {
-    db.close();
-  }
-}
-
+let scheduler;
+let db;
+const bind = () => initializeWorkspace(db.read(), db.write);
+const role = { id: "example", name: "测试", token: "synthetic-only" };
+const credential = (id, values) =>
+  encodeValue({ id, data: new Uint8Array(values).buffer });
+const json = (key) => JSON.parse(appStorage.getItem(key));
 beforeEach(() => {
-  globalThis.localStorage = createStorage();
-  globalThis.indexedDB = new IDBFactory();
+  scheduler = createScheduler({ path: ":memory:", key: Buffer.alloc(32, 6) });
+  db = scheduler.workspace;
+  bind();
+});
+afterEach(() => {
+  initializeWorkspace([]);
+  scheduler.close();
 });
 
-after(() => {
-  globalThis.localStorage = originalStorage;
-  globalThis.indexedDB = originalIndexedDB;
-});
-
-test("failed replace frees incoming values before restoring original storage", async () => {
-  const original = { first: "1234567890", other: "1234567890" };
-  globalThis.localStorage = createStorage(original, 30);
-  await assert.rejects(
-    restoreFullBackup(
-      backup({ n: "12345678901234567890", next: "1234567890" }),
-    ),
-    { name: "QuotaExceededError" },
-  );
-  assert.equal(localStorage.getItem("first"), original.first);
-  assert.equal(localStorage.getItem("other"), original.other);
-  assert.equal(localStorage.getItem("n"), null);
-});
-
-test("credential database open errors reject without replacing local settings", async () => {
-  localStorage.setItem("gameTokens", "old accounts");
-  globalThis.indexedDB = {
-    open() {
-      throw new DOMException("Database unavailable", "UnknownError");
-    },
-  };
-  await assert.rejects(
-    restoreFullBackup(
-      backup({ gameTokens: "new accounts" }, { xyzw: { tokens: [] } }),
-    ),
-    /Database unavailable/,
-  );
-  assert.equal(localStorage.getItem("gameTokens"), "old accounts");
-});
-
-test("full export rejects when credential databases cannot be read", async () => {
-  localStorage.setItem(
-    "gameTokens",
-    JSON.stringify([{ id: "bin", importMethod: "bin" }]),
-  );
-  globalThis.indexedDB = {
-    open() {
-      throw new DOMException("Database unavailable", "UnknownError");
-    },
-  };
-  await assert.rejects(collectFullBackup(), /Database unavailable/);
-});
-
-test("a failed database write rolls back already restored credential stores", async () => {
-  await seedDatabase("xyzw", { tokens: [{ id: "old-bin", data: "original" }] });
-  await seedDatabase("xyzw_token_db", {
-    kv: [{ key: "userToken", value: "old-user" }],
-    gameTokens: [{ roleId: "old-role", lastUsed: "2020-01-01" }],
+test("v1 round trip preserves BIN bytes, typed subarrays, device preferences and legacy credentials", async () => {
+  const bytes = new Uint8Array([9, 3, 7, 12]);
+  const record = encodeValue({
+    id: role.id,
+    data: bytes.buffer,
+    view: bytes.subarray(1, 3),
+    createdAt: new Date(0),
   });
-  localStorage.setItem("config", "original");
-  await assert.rejects(
-    restoreFullBackup(
-      backup(
-        { config: "incoming" },
-        {
-          xyzw: { tokens: [{ id: "new-bin", data: "incoming" }] },
-          xyzw_token_db: {
-            kv: [],
-            gameTokens: [{ invalid: "missing roleId" }],
-          },
-        },
-      ),
-    ),
-    { name: "DataError" },
-  );
-  assert.deepEqual(await readStore("xyzw", "tokens"), [
-    { id: "old-bin", data: "original" },
-  ]);
-  assert.deepEqual(await readStore("xyzw_token_db", "kv"), [
-    { key: "userToken", value: "old-user" },
-  ]);
-  assert.deepEqual(await readStore("xyzw_token_db", "gameTokens"), [
-    { roleId: "old-role", lastUsed: "2020-01-01" },
-  ]);
-  assert.equal(localStorage.getItem("config"), "original");
-});
-
-test("a localStorage quota failure also rolls back restored BIN credentials", async () => {
-  await seedDatabase("xyzw", { tokens: [{ id: "original" }] });
-  globalThis.localStorage = createStorage({ config: "old" }, 10);
-  await assert.rejects(
-    restoreFullBackup(
-      backup(
-        { config: "too large to fit" },
-        { xyzw: { tokens: [{ id: "incoming" }] } },
-      ),
-    ),
-    { name: "QuotaExceededError" },
-  );
-  assert.equal(localStorage.getItem("config"), "old");
-  assert.deepEqual(await readStore("xyzw", "tokens"), [{ id: "original" }]);
-});
-
-test("replace clears stores represented by empty arrays", async () => {
-  await seedDatabase("xyzw", { tokens: [{ id: "old-bin" }] });
-  await seedDatabase("xyzw_token_db", {
-    kv: [{ key: "userToken", value: "old-user" }],
-    gameTokens: [{ roleId: "old-role" }],
-  });
-  await restoreFullBackup(
+  const start = Date.now();
+  const result = await restoreFullBackup(
     backup(
-      {},
-      { xyzw: { tokens: [] }, xyzw_token_db: { kv: [], gameTokens: [] } },
-    ),
-  );
-  assert.deepEqual(await readStore("xyzw", "tokens"), []);
-  assert.deepEqual(await readStore("xyzw_token_db", "kv"), []);
-  assert.deepEqual(await readStore("xyzw_token_db", "gameTokens"), []);
-});
-
-test("merge unions account memberships while keeping local group metadata", async () => {
-  localStorage.setItem(
-    "tokenGroups",
-    JSON.stringify([{ id: "group", name: "Local", tokenIds: ["t1"] }]),
-  );
-  await restoreFullBackup(
-    backup({
-      tokenGroups: JSON.stringify([
-        { id: "group", name: "Incoming", tokenIds: ["t1", "t2"] },
-      ]),
-    }),
-    "merge",
-  );
-  assert.deepEqual(JSON.parse(localStorage.getItem("tokenGroups")), [
-    { id: "group", name: "Local", tokenIds: ["t1", "t2"] },
-  ]);
-});
-
-test("full backups round-trip binary credentials and refresh restored token age", async () => {
-  const bytes = new Uint8Array([0, 255, 3, 17]);
-  const createdAt = new Date("2020-01-01T00:00:00Z");
-  await seedDatabase("xyzw", {
-    tokens: [
-      { id: "bin", data: bytes.buffer, createdAt, view: bytes.subarray(1, 3) },
-    ],
-  });
-  await seedDatabase("xyzw_token_db", {
-    gameTokens: [{ roleId: "role", lastUsed: createdAt.toISOString() }],
-  });
-  localStorage.setItem(
-    "gameTokens",
-    JSON.stringify([{ id: "token", lastUsed: createdAt.toISOString() }]),
-  );
-  const exported = JSON.parse(JSON.stringify(await collectFullBackup()));
-  const restoredAt = Date.now();
-  await restoreFullBackup(exported);
-  const [credential] = await readStore("xyzw", "tokens");
-  assert.deepEqual(new Uint8Array(credential.data), bytes);
-  assert.deepEqual(credential.view, bytes.subarray(1, 3));
-  assert.deepEqual(credential.createdAt, createdAt);
-  const [token] = await readStore("xyzw_token_db", "gameTokens");
-  assert.ok(Date.parse(token.lastUsed) >= restoredAt);
-  assert.ok(
-    Date.parse(JSON.parse(localStorage.getItem("gameTokens"))[0].lastUsed) >=
-      restoredAt,
-  );
-});
-
-test("merge keeps existing credential rows and adds only missing keys", async () => {
-  await seedDatabase("xyzw", { tokens: [{ id: "existing", data: "local" }] });
-  await restoreFullBackup(
-    backup(
-      {},
       {
-        xyzw: {
-          tokens: [
-            { id: "existing", data: "incoming" },
-            { id: "new", data: "new" },
-          ],
+        gameTokens: JSON.stringify([role]),
+        theme: "dark",
+        "daily-settings:example": "{}",
+        unrelated: "other site",
+        ws_connection_example: "tab",
+      },
+      {
+        xyzw: { tokens: [record] },
+        xyzw_token_db: {
+          kv: [{ key: "userToken", value: "fixture" }],
+          gameTokens: [{ roleId: 123, token: "synthetic" }],
         },
       },
     ),
-    "merge",
   );
-  assert.deepEqual(await readStore("xyzw", "tokens"), [
-    { id: "existing", data: "local" },
-    { id: "new", data: "new" },
+  assert.equal(result.indexedDB["xyzw.tokens"], 1);
+  bind();
+  const out = await collectFullBackup();
+  assert.deepEqual(Object.keys(out.localStorage).sort(), [
+    "daily-settings:example",
+    "gameTokens",
+    "theme",
   ]);
+  assert.equal(await getUserToken(), "fixture");
+  assert(Date.parse((await getAllGameTokens())[123].lastUsed) >= start);
+  assert(Date.parse(json("gameTokens")[0].lastUsed) >= start);
+  const [saved] = out.indexedDB.xyzw.tokens;
+  assert.deepEqual(new Uint8Array(base64ToAb(saved.data.b64)), bytes);
+  assert.deepEqual(
+    new Uint8Array(base64ToAb(saved.view.b64)),
+    bytes.subarray(1, 3),
+  );
+  assert.deepEqual(saved.createdAt, record.createdAt);
+  assert.deepEqual(
+    snapshotFromBackup(JSON.parse(JSON.stringify(out))),
+    snapshot(),
+  );
+  assert.equal(scheduler.status().roles.length, 0);
+});
+
+test("merge keeps existing credentials and group metadata, unions memberships and weekly checks", async () => {
+  const make = (id, items) =>
+    backup(
+      {
+        gameTokens: JSON.stringify([
+          { ...role, token: id },
+          { ...role, id },
+        ]),
+        tokenGroups: JSON.stringify([{ id: "g", name: id, tokenIds: [id] }]),
+        "xyzw:week-checks:v1": JSON.stringify({ week: 123, items }),
+      },
+      { xyzw: { tokens: [credential(role.id, items), credential(id, items)] } },
+    );
+  await restoreFullBackup(make("first", [1]));
+  await restoreFullBackup(make("second", [2]));
+  bind();
+  assert.equal(json("gameTokens")[0].token, "first");
+  assert.equal(json("gameTokens").length, 3);
+  assert.deepEqual(json("tokenGroups"), [
+    { id: "g", name: "first", tokenIds: ["first", "second"] },
+  ]);
+  assert.deepEqual(json("xyzw:week-checks:v1").items, [1, 2]);
+  assert.equal(
+    json("bin:example").data.b64,
+    credential("example", [1]).data.b64,
+  );
+  assert.equal((await collectFullBackup()).indexedDB.xyzw.tokens.length, 3);
+});
+test("replace clears absent settings and empty credential stores together", async () => {
+  await restoreFullBackup(
+    backup(
+      { gameTokens: JSON.stringify([role]) },
+      { xyzw: { tokens: [credential("example", [1])] } },
+    ),
+  );
+  await restoreFullBackup(
+    backup({ theme: "light" }, { xyzw: { tokens: [] } }),
+    "replace",
+  );
+  bind();
+  assert.deepEqual([...snapshot()], [["theme", "light"]]);
+  assert.equal(db.read().filter((r) => r.value === null).length, 2);
+});
+test("empty, unrelated, duplicate and damaged backups never replace the database", async () => {
+  await restoreFullBackup(backup({ theme: "dark" }));
+  for (const invalid of [
+    {},
+    backup({ unrelated: "hidden" }),
+    backup({ gameTokens: "bad" }),
+    backup({ gameTokens: JSON.stringify([role, role]) }),
+    backup({ theme: "light" }, { xyzw: { tokens: [{ id: "no-data" }] } }),
+    backup(
+      { theme: "light" },
+      { xyzw_token_db: { gameTokens: [{ name: "no-id" }] } },
+    ),
+  ]) {
+    await assert.rejects(restoreFullBackup(invalid, "replace"));
+    assert.equal(appStorage.getItem("theme"), "dark");
+  }
+  bind();
+  assert.deepEqual([...snapshot()], [["theme", "dark"]]);
+});
+test("rejected restore and stale revisions cannot overwrite another device or mutate the current view", async () => {
+  await restoreFullBackup(backup({ theme: "dark" }));
+  db.write([{ key: "theme", value: "light", revision: 1 }]);
+  await assert.rejects(
+    restoreFullBackup(
+      backup({ theme: "auto", batchSettings: "{}" }),
+      "replace",
+    ),
+    /其他设备/,
+  );
+  assert.deepEqual([...snapshot()], [["theme", "dark"]]);
+  bind();
+  assert.deepEqual([...snapshot()], [["theme", "light"]]);
+  initializeWorkspace(db.read(), () => {
+    throw new Error("offline");
+  });
+  await assert.rejects(
+    restoreFullBackup(backup({ theme: "auto" }), "replace"),
+    /offline/,
+  );
+  assert.deepEqual([...snapshot()], [["theme", "light"]]);
+});
+test("failed save keeps unsaved values in memory for export or retry, including a dropped acknowledgement", async () => {
+  let fail = true;
+  initializeWorkspace([], (changes) => {
+    const response = db.write(changes);
+    if (fail) throw new Error("lost acknowledgement");
+    return response;
+  });
+  const roles = useWorkspaceRef("gameTokens", []);
+  roles.value.push(role);
+  await assert.rejects(flushWorkspace(), /lost/);
+  assert.equal(persistence.pending, 1);
+  assert.match(persistence.error, /未确认/);
+  assert.equal(
+    (await collectFullBackup()).localStorage.gameTokens,
+    JSON.stringify([role]),
+  );
+  fail = false;
+  await flushWorkspace();
+  assert.equal(persistence.pending, 0);
+  assert.equal(persistence.error, "");
+  assert.equal(db.read()[0].revision, 1);
+});
+test("changes during a pending write are drained in order with the confirmed revision", async () => {
+  let release;
+  const waiting = new Promise((resolve) => {
+    release = resolve;
+  });
+  initializeWorkspace([], async (changes) => {
+    await waiting;
+    return db.write(changes);
+  });
+  appStorage.setItem("theme", "dark");
+  const saving = flushWorkspace();
+  appStorage.setItem("theme", "light");
+  release();
+  await saving;
+  assert.deepEqual(db.read(), [{ key: "theme", value: "light", revision: 2 }]);
+  assert.equal(persistence.pending, 0);
+});
+test("a stale tab keeps a conflict visible and cannot resurrect a deleted key", async () => {
+  await restoreFullBackup(backup({ theme: "dark" }));
+  db.write([{ key: "theme", value: null, revision: 1 }]);
+  initializeWorkspace(
+    [{ key: "theme", value: "dark", revision: 1 }],
+    (changes) => {
+      try {
+        return db.write(changes);
+      } catch (e) {
+        throw Object.assign(e, { status: 409 });
+      }
+    },
+  );
+  appStorage.setItem("theme", "light");
+  await assert.rejects(flushWorkspace(), /其他设备/);
+  assert.equal(persistence.conflict, true);
+  assert.equal(persistence.pending, 1);
+  assert.equal(db.read()[0].value, null);
+});
+test("static preview stays ephemeral and refuses restore without a database", async () => {
+  initializeWorkspace([]);
+  appStorage.setItem("theme", "dark");
+  await flushWorkspace();
+  await assert.rejects(
+    restoreFullBackup(backup({ theme: "light" })),
+    /数据库入口/,
+  );
+  assert.deepEqual(db.read(), []);
+  initializeWorkspace([]);
+  assert.equal(appStorage.getItem("theme"), null);
 });

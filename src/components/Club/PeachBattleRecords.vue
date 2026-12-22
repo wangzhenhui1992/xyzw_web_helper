@@ -1276,10 +1276,11 @@
 
 <script setup>
 import { Copy, DocumentText, Refresh } from "@vicons/ionicons5";
-
 import html2canvas from "html2canvas";
+
 import { NRadioButton, NRadioGroup, useMessage } from "naive-ui";
 import { onMounted, ref, watch } from "vue";
+import { appStorage } from "@/persistence/store";
 import { useTokenStore } from "@/stores/tokenStore";
 import { isSameGameValue } from "@/utils/gameValue.js";
 
@@ -1318,11 +1319,11 @@ const getLastSunday = () => {
 };
 
 const currentStyle = ref(
-  localStorage.getItem("peach_battle_records_style") || "default",
+  appStorage.getItem("peach_battle_records_style") || "default",
 );
 
 watch(currentStyle, (newStyle) => {
-  localStorage.setItem("peach_battle_records_style", newStyle);
+  appStorage.setItem("peach_battle_records_style", newStyle);
 });
 
 const exportDom = ref(null);

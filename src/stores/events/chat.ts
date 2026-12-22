@@ -1,8 +1,8 @@
 import type { EVM, XyzwSession } from ".";
-import { useLocalStorage } from "@vueuse/core";
+import { useWorkspaceRef } from "@/persistence/store";
 import { gameLogger } from "@/utils/logger";
 
-const chatMsgList = useLocalStorage<Array<any>>("xyzw_chat_msg_list", []);
+const chatMsgList = useWorkspaceRef("xyzw_chat_msg_list", [] as any[]);
 
 // 处理聊天消息事件，保存最新的聊天记录
 export const ChatPlugin = ({ onSome }: EVM) => {

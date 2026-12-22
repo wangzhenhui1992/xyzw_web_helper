@@ -6,7 +6,7 @@ async function prepareGame(page) {
   await page.route("**/*", (route) => {
     const hostname = new URL(route.request().url()).hostname;
     return hostname === "127.0.0.1" || hostname === "localhost"
-      ? route.continue()
+      ? route.fallback()
       : route.abort();
   });
   await page.route("**/data/version.json", (route) =>
@@ -27,6 +27,7 @@ async function prepareGame(page) {
     }),
   );
   await page.goto("/admin/game-features");
+  await page.waitForFunction(() => document.querySelector("#app")?.__vue_app__);
   await page.evaluate(() => {
     const pinia =
       document.querySelector("#app").__vue_app__.config.globalProperties.$pinia;

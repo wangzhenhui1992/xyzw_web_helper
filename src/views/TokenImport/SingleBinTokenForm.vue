@@ -101,13 +101,13 @@ import PQueue from "p-queue";
 
 import { reactive, ref } from "vue";
 
-import useIndexedDB from "@/hooks/useIndexedDB";
+import { useCredentialImport } from "@/persistence/importCredentials";
 import { useTokenStore } from "@/stores/tokenStore";
 import { getTokenId, transformToken } from "@/utils/token";
 
 const $emit = defineEmits(["cancel", "ok"]);
 
-const { storeArrayBuffer } = useIndexedDB();
+const { stageBin, commitRoles } = useCredentialImport();
 
 const cancel = () => {
   roleList.value = [];
@@ -140,7 +140,7 @@ const initName = (fileName: string) => {
   if (!fileName) return;
   fileName = fileName.trim();
   const binRes = fileName.match(/^bin-(.*?)服-([0-2])-(\d{6,12})-(.*)\.bin$/);
-  console.log(binRes);
+
   if (binRes) {
     importForm.name = `${binRes[1]}_${binRes[2]}_${binRes[4]}`;
     return {
@@ -160,21 +160,15 @@ const initName = (fileName: string) => {
 
 const uploadBin = (binFile: File) => {
   tQueue.add(async () => {
-    console.log("上传文件数据:", binFile);
     const roleMeta = initName(binFile.name) as any;
     const reader = new FileReader();
     reader.onload = async (e) => {
       const userToken = e.target?.result as ArrayBuffer;
-      // console.log('转换Token:', userToken);
+      //
       const tokenId = getTokenId(userToken);
       const roleToken = await transformToken(userToken);
       const roleName = roleMeta.roleName || binFile.name.split(".")?.[0] || "";
-      // 刷新indexDB数据库token数据
-      const saved = await storeArrayBuffer(tokenId, userToken);
-      if (!saved) {
-        message.error("保存BIN数据到IndexedDB失败");
-        return;
-      }
+      stageBin(tokenId, userToken);
 
       // 上传列表中发现已存在的重复名称，提示消息
       if (roleList.value.some((role) => role.id === tokenId)) {
@@ -209,22 +203,11 @@ const handleImport = async () => {
     message.error("请先上传bin文件！");
     return;
   }
-  roleList.value.forEach((role) => {
-    // tokenStore.gameTokens中发现已存在的重复名称，则移出token后重新添加
-    const gameToken = tokenStore.gameTokens.find((t) => t.id === role.id);
-    if (gameToken) {
-      console.log("移除同名token:", gameToken);
-      // tokenStore.removeToken(gameToken.id);
-      tokenStore.updateToken(gameToken.id, {
-        ...role,
-      });
-    } else {
-      tokenStore.addToken({
-        ...role,
-      });
-    }
-  });
-  console.log("当前Token列表:", tokenStore.gameTokens);
+  try {
+    await commitRoles(roleList.value);
+  } catch {
+    return message.error("角色未保存，请检查数据库连接后重试");
+  }
   message.success("Token添加成功");
   roleList.value = [];
   $emit("ok");

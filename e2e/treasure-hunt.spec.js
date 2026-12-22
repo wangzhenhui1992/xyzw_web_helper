@@ -8,10 +8,11 @@ test("换皮寻宝只补当前角色缺少的次数，已达标时重复点击�
   await seedGameRoles(page);
   await page.route("**/*", (route) =>
     new URL(route.request().url()).hostname === "127.0.0.1"
-      ? route.continue()
+      ? route.fallback()
       : route.abort(),
   );
   await page.goto("/admin/game-features");
+  await page.waitForFunction(() => document.querySelector("#app")?.__vue_app__);
   await page.evaluate(() => {
     const pinia =
       document.querySelector("#app").__vue_app__.config.globalProperties.$pinia;

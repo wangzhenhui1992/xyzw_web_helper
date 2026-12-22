@@ -7,21 +7,21 @@
         <li>点击下方按钮获取微信登录二维码</li>
         <li>使用微信扫码并确认登录</li>
         <li>
-          选择要导入的角色，逐个勾选是否同时开启后台托管。未勾选的角色仅保存到本机。
+          扫码后选择角色。只为勾选「同时开启后台托管」的角色自动执行任务。
         </li>
       </ol>
       <NCheckbox v-model:checked="saveCombUser">强制下线账号请勾选</NCheckbox>
     </div>
 
-    <p class="hosting-tip" v-if="!secure">
-      当前 HTTP 页面仅支持本机导入。需要离线托管时，请在安全入口扫码。
+    <p class="hosting-tip" v-if="!databasePage">
+      请从个人数据库入口登录后扫码。静态预览页无法保存新角色。
     </p>
     <div class="hosting-tip" v-else-if="!session">
       第一次使用托管需要验证设备，可选择记住 30 天。
       <NButton size="small" @click="backend?.connect()">验证设备</NButton>
     </div>
     <!-- 二维码显示区域 -->
-    <div class="qrcode-container">
+    <div v-if="databasePage" class="qrcode-container">
       <div
         v-if="!qrcodeUrl"
         id="qr-placeholder"
@@ -43,13 +43,18 @@
       />
 
       <!-- 状态信息 -->
-      <div id="qr-status" class="qr-status" :class="statusType">
+      <div
+        v-if="statusMessage !== '点击获取微信登录二维码'"
+        id="qr-status"
+        class="qr-status"
+        :class="statusType"
+      >
         {{ statusMessage }}
       </div>
     </div>
 
     <!-- 操作按钮 -->
-    <div class="form-actions">
+    <div v-if="databasePage" class="form-actions">
       <NButton
         type="primary"
         block
@@ -94,8 +99,7 @@
 
     <div v-if="roleList.length" class="enrollment">
       <p v-if="secure">
-        勾选后将该角色的 Token
-        及必要信息交给服务器核验并加密保存，开启全天在线，每天 08:00、20:30
+        勾选后授权该角色由后台自动登录，开启全天在线，每天 08:00、20:30
         免费补做和领奖。错过时段会补一次。不消耗库存，不参加营地挑战或竞猜。
       </p>
       <div
@@ -127,7 +131,7 @@
           />
           同时开启后台托管
         </label>
-        <small v-else>仅本机</small>
+        <small v-else>临时使用</small>
         <small v-if="failures[role.id]" class="failure">{{
           failures[role.id]
         }}</small>
@@ -183,7 +187,8 @@ import {
   useMessage,
 } from "naive-ui";
 import { inject, onMounted, onUnmounted, reactive, ref } from "vue";
-import useIndexedDB from "@/hooks/useIndexedDB";
+import { useCredentialImport } from "@/persistence/importCredentials";
+import { databasePage } from "@/persistence/store";
 import { useTokenStore } from "@/stores/tokenStore";
 import { authorizeRole, disconnect, secure, session } from "@/tasks/api";
 import {
@@ -196,7 +201,7 @@ import { getServerList, getTokenId, transformToken } from "@/utils/token";
 // 定义事件
 const emit = defineEmits(["cancel", "ok"]);
 const tokenStore = useTokenStore();
-const { storeArrayBuffer } = useIndexedDB();
+const { stageBin, commitRoles } = useCredentialImport();
 
 const message = useMessage();
 const isImporting = ref(false);
@@ -294,9 +299,8 @@ const addSelectedRole = async (roleInfo: any) => {
     const roleToken = await transformToken(newBinBuffer);
     const roleName = roleInfo.name || `角色_${roleInfo.roleId}`;
 
-    // 刷新indexDB数据库token数据 (保存原始bin)
     if (!saveCombUser.value) {
-      await storeArrayBuffer(tokenId, newBinBuffer);
+      stageBin(tokenId, newBinBuffer);
     }
 
     let sid = Number(roleInfo.serverId);
@@ -757,10 +761,12 @@ const handleImport = async () => {
   const selected = new Set(enrollIds.value);
   const batch = [...roleList.value];
   try {
+    try {
+      await commitRoles(batch);
+    } catch {
+      return message.error("角色未保存，未开启托管。请检查数据库连接后重试");
+    }
     for (const role of batch) {
-      const existing = tokenStore.gameTokens.find((t) => t.id === role.id);
-      if (existing) tokenStore.updateToken(role.id, { ...role });
-      else tokenStore.addToken({ ...role });
       if (!selected.has(role.id)) continue;
       try {
         if (alreadyHosted(role)) throw new Error("已托管，请在计划中更新凭据");
@@ -779,7 +785,7 @@ const handleImport = async () => {
     if (selected.size) await backend?.refresh();
     if (enrollIds.value.length) {
       message.warning(
-        `已保存到本机，${hosted} 个已开启托管，${enrollIds.value.length} 个待重试`,
+        `已导入，${hosted} 个已开启托管，${enrollIds.value.length} 个待重试`,
       );
       return;
     }
@@ -969,6 +975,31 @@ onUnmounted(() => {
   flex-direction: column;
   gap: var(--spacing-md);
   margin-top: var(--spacing-xl);
+}
+@media (max-width: 760px) {
+  .wx-qrcode-import {
+    gap: 12px;
+    padding: 8px 0 0;
+  }
+  .login-flow-info {
+    padding: 9px 12px;
+    h3,
+    li:nth-child(-n + 2) {
+      display: none;
+    }
+    .flow-steps {
+      padding-left: 0;
+      margin-bottom: 6px;
+      list-style: none;
+    }
+  }
+  .qrcode-container {
+    padding: 0;
+    gap: 4px;
+  }
+  .form-actions {
+    margin: 0;
+  }
 }
 </style>
 

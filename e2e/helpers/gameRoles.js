@@ -1,24 +1,63 @@
-export async function seedGameRoles(page) {
+import { gameDay } from "../../src/tasks/plan.js";
+
+export function fixtureRoles() {
+  return [
+    { id: "role-a", name: "测试主号", server: "测试一区" },
+    { id: "role-b", name: "测试小号", server: "测试二区" },
+  ].map((role) => ({
+    ...role,
+    token: `synthetic-token-${role.id}`,
+    wsUrl: "wss://game-test.invalid/ws",
+    upgradedToPermanent: true,
+    createdAt: new Date().toISOString(),
+  }));
+}
+
+// Static Vite preview has no backend. Supply the same authenticated bootstrap
+// as the private service, without seeding credentials in browser storage.
+export async function seedGameRoles(page, settings = {}) {
+  const records = new Map(
+    Object.entries({
+      gameTokens: JSON.stringify(fixtureRoles()),
+      ...settings,
+    }).map(([key, value]) => [key, { key, value, revision: 1 }]),
+  );
+  await page.route("http://127.0.0.1:4173/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+      const response = await route.fetch();
+      const html = (await response.text()).replace(
+        "<head>",
+        '<head><meta name="xyzw-storage" content="database">',
+      );
+      return route.fulfill({ response, body: html });
+    }
+    if (path === "/api/automation/workspace")
+      return route.fulfill({ json: { records: [...records.values()] } });
+    if (path === "/api/automation/workspace-save") {
+      const versions = request.postDataJSON().changes.map((row) => {
+        const revision = row.revision + 1;
+        records.set(row.key, { ...row, revision });
+        return { key: row.key, revision };
+      });
+      return route.fulfill({ json: { versions } });
+    }
+    if (path === "/api/automation/status")
+      return route.fulfill({
+        json: { day: gameDay(Date.now()), roles: [], runs: [] },
+      });
+    if (path === "/api/automation/hold")
+      return route.fulfill({ json: { ok: true } });
+    return route.fallback();
+  });
+  await mockGameConnections(page);
+  return records;
+}
+
+export async function mockGameConnections(page) {
   await page.addInitScript(() => {
-    // 导出报表的 iframe 与主页面共享存储，避免再次初始化清空当前角色。
     if (window.top !== window) return;
-    localStorage.clear();
-    localStorage.setItem(
-      "gameTokens",
-      JSON.stringify(
-        [
-          { id: "role-a", name: "测试主号", server: "测试一区" },
-          { id: "role-b", name: "测试小号", server: "测试二区" },
-        ].map((role) => ({
-          ...role,
-          token: `synthetic-token-${role.id}`,
-          wsUrl: "wss://game-test.invalid/ws",
-          upgradedToPermanent: true,
-          createdAt: new Date().toISOString(),
-        })),
-      ),
-    );
-    localStorage.setItem("selectedTokenId", "");
     window.__testWebSockets = { created: 0, closed: 0 };
 
     // Exercise the real connection/selection path without contacting game servers.

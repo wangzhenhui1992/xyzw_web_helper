@@ -5,15 +5,13 @@ test("到期提醒保留设置弹窗，推迟后仅在任务结束并确认时�
   page,
 }) => {
   test.slow(); // 包含一次完整的批量任务停止流程和页面重载。
-  await seedGameRoles(page);
+  await seedGameRoles(page, {
+    batchSettings: JSON.stringify({ enableRefresh: true, refreshInterval: 10 }),
+  });
   await page.clock.install();
   await page.goto("/admin/batch-daily-tasks");
+  await page.waitForFunction(() => document.querySelector("#app")?.__vue_app__);
   await page.evaluate(() => {
-    // 旧版本保存的设置仍沿用原间隔。
-    localStorage.setItem(
-      "batchSettings",
-      JSON.stringify({ enableRefresh: true, refreshInterval: 10 }),
-    );
     const pinia =
       document.querySelector("#app").__vue_app__.config.globalProperties.$pinia;
     const store = [...pinia._s.values()].find(

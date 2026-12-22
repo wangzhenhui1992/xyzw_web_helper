@@ -95,6 +95,7 @@ import {
   useMessage,
 } from "naive-ui";
 import { reactive, ref } from "vue";
+import { flushWorkspace } from "@/persistence/store";
 import { useTokenStore } from "@/stores/tokenStore";
 
 const $emit = defineEmits(["cancel", "ok"]);
@@ -128,7 +129,7 @@ const importRules = {
     { min: 20, message: "Token字符串长度应至少20个字符", trigger: "blur" },
   ],
 };
-const handleImport = () => {
+const handleImport = async () => {
   isImporting.value = true;
   try {
     tokenStore.addToken({
@@ -137,7 +138,11 @@ const handleImport = () => {
       server: importForm.server,
       wsUrl: importForm.wsUrl,
     });
-    message.success("Token添加成功");
+    await flushWorkspace().then(
+      () => message.success("Token添加成功"),
+      () => message.warning("已加入当前页，数据库保存失败，请使用重试"),
+    );
+
     importForm.name = "";
     importForm.base64Token = "";
     importForm.server = "";

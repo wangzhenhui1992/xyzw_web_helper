@@ -3142,8 +3142,8 @@
 
 <script setup>
 import { Settings } from "@vicons/ionicons5";
-
 import { useMessage } from "naive-ui";
+
 // Import required dependencies
 import {
   computed,
@@ -3156,8 +3156,14 @@ import {
   watch,
 } from "vue";
 import CampSettingsFields from "@/components/Club/CampSettingsFields.vue";
+import {
+  appStorage,
+  claimWorkspaceSlot,
+  databasePage,
+} from "@/persistence/store";
 import { $emit } from "@/stores/events/index.ts";
 import { gameTokens, tokenGroups, useTokenStore } from "@/stores/tokenStore";
+import { api } from "@/tasks/api";
 // Import batch task modules
 import {
   addTaskSaveLog,
@@ -3212,8 +3218,8 @@ const tokenStore = useTokenStore();
 const message = useMessage();
 const weirdTowerMaxClimb = ref(DEFAULT_WEIRD_TOWER_MAX_CLIMB);
 
-// 排序配置（从localStorage读取，与TokenImport共享）
-const savedSortConfig = localStorage.getItem("tokenSortConfig");
+// 排序配置（从工作台读取，与TokenImport共享）
+const savedSortConfig = appStorage.getItem("tokenSortConfig");
 const sortConfig = ref(
   savedSortConfig
     ? JSON.parse(savedSortConfig)
@@ -3276,8 +3282,8 @@ const toggleSort = (field) => {
     sortConfig.value.direction = "asc";
   }
 
-  // 保存排序设置到localStorage
-  localStorage.setItem("tokenSortConfig", JSON.stringify(sortConfig.value));
+  // 保存排序设置到工作台
+  appStorage.setItem("tokenSortConfig", JSON.stringify(sortConfig.value));
 };
 
 // 获取排序图标
@@ -3764,10 +3770,10 @@ const batchSettings = reactive({
   refreshInterval: 360, // 分钟
 });
 
-// Load batch settings from localStorage
+// Load batch settings from the workspace
 const loadBatchSettings = () => {
   try {
-    const saved = localStorage.getItem("batchSettings");
+    const saved = appStorage.getItem("batchSettings");
     if (saved) {
       const parsed = JSON.parse(saved);
       Object.assign(batchSettings, parsed);
@@ -3784,10 +3790,10 @@ const loadBatchSettings = () => {
   }
 };
 
-// Save batch settings to localStorage
+// Save batch settings to the workspace
 const saveBatchSettings = () => {
   try {
-    localStorage.setItem("batchSettings", JSON.stringify(batchSettings));
+    appStorage.setItem("batchSettings", JSON.stringify(batchSettings));
     message.success("定时批量任务设置已保存");
     showBatchSettingsModal.value = false;
   } catch (error) {
@@ -3974,10 +3980,10 @@ const manualExecuteTask = async (task) => {
   }
 };
 
-// Load scheduled tasks from localStorage
+// Load scheduled tasks from the workspace
 const loadScheduledTasks = () => {
   try {
-    const saved = localStorage.getItem("scheduledTasks");
+    const saved = appStorage.getItem("scheduledTasks");
 
     if (saved) {
       const parsed = JSON.parse(saved);
@@ -3993,14 +3999,14 @@ const loadScheduledTasks = () => {
   }
 };
 
-// Save scheduled tasks to localStorage
+// Save scheduled tasks to the workspace
 const saveScheduledTasks = () => {
   try {
     const dataToSave = JSON.stringify(scheduledTasks.value);
 
-    localStorage.setItem("scheduledTasks", dataToSave);
+    appStorage.setItem("scheduledTasks", dataToSave);
     // Verify save was successful
-    localStorage.getItem("scheduledTasks");
+    appStorage.getItem("scheduledTasks");
   } catch (error) {
     console.error("Failed to save scheduled tasks:", error);
   }
@@ -4265,7 +4271,7 @@ const exportConfig = () => {
     // Gather token settings
     const tokenSettings = [];
     tokens.value.forEach((token) => {
-      const settings = localStorage.getItem(`daily-settings:${token.id}`);
+      const settings = appStorage.getItem(`daily-settings:${token.id}`);
       if (settings) {
         try {
           tokenSettings.push({
@@ -4364,7 +4370,7 @@ const importConfig = async ({ file }) => {
               (t) => t.token === token.token || t.id === token.id,
             );
             if (!exists && token.token) {
-              // Add new token directly to gameTokens (useLocalStorage)
+              // Add new token directly to gameTokens
               gameTokens.value.push({
                 id:
                   token.id ||
@@ -4416,7 +4422,7 @@ const importConfig = async ({ file }) => {
         if (Array.isArray(importData.tokenSettings)) {
           importData.tokenSettings.forEach((item) => {
             if (item.tokenId && item.settings) {
-              localStorage.setItem(
+              appStorage.setItem(
                 `daily-settings:${item.tokenId}`,
                 JSON.stringify(item.settings),
               );
@@ -4550,7 +4556,7 @@ const startCountdown = () => {
 // Scheduled Tasks Scheduler
 // ======================
 
-// Initialize scheduled tasks from localStorage
+// Initialize scheduled tasks from the workspace
 loadScheduledTasks();
 
 // Watch for changes to scheduledTasks for debugging
@@ -4647,26 +4653,19 @@ const startScheduler = () => {
         }
 
         if (shouldRun) {
-          // Check if the task was already executed in the last minute to avoid duplicate execution
-          const taskExecutionKey = `${task.id}_${now.getDate()}_${now.getHours()}_${now.getMinutes()}`;
-          const lastExecutionKey = localStorage.getItem(
-            `lastTaskExecution_${task.id}`,
-          );
-
-          if (lastExecutionKey !== taskExecutionKey) {
-            // Update last execution time
-            localStorage.setItem(
-              `lastTaskExecution_${task.id}`,
-              taskExecutionKey,
-            );
-
-            // Execute the task
-            executeScheduledTask(task);
-          } else {
-            // Only log once per minute to avoid spamming logs
-            // But since we check every 10s, this might log multiple times if we don't track logged state
-            // For now, we can skip logging "already executed" to keep logs clean
-          }
+          if (!databasePage) return;
+          void claimWorkspaceSlot(task.id, now, api)
+            .then((acquired) => {
+              if (acquired && intervalId.value && task.enabled)
+                return executeScheduledTask(task);
+            })
+            .catch(() => {
+              addLog({
+                time: currentTime,
+                message: `定时任务 ${task.name} 未能确认执行，请核对数据库连接和任务记录`,
+                type: "error",
+              });
+            });
         }
       });
     } catch (error) {
@@ -4812,19 +4811,18 @@ const verifyTaskDependencies = async (task) => {
     type: "info",
   });
 
-  // Verify localStorage is available
+  // Verify workspace is available
   try {
-    localStorage.setItem("test", "test");
-    localStorage.removeItem("test");
+    appStorage.getItem("batchSettings");
     addLog({
       time: new Date().toLocaleTimeString(),
-      message: "✅ localStorage可用",
+      message: "✅ 工作台可用",
       type: "info",
     });
   } catch (error) {
     addLog({
       time: new Date().toLocaleTimeString(),
-      message: `❌ localStorage不可用: ${error.message}`,
+      message: `❌ 工作台不可用: ${error.message}`,
       type: "error",
     });
     return false;
@@ -5309,7 +5307,7 @@ const openRedeemCodeModal = () => {
 const saveRedeemCodeConfig = () => {
   batchSettings.cdkCodes = batchSettings.cdkCodes || "";
   batchSettings.cdkPlatformType = batchSettings.cdkPlatformType || "h5";
-  localStorage.setItem("batchSettings", JSON.stringify(batchSettings));
+  appStorage.setItem("batchSettings", JSON.stringify(batchSettings));
   message.success("兑换码配置已保存");
 };
 
@@ -5437,7 +5435,7 @@ const clearAllItems = () => {
 
 const loadSettings = (tokenId) => {
   try {
-    const raw = localStorage.getItem(`daily-settings:${tokenId}`);
+    const raw = appStorage.getItem(`daily-settings:${tokenId}`);
     return { ...dailySettingsDefaults, ...JSON.parse(raw || "{}") };
   } catch (error) {
     console.error("Failed to load settings:", error);
@@ -5459,7 +5457,7 @@ const openSettings = (token) => {
 
 const saveSettings = () => {
   if (currentSettingsTokenId.value) {
-    localStorage.setItem(
+    appStorage.setItem(
       `daily-settings:${currentSettingsTokenId.value}`,
       JSON.stringify(currentSettings),
     );
@@ -5471,7 +5469,7 @@ const saveSettings = () => {
 // Task Template Functions
 
 const loadTaskTemplates = () => {
-  const templates = localStorage.getItem("task-templates");
+  const templates = appStorage.getItem("task-templates");
   const parsed = templates ? JSON.parse(templates) : [];
   taskTemplates.value = parsed;
   return parsed;
@@ -5517,7 +5515,7 @@ const applyTemplate = () => {
       ...template.settings,
       templateId: template.id, // 记录模板ID
     };
-    localStorage.setItem(
+    appStorage.setItem(
       `daily-settings:${tokenId}`,
       JSON.stringify(accountSettings),
     );
@@ -5569,8 +5567,8 @@ const updateTaskTemplate = () => {
     updatedAt: new Date().toISOString(),
   };
 
-  // 保存模板到localStorage
-  localStorage.setItem("task-templates", JSON.stringify(templates));
+  // 保存模板到工作台
+  appStorage.setItem("task-templates", JSON.stringify(templates));
 
   // 更新模板列表
   taskTemplates.value = templates;
@@ -5590,8 +5588,8 @@ const deleteTaskTemplate = (templateId) => {
     const templates = loadTaskTemplates();
     const filteredTemplates = templates.filter((t) => t.id !== templateId);
 
-    // 保存模板到localStorage
-    localStorage.setItem("task-templates", JSON.stringify(filteredTemplates));
+    // 保存模板到工作台
+    appStorage.setItem("task-templates", JSON.stringify(filteredTemplates));
 
     // 更新模板列表
     taskTemplates.value = filteredTemplates;
@@ -5618,7 +5616,7 @@ const loadAccountTemplateReferences = () => {
 
   // 遍历所有账号，获取其模板引用
   sortedTokens.value.forEach((token) => {
-    const settingsStr = localStorage.getItem(`daily-settings:${token.id}`);
+    const settingsStr = appStorage.getItem(`daily-settings:${token.id}`);
     if (settingsStr) {
       try {
         const settings = JSON.parse(settingsStr);
@@ -5690,7 +5688,7 @@ const saveTaskTemplate = () => {
 
     // 添加新模板
     templates.push(template);
-    localStorage.setItem("task-templates", JSON.stringify(templates));
+    appStorage.setItem("task-templates", JSON.stringify(templates));
 
     // 更新模板列表
     taskTemplates.value = templates;

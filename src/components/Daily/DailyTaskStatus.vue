@@ -358,6 +358,7 @@ import {
   watch,
 } from "vue";
 import CampSettingsFields from "@/components/Club/CampSettingsFields.vue";
+import { appStorage } from "@/persistence/store";
 import { useTokenStore } from "@/stores/tokenStore";
 import { CAMP_DEFAULTS } from "@/utils/campChallenge.js";
 import { DailyTaskRunner } from "@/utils/dailyTaskRunner";
@@ -711,7 +712,7 @@ const handleRefreshTaskStatus = async () => {
 
 const readSettings = (roleId) => {
   try {
-    const raw = localStorage.getItem(`daily-settings:${roleId}`);
+    const raw = appStorage.getItem(`daily-settings:${roleId}`);
     const saved = raw ? JSON.parse(raw) : null;
     return {
       ...defaultSettings,
@@ -734,7 +735,7 @@ const openSettings = () => {
 
 const saveSettings = (roleId, s) => {
   try {
-    localStorage.setItem(`daily-settings:${roleId}`, JSON.stringify(s));
+    appStorage.setItem(`daily-settings:${roleId}`, JSON.stringify(s));
   } catch (error) {
     console.error("Failed to save settings:", error);
   }

@@ -1,7 +1,5 @@
 import type { ProtoMsg } from "@/utils/bonProtocol";
-import { useLocalStorage } from "@vueuse/core";
 import { defineStore } from "pinia";
-
 import {
   computed,
   markRaw,
@@ -11,6 +9,9 @@ import {
   watch,
 } from "vue";
 import useIndexedDB from "@/hooks/useIndexedDB";
+
+import { persistence, useWorkspaceRef } from "@/persistence/store";
+import { connectionStorage, coordinateTabs } from "@/persistence/temporary";
 import router from "@/router";
 import { foreground } from "@/tasks/api";
 import { g_utils } from "@/utils/bonProtocol";
@@ -91,16 +92,19 @@ declare interface TokenGroup {
   updatedAt?: string;
 }
 
-export const gameTokens = useLocalStorage<TokenData[]>("gameTokens", []);
+export const gameTokens = useWorkspaceRef("gameTokens", [] as TokenData[]);
 export const hasTokens = computed(() => gameTokens.value.length > 0);
-export const selectedTokenId = useLocalStorage("selectedTokenId", "");
+export const selectedTokenId = useWorkspaceRef("selectedTokenId", "");
 export const selectedToken = computed(() => {
   return gameTokens.value?.find((token) => token.id === selectedTokenId.value);
 });
-export const selectedRoleInfo = useLocalStorage<any>("selectedRoleInfo", null);
+export const selectedRoleInfo = useWorkspaceRef(
+  "selectedRoleInfo",
+  null as any,
+);
 
 // 跨标签页连接协调
-const activeConnections = useLocalStorage("activeConnections", {});
+const activeConnections = ref({});
 
 const reconnectDelays = [2000, 5000, 10000, 30000];
 const transientCloseCodes = new Set([1001, 1005, 1006, 1011, 1012, 1013, 1014]);
@@ -108,7 +112,7 @@ const loginConflict =
   /(?:异地|重复|(?:其他|其它|别处).{0,8})登[录陆]|被踢下线|顶号|(?:other|duplicate)[_ ]?login|logged in (?:elsewhere|on another device)|kick(?:ed)? out/i;
 
 // Token分组管理
-export const tokenGroups = useLocalStorage<TokenGroup[]>("tokenGroups", []);
+export const tokenGroups = useWorkspaceRef("tokenGroups", [] as TokenGroup[]);
 
 /**
  * 重构后的Token管理存储
@@ -356,7 +360,7 @@ export const useTokenStore = defineStore("tokens", () => {
     }
     gameDataByToken.delete(tokenId);
 
-    // 同时删除IndexedDB中的数据
+    // 与角色列表一并删除对应的 BIN 登录凭据
     await deleteArrayBuffer(tokenId);
 
     return true;
@@ -811,7 +815,10 @@ export const useTokenStore = defineStore("tokens", () => {
     try {
       if (action.startsWith("disconnect") && checkCrossTabConnection(tokenId))
         return;
-      localStorage.setItem(`ws_connection_${tokenId}`, JSON.stringify(state));
+      connectionStorage.setItem(
+        `ws_connection_${tokenId}`,
+        JSON.stringify(state),
+      );
     } catch {
       wsLogger.warn("无法更新跨标签页状态");
     }
@@ -824,7 +831,7 @@ export const useTokenStore = defineStore("tokens", () => {
   const checkCrossTabConnection = (tokenId: string) => {
     const storageKey = `ws_connection_${tokenId}`;
     try {
-      const stored = localStorage.getItem(storageKey);
+      const stored = connectionStorage.getItem(storageKey);
       if (stored) {
         const state = JSON.parse(stored);
         const isRecent = Date.now() - state.timestamp < 30000; // 30秒内的状态认为是活跃的
@@ -866,6 +873,7 @@ export const useTokenStore = defineStore("tokens", () => {
     customWsUrl = null,
     retryOf?: WebCtx[string],
   ) => {
+    if (persistence.locked) throw new Error("请先验证设备");
     const pinned = isKeptOnline(tokenId);
     if (!retryOf) cancelReconnect(tokenId);
     wsLogger.info(`开始创建连接: ${tokenId}`);
@@ -989,7 +997,6 @@ export const useTokenStore = defineStore("tokens", () => {
         }
         updateCrossTabConnectionState(tokenId, "connected");
         releaseConnectionLock(tokenId, "connect");
-        localStorage.removeItem("xyzw_chat_msg_list");
         try {
           if (isKeptOnline(tokenId)) void verifyOnline(connection);
           else wsClient.send("role_getroleinfo");
@@ -1509,7 +1516,7 @@ export const useTokenStore = defineStore("tokens", () => {
     selectedTokenId.value = null;
     gameDataByToken.clear();
 
-    // 清空IndexedDB
+    // 清空工作台中的 BIN
     await clearAll();
   };
 
@@ -1538,7 +1545,7 @@ export const useTokenStore = defineStore("tokens", () => {
 
     const cleanedCount = tokensToRemove.length;
 
-    // 逐个删除，触发清理逻辑（WebSocket断开、IndexedDB删除等）
+    // 逐个删除，触发清理逻辑（WebSocket断开、BIN 删除等）
     for (const token of tokensToRemove) {
       await removeToken(token.id);
     }
@@ -1642,7 +1649,7 @@ export const useTokenStore = defineStore("tokens", () => {
           if (now - state.timestamp > 300000) {
             wsLogger.debug(`清理过期跨标签页状态: ${tokenId}`);
             delete activeConnections.value[tokenId];
-            localStorage.removeItem(`ws_connection_${tokenId}`);
+            connectionStorage.removeItem(`ws_connection_${tokenId}`);
           }
         });
       }, 10000); // 每10秒检查一次
@@ -1694,18 +1701,14 @@ export const useTokenStore = defineStore("tokens", () => {
       // connectionLocks.value.clear()
       // activeConnections.value.clear()
 
-      // 清理localStorage中的跨标签页状态
-      Object.keys(localStorage).forEach((key) => {
-        if (key.startsWith("ws_connection_")) {
-          localStorage.removeItem(key);
-        }
-      });
+      // 清理内存中的跨标签页状态
+      connectionStorage.clear();
 
       wsLogger.info("强制清理完成");
     },
   };
 
-  // 监听localStorage变化（跨标签页通信）
+  // 跨标签页连接通知
   let monitorTimer: ReturnType<typeof setInterval> | undefined;
   function onConnectionStorage(event: StorageEvent) {
     if (event.key?.startsWith("ws_connection_")) {
@@ -1741,37 +1744,21 @@ export const useTokenStore = defineStore("tokens", () => {
         updateCrossTabConnectionState(id, "disconnected");
     }
   }
+  let stopCoordination: (() => void) | undefined;
   function startCoordination() {
     if (!window.addEventListener) return;
     connectionMonitor.startMonitoring();
-    window.addEventListener("storage", onConnectionStorage);
+    stopCoordination ??= coordinateTabs(onConnectionStorage);
     window.addEventListener("pagehide", releaseTab);
   }
   onScopeDispose(() => {
     if (monitorTimer) clearInterval(monitorTimer);
-    window.removeEventListener?.("storage", onConnectionStorage);
+    stopCoordination?.();
     window.removeEventListener?.("pagehide", releaseTab);
   });
 
   // 初始化
   const initTokenStore = () => {
-    // // 恢复数据
-    // const savedTokens = localStorage.getItem('gameTokens')
-    // const savedSelectedId = localStorage.getItem('selectedTokenId')
-
-    // if (savedTokens) {
-    //   try {
-    //     gameTokens.value = JSON.parse(savedTokens)
-    //   } catch (error) {
-    //     tokenLogger.error('解析Token数据失败:', error.message)
-    //     gameTokens.value = []
-    //   }
-    // }
-
-    // if (savedSelectedId) {
-    //   selectedTokenId.value = savedSelectedId
-    // }
-
     // 清理过期token
     cleanExpiredTokens();
     startCoordination();

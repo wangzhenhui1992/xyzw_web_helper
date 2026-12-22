@@ -1,11 +1,12 @@
 import { Buffer } from "node:buffer";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { createReadStream, statSync } from "node:fs";
+import { createReadStream, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { extname, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { TaskError } from "../src/tasks/run.js";
 import { forwardLogin, loginRoute } from "./login.js";
+import { WorkspaceConflict } from "./workspace.js";
 
 const mime = {
   ".html": "text/html; charset=utf-8",
@@ -21,18 +22,18 @@ const mime = {
   ".woff2": "font/woff2",
   ".ico": "image/x-icon",
 };
-async function readBytes(req) {
+async function readBytes(req, limit = 32768) {
   let bytes = 0;
   const chunks = [];
   for await (const chunk of req) {
     bytes += chunk.length;
-    if (bytes > 32768) throw new TaskError("请求太大");
+    if (bytes > limit) throw new TaskError("请求太大");
     chunks.push(chunk);
   }
   return Buffer.concat(chunks);
 }
-async function body(req) {
-  const data = await readBytes(req);
+async function body(req, limit) {
+  const data = await readBytes(req, limit);
   try {
     return JSON.parse(data.toString());
   } catch {
@@ -109,8 +110,7 @@ export function createApp({
               : req.headers.origin !== allowed
           )
             return json(403, {});
-          if (origin && !authenticated)
-            return json(401, { error: "请先连接托管服务" });
+          if (!authenticated) return json(401, { error: "请先连接托管服务" });
           const data = req.method === "POST" ? await readBytes(req) : undefined;
           const response = await loginRequest(route, data);
           res.writeHead(response.status, {
@@ -158,7 +158,27 @@ export function createApp({
           return json(200, { ok: true });
         }
         if (!authenticated) return json(401, { error: "请先连接托管服务" });
-        const data = await body(req);
+        const data = await body(
+          req,
+          action === "workspace-save" ? 32 * 1024 * 1024 : undefined,
+        );
+        // The session can expire or be revoked while a large import is uploading.
+        if (
+          ["workspace", "workspace-save", "workspace-claim"].includes(action)
+        ) {
+          if (!(
+            (sessions.get(token) ?? 0) > clock() ||
+            lookup.get(digest)?.expires > clock()
+          ))
+            return json(401, { error: "请重新验证设备" });
+          if (action === "workspace-claim")
+            return json(200, scheduler.workspace.claim(data, clock()));
+          if (action === "workspace")
+            return json(200, { records: scheduler.workspace.read() });
+          return json(200, {
+            versions: scheduler.workspace.write(data?.changes),
+          });
+        }
         const id = data?.id;
         if (
           [
@@ -226,14 +246,31 @@ export function createApp({
         mime[extname(file).toLowerCase()] ?? "application/octet-stream",
       );
       if (req.method === "HEAD") return res.end();
+      // A missing API or a network outage must never downgrade a database page
+      // to a standalone page. Select the mode before application stores load.
+      if (file === resolve(root, "index.html")) {
+        return res.end(
+          readFileSync(file, "utf8").replace(
+            "<head>",
+            '<head><meta name="xyzw-storage" content="database">',
+          ),
+        );
+      }
       createReadStream(file)
         .on("error", () => res.destroy())
         .pipe(res);
     } catch (e) {
       if (!res.headersSent)
-        json(e instanceof TaskError ? 400 : 500, {
-          error: e instanceof TaskError ? e.message : "服务暂时不可用",
-        });
+        json(
+          e instanceof WorkspaceConflict
+            ? 409
+            : e instanceof TaskError
+              ? 400
+              : 500,
+          {
+            error: e instanceof TaskError ? e.message : "服务暂时不可用",
+          },
+        );
     }
   });
   server.once("close", () => devices.close());

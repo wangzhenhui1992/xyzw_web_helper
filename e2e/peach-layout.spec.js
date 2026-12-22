@@ -5,7 +5,7 @@ async function openPeach(page) {
   await seedGameRoles(page);
   await page.route("**/*", (route) =>
     new URL(route.request().url()).hostname === "127.0.0.1"
-      ? route.continue()
+      ? route.fallback()
       : route.abort(),
   );
   await page.clock.setFixedTime(new Date(2026, 11, 20, 22));

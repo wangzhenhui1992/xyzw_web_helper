@@ -1,3 +1,4 @@
+import { appStorage } from "@/persistence/store";
 import { runApexAutoCheer } from "@/utils/apexAutoCheer";
 import { runApexAutoGuess } from "@/utils/apexAutoGuess";
 import { CAMP_DEFAULTS, runCampChallenge } from "@/utils/campChallenge.js";
@@ -182,7 +183,7 @@ export class DailyTaskRunner {
 
   loadSettings(roleId) {
     try {
-      const raw = localStorage.getItem(`daily-settings:${roleId}`);
+      const raw = appStorage.getItem(`daily-settings:${roleId}`);
       const defaultSettings = {
         ...CAMP_DEFAULTS,
         arenaFormation: 1,

@@ -2260,6 +2260,11 @@
       
       // 初始化 IndexedDB
       async initDB() {
+        // The helper supplies an account-scoped storage adapter in both game views.
+        if (window.__MULTI_GAME_STORAGE_SCOPE__) {
+          this.useFallback = true;
+          return false;
+        }
         return new Promise((resolve, reject) => {
           try {
             const request = indexedDB.open(this.dbName, this.dbVersion);

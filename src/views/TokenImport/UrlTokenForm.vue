@@ -84,8 +84,9 @@ import {
   NInput,
   useMessage,
 } from "naive-ui";
-
 import { reactive, ref } from "vue";
+
+import { flushWorkspace } from "@/persistence/store";
 import { useTokenStore } from "@/stores/tokenStore";
 
 const $emit = defineEmits(["cancel", "ok"]);
@@ -145,7 +146,10 @@ const handleUrlImport = async () => {
         importMethod: "url",
       };
       tokenStore.addToken(newToken);
-      message.success("Token添加成功");
+      await flushWorkspace().then(
+        () => message.success("Token添加成功"),
+        () => message.warning("已加入当前页，数据库保存失败，请使用重试"),
+      );
       // 重置表单
       urlForm.name = "";
       urlForm.url = "";

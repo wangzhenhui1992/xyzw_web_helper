@@ -149,6 +149,7 @@ import { useDialog, useMessage } from "naive-ui";
 import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import DailyTaskCard from "@/components/Daily/DailyTaskCard.vue";
+import { appStorage } from "@/persistence/store";
 import { useAuthStore } from "@/stores/auth";
 import { useGameRolesStore } from "@/stores/gameRoles";
 import { useLocalTokenStore } from "@/stores/localTokenManager";
@@ -327,8 +328,8 @@ const refreshTasks = async () => {
     const mockTasks = generateMockTasks(selectedRoleId.value);
     tasks.value = mockTasks;
 
-    // 缓存到本地存储
-    localStorage.setItem(
+    // 缓存到工作台
+    appStorage.setItem(
       `dailyTasks_${selectedRoleId.value}`,
       JSON.stringify(mockTasks),
     );
@@ -487,8 +488,8 @@ const executeTask = async (taskId) => {
         message: `任务 "${tasks.value[taskIndex].title}" 执行成功`,
       });
 
-      // 保存到本地存储
-      localStorage.setItem(
+      // 保存到工作台
+      appStorage.setItem(
         `dailyTasks_${selectedRoleId.value}`,
         JSON.stringify(tasks.value),
       );
@@ -640,10 +641,8 @@ onMounted(async () => {
   // 设置默认选中的角色
   if (gameRolesStore.selectedRole) {
     selectedRoleId.value = gameRolesStore.selectedRole.id;
-    // 尝试从本地存储加载任务数据
-    const savedTasks = localStorage.getItem(
-      `dailyTasks_${selectedRoleId.value}`,
-    );
+    // 尝试从工作台加载任务数据
+    const savedTasks = appStorage.getItem(`dailyTasks_${selectedRoleId.value}`);
     if (savedTasks) {
       try {
         tasks.value = JSON.parse(savedTasks);

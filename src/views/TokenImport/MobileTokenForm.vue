@@ -141,8 +141,8 @@ import {
   useMessage,
 } from "naive-ui";
 import { onUnmounted, reactive, ref } from "vue";
-import useIndexedDB from "@/hooks/useIndexedDB";
-import { useTokenStore } from "@/stores/tokenStore";
+import { useCredentialImport } from "@/persistence/importCredentials";
+import { appStorage } from "@/persistence/store";
 import {
   buildRoleBin,
   downloadBinFile,
@@ -154,8 +154,7 @@ import { getServerList, getTokenId, transformToken } from "@/utils/token";
 
 const emit = defineEmits(["cancel", "ok"]);
 const message = useMessage();
-const tokenStore = useTokenStore();
-const { storeArrayBuffer } = useIndexedDB();
+const { stageBin, commitRoles } = useCredentialImport();
 
 const HORTOR_PROXY_PREFIX = "/api/hortor";
 const HORTOR_UCENTER_PROXY_PREFIX = "/api/hortor-ucenter";
@@ -213,9 +212,7 @@ const createRandomHex = (byteLength: number) => {
 
 const getDeviceProfile = (): DeviceProfile => {
   try {
-    const saved = JSON.parse(
-      localStorage.getItem(DEVICE_STORAGE_KEY) || "null",
-    );
+    const saved = JSON.parse(appStorage.getItem(DEVICE_STORAGE_KEY) || "null");
     if (saved?.androidId && saved?.distinctId) return saved;
   } catch {
     // A malformed old value is replaced below.
@@ -228,7 +225,7 @@ const getDeviceProfile = (): DeviceProfile => {
         ? `DID-${crypto.randomUUID()}`
         : `DID-${createRandomHex(16)}`,
   };
-  localStorage.setItem(DEVICE_STORAGE_KEY, JSON.stringify(profile));
+  appStorage.setItem(DEVICE_STORAGE_KEY, JSON.stringify(profile));
   return profile;
 };
 
@@ -472,7 +469,7 @@ const addSelectedRole = async (roleInfo: any) => {
       return;
     }
     if (!saveCombUser.value) {
-      await storeArrayBuffer(tokenId, buffer);
+      stageBin(tokenId, buffer);
     }
     roleList.value.push({
       id: tokenId,
@@ -511,23 +508,19 @@ const handleDownload = (roleInfo: any) => {
 
 const removeRole = (index: number) => roleList.value.splice(index, 1);
 
-const handleImport = () => {
+const handleImport = async () => {
   if (roleList.value.length === 0) {
     message.error("请先登录并选择角色");
     return;
   }
   isImporting.value = true;
   try {
-    for (const role of roleList.value) {
-      const existing = tokenStore.gameTokens.find(
-        (token) => token.id === role.id,
-      );
-      if (existing) tokenStore.updateToken(existing.id, role);
-      else tokenStore.addToken(role);
-    }
+    await commitRoles(roleList.value);
     roleList.value = [];
     message.success("Token添加成功");
     emit("ok");
+  } catch {
+    message.error("角色未保存，请检查数据库连接后重试");
   } finally {
     isImporting.value = false;
   }

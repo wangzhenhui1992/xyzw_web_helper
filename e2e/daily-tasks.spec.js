@@ -171,14 +171,10 @@ test("每日竞技场显示独立三次进度，开关和状态按角色隔离",
 test("灯神开关可从任务详情进入设置，独立控制且按角色保存", async ({
   page,
 }, testInfo) => {
-  await seedGameRoles(page);
-  await page.goto("/admin/game-features");
-  await page.evaluate(() => {
-    localStorage.setItem(
-      "daily-settings:role-a",
-      JSON.stringify({ payRecruit: false }),
-    );
+  const records = await seedGameRoles(page, {
+    "daily-settings:role-a": JSON.stringify({ payRecruit: false }),
   });
+  await page.goto("/admin/game-features");
   await page.getByRole("button", { name: "切换到 测试主号" }).click();
   const dailyCard = page.locator(".daily-task");
   await dailyCard.getByText("任务详情", { exact: true }).click();
@@ -204,15 +200,8 @@ test("灯神开关可从任务详情进入设置，独立控制且按角色保�
   await sweeps.click();
   await expect(sweeps).toHaveAttribute("aria-checked", "false");
   await expect
-    .poll(() =>
-      page.evaluate(() =>
-        JSON.parse(localStorage.getItem("daily-settings:role-a")),
-      ),
-    )
-    .toMatchObject({
-      claimGenieTickets: false,
-      genieSweepEnable: false,
-    });
+    .poll(() => JSON.parse(records.get("daily-settings:role-a").value))
+    .toMatchObject({ claimGenieTickets: false, genieSweepEnable: false });
   await page.screenshot({
     path: testInfo.outputPath("genie-task-settings.png"),
   });

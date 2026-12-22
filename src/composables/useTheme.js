@@ -1,4 +1,5 @@
 import { onMounted, onUnmounted, ref } from "vue";
+import { appStorage } from "@/persistence/store";
 import { listenForThemeChanges } from "@/utils/themeListener.js";
 
 // 全局响应式主题状态
@@ -27,15 +28,18 @@ export function useTheme() {
 
   // 初始化主题
   const initTheme = () => {
-    const savedTheme = localStorage.getItem("theme");
+    const savedTheme = appStorage.getItem("theme");
     const prefersDark = window.matchMedia(
       "(prefers-color-scheme: dark)",
     ).matches;
 
-    if (savedTheme === "dark" || (!savedTheme && prefersDark)) {
-      setDarkTheme();
+    if (
+      savedTheme === "dark" ||
+      ((!savedTheme || savedTheme === "auto") && prefersDark)
+    ) {
+      setDarkTheme(false);
     } else {
-      setLightTheme();
+      setLightTheme(false);
     }
 
     // 立即更新响应式状态
@@ -43,12 +47,12 @@ export function useTheme() {
   };
 
   // 设置深色主题
-  const setDarkTheme = () => {
+  const setDarkTheme = (save = true) => {
     document.documentElement.classList.add("dark");
     document.documentElement.setAttribute("data-theme", "dark");
     document.body.classList.add("dark");
     document.body.setAttribute("data-theme", "dark");
-    localStorage.setItem("theme", "dark");
+    if (save) appStorage.setItem("theme", "dark");
 
     // 立即更新响应式状态
     isDark.value = true;
@@ -60,12 +64,12 @@ export function useTheme() {
   };
 
   // 设置浅色主题
-  const setLightTheme = () => {
+  const setLightTheme = (save = true) => {
     document.documentElement.classList.remove("dark");
     document.documentElement.removeAttribute("data-theme");
     document.body.classList.remove("dark");
     document.body.removeAttribute("data-theme");
-    localStorage.setItem("theme", "light");
+    if (save) appStorage.setItem("theme", "light");
 
     // 立即更新响应式状态
     isDark.value = false;
@@ -91,7 +95,7 @@ export function useTheme() {
     removeSystemThemeListener?.();
     const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
     const onChange = () => {
-      if (!localStorage.getItem("theme")) initTheme();
+      if (!appStorage.getItem("theme")) initTheme();
     };
     removeSystemThemeListener = listenForThemeChanges(mediaQuery, onChange);
   };

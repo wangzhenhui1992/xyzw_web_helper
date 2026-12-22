@@ -45,6 +45,7 @@
 <script setup>
 import { useMessage } from "naive-ui";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { appStorage } from "@/persistence/store";
 import { useTokenStore } from "@/stores/tokenStore";
 import { CAMP_DEFAULTS, runCampChallenge } from "@/utils/campChallenge.js";
 import { runWithDailyTaskLock } from "@/utils/dailyTaskState";
@@ -65,7 +66,7 @@ let active = true;
 
 function readSettings() {
   return JSON.parse(
-    localStorage.getItem(`daily-settings:${props.tokenId}`) || "{}",
+    appStorage.getItem(`daily-settings:${props.tokenId}`) || "{}",
   );
 }
 
@@ -85,7 +86,7 @@ function saveSettings(next) {
     for (const key of Object.keys(CAMP_DEFAULTS)) {
       if (next[key] !== settings.value[key]) saved[key] = next[key];
     }
-    localStorage.setItem(
+    appStorage.setItem(
       `daily-settings:${props.tokenId}`,
       JSON.stringify(saved),
     );

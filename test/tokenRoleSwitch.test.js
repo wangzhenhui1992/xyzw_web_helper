@@ -36,7 +36,19 @@ async function fixture({ autoOpen = true, refreshToken } = {}) {
   const module = await loadModule(
     new URL("../src/stores/tokenStore.ts", import.meta.url),
     {
-      "@vueuse/core": { useLocalStorage: (key, value) => ref(value) },
+      "@/persistence/store": {
+        useWorkspaceRef: (key, value) => ref(value),
+        persistence: { locked: false },
+      },
+      "@/persistence/temporary": {
+        coordinateTabs: () => () => {},
+        connectionStorage: {
+          getItem: (k) => storage.get(k),
+          setItem: (k, v) => storage.set(k, v),
+          removeItem: (k) => storage.delete(k),
+          clear: () => storage.clear(),
+        },
+      },
       pinia: { defineStore },
       vue: { computed, markRaw, onScopeDispose, ref, shallowReactive, watch },
       "@/hooks/useIndexedDB": {

@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
+import { appStorage } from "@/persistence/store";
 
 /**
  * 更新日志数据存储
@@ -203,27 +204,27 @@ export const useChangelogStore = defineStore("changelog", () => {
   };
 
   /**
-   * 保存到本地存储
+   * 保存到工作台
    */
   const saveToLocalStorage = () => {
     try {
-      localStorage.setItem("changelogs", JSON.stringify(changelogs.value));
+      appStorage.setItem("changelogs", JSON.stringify(changelogs.value));
     } catch (error) {
-      console.error("保存更新日志到本地存储失败:", error);
+      console.error("保存更新日志到工作台失败:", error);
     }
   };
 
   /**
-   * 从本地存储加载
+   * 从工作台加载
    */
   const loadFromLocalStorage = () => {
     try {
-      const stored = localStorage.getItem("changelogs");
+      const stored = appStorage.getItem("changelogs");
       if (stored) {
         changelogs.value = JSON.parse(stored);
       }
     } catch (error) {
-      console.error("从本地存储加载更新日志失败:", error);
+      console.error("从工作台加载更新日志失败:", error);
     }
   };
 
@@ -268,9 +269,7 @@ export const useChangelogStore = defineStore("changelog", () => {
    */
   const getUnreadChangelogs = () => {
     try {
-      const lastReadVersion = localStorage.getItem(
-        "last_read_changelog_version",
-      );
+      const lastReadVersion = appStorage.getItem("last_read_changelog_version");
       if (!lastReadVersion) return changelogs.value;
 
       const lastReadIndex = changelogs.value.findIndex(
@@ -292,13 +291,13 @@ export const useChangelogStore = defineStore("changelog", () => {
    */
   const markAsRead = (version) => {
     try {
-      localStorage.setItem("last_read_changelog_version", version);
+      appStorage.setItem("last_read_changelog_version", version);
     } catch (error) {
       console.error("标记更新日志为已读失败:", error);
     }
   };
 
-  // 初始化时从本地存储加载
+  // 初始化时从工作台加载
   loadFromLocalStorage();
 
   return {

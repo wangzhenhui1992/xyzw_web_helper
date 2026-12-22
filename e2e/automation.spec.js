@@ -5,7 +5,11 @@ import { createApp } from "../automation/http.js";
 import { createScheduler } from "../automation/scheduler.js";
 import { gameDay, goals } from "../src/tasks/plan.js";
 import { g_utils } from "../src/utils/bonProtocol.js";
-import { seedGameRoles } from "./helpers/gameRoles.js";
+import {
+  fixtureRoles,
+  mockGameConnections,
+  seedGameRoles,
+} from "./helpers/gameRoles.js";
 
 async function answerInitialRole(page) {
   await page.evaluate(() => {
@@ -113,15 +117,19 @@ test("真实后台配合模拟游戏，逐个角色授权，关闭页面后定�
   const url = `http://127.0.0.1:${app.address().port}/`;
   async function login(p) {
     await p.goto(url);
-    await p.getByRole("button", { name: "连接后台" }).click();
     await p.locator('input[type="password"]').fill("demo-key");
     await p.getByLabel(/信任此设备/).check();
     await p.getByRole("button", { name: "连接托管服务" }).click();
     await expect(p.getByRole("button", { name: "后台已连接" })).toBeVisible();
   }
   try {
-    await seedGameRoles(page);
+    scheduler.workspace.write([
+      { key: "gameTokens", value: JSON.stringify(fixtureRoles()), revision: 0 },
+    ]);
+    await mockGameConnections(page);
     await login(page);
+    await expect(page.locator(".matrix tbody tr")).toHaveCount(2);
+    expect(scheduler.status().roles).toHaveLength(0);
     await page.evaluate(() => {
       const tokens = document
         .querySelector("#app")
@@ -231,6 +239,7 @@ test("日常、周任务和活动每角色同一行，横向定位保留选择�
   };
   await page.route("**/api/automation/*", (route) => {
     const op = route.request().url().split("/").at(-1);
+    if (op.startsWith("workspace")) return route.fallback();
     if (op === "run") selections.push(route.request().postDataJSON());
     return route.fulfill({
       json:
@@ -252,9 +261,6 @@ test("日常、周任务和活动每角色同一行，横向定位保留选择�
           : { ok: true },
     });
   });
-  await page.addInitScript(() =>
-    sessionStorage.setItem("xyzw-admin-session", "connected"),
-  );
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
   const button = (name) => page.getByRole("button", { name, exact: true });
@@ -383,11 +389,9 @@ test("功法和赛事可分角色授权，补领与挑战、选队分开确认�
       },
     },
   };
-  await page.addInitScript(() =>
-    sessionStorage.setItem("xyzw-admin-session", "connected"),
-  );
   await page.route("**/api/automation/*", (route) => {
     const op = route.request().url().split("/").at(-1);
+    if (op.startsWith("workspace")) return route.fallback();
     if (op === "run") requests.push(route.request().postDataJSON());
     if (op === "plan") plan = route.request().postDataJSON().plan;
     return route.fulfill({
@@ -547,9 +551,6 @@ test("今日进度按角色显示托管在线、重连序号和跨日冷却，�
   await seedGameRoles(page);
   const now = Date.parse("2026-12-21T23:40:00+08:00");
   await page.clock.setFixedTime(new Date(now));
-  await page.addInitScript(() =>
-    sessionStorage.setItem("xyzw-admin-session", "connected"),
-  );
   const plan = { enabled: true, times: ["08:00"], tasks: ["2"], spend: [] };
   const roles = [
     {
@@ -569,6 +570,7 @@ test("今日进度按角色显示托管在线、重连序号和跨日冷却，�
   const selected = [];
   await page.route("**/api/automation/*", (route) => {
     const op = route.request().url().split("/").at(-1);
+    if (op.startsWith("workspace")) return route.fallback();
     if (op === "run") selected.push(route.request().postDataJSON());
     return route.fulfill({
       json: op === "status" ? { roles, runs: [] } : { ok: true },
@@ -634,13 +636,14 @@ test("Token 列表全部上线，切换到别的角色仍会独立重连，返�
   expect(await page.evaluate(() => window.__testWebSockets.created)).toBe(10);
 });
 
-test("模拟微信扫码导入多个角色，只上传明确勾选的一个，失败后可以重试", async ({
+test("模拟微信扫码，确认时保存全部选中角色，仅托管勾选的一个，失败后可重试", async ({
   page,
 }) => {
-  await seedGameRoles(page);
+  const records = await seedGameRoles(page);
   const requests = [];
   await page.route("**/api/automation/*", (route) => {
     const op = route.request().url().split("/").at(-1);
+    if (op.startsWith("workspace")) return route.fallback();
     if (op === "authorize") {
       requests.push(route.request().postDataJSON());
       if (requests.length === 1)
@@ -710,9 +713,7 @@ test("模拟微信扫码导入多个角色，只上传明确勾选的一个，�
     .getByRole("checkbox", { name: /扫码甲.*同时开启后台托管/ })
     .check();
   expect(requests).toEqual([]);
-  await page.getByLabel("管理密钥").fill("synthetic-admin-key");
-  await page.getByRole("button", { name: "连接托管服务" }).click();
-  await expect(page.getByRole("button", { name: "后台已连接" })).toBeVisible();
+  expect(records.get("gameTokens").value).not.toContain("synthetic-qr-only");
   const submit = form.getByRole("button", { name: /导入并开启托管/ });
   await submit.click();
   await expect(form.getByText("核验暂时失败")).toBeVisible();
@@ -730,13 +731,11 @@ test("模拟微信扫码导入多个角色，只上传明确勾选的一个，�
     startFree: true,
   });
   expect(
-    await page.evaluate(
-      () =>
-        JSON.parse(localStorage.gameTokens).filter(
-          (t) => t.importMethod === "wxQrcode",
-        ).length,
+    JSON.parse(records.get("gameTokens").value).filter(
+      (t) => t.importMethod === "wxQrcode",
     ),
-  ).toBe(2);
+  ).toHaveLength(2);
+  expect(await page.evaluate(() => localStorage.length)).toBe(0);
 });
 
 test("九个长名角色同一行显示日常、周常和活动，笔记本和手机精简模式都能看全九行", async ({

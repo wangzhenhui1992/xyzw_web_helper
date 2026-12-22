@@ -14,7 +14,7 @@
               <h3>一键备份</h3>
               <p>
                 导出全部账号 Token、BIN
-                登录凭据、批量设置、定时任务、任务模板及所有本地配置
+                登录凭据、批量设置、定时任务、任务模板及全部个人配置
               </p>
             </div>
             <div class="backup-action">
@@ -70,14 +70,15 @@ const localTokenStore = useLocalTokenStore();
 const backingUp = ref(false);
 const restoring = ref(false);
 
-// Export the full backup (localStorage config + IndexedDB incl. BIN data)
+// Export the full backup (workspace settings and BIN credentials)
 // and trigger a file download.
 const handleBackup = async () => {
   backingUp.value = true;
   try {
     const backup = await collectFullBackup();
-    const accountCount =
-      backup.indexedDB?.xyzw_token_db?.gameTokens?.length ?? 0;
+    const accountCount = JSON.parse(
+      backup.localStorage.gameTokens || "[]",
+    ).length;
     const binCount = backup.indexedDB?.xyzw?.tokens?.length ?? 0;
     downloadBackupFile(backup);
     message.success(
@@ -118,7 +119,7 @@ const handleRestoreFile = ({ file }) => {
     dialog.warning({
       title: "恢复备份",
       content:
-        "覆盖模式会先清空当前浏览器里的所有账号与配置，再写入备份数据；合并模式只补充本地不存在的条目。请选择恢复方式：",
+        "合并会保留已有记录。覆盖会替换数据库中的账号与配置。两种方式均不改变已授权的托管计划。",
       positiveText: "覆盖",
       negativeText: "合并",
       onPositiveClick: () => runRestore(data, "replace"),
@@ -138,8 +139,8 @@ const runRestore = async (data, mode) => {
       .join("，");
     await reloadAllStores();
     message.success(
-      `恢复完成：localStorage ${result.localStorageKeys} 项${
-        idbSummary ? `，IndexedDB ${idbSummary}` : ""
+      `恢复完成，工作台配置 ${result.localStorageKeys} 项${
+        idbSummary ? `，凭据 ${idbSummary}` : ""
       }。页面将刷新以生效`,
     );
     window.setTimeout(() => window.location.reload(), 800);

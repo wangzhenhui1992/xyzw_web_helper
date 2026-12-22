@@ -1,3 +1,4 @@
+import { appStorage } from "@/persistence/store";
 /**
  * 逐鹿盐山（APEX）请求限流。
  *
@@ -73,25 +74,25 @@ const clampEst = (key, val) =>
 const loadEst = () => {
   const est = { ...EST_DEFAULT };
   try {
-    if (typeof localStorage === "undefined") {
+    if (typeof appStorage === "undefined") {
       return est;
     }
-    const saved = JSON.parse(localStorage.getItem(STORE_KEY) || "{}");
+    const saved = JSON.parse(appStorage.getItem(STORE_KEY) || "{}");
     for (const key of Object.keys(est)) {
       if (Number.isFinite(saved[key])) {
         est[key] = clampEst(key, saved[key]);
       }
     }
   } catch {
-    /* localStorage 不可用时退回初始值 */
+    /* 工作台不可用时退回初始值 */
   }
   return est;
 };
 
 const persistEst = () => {
   try {
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem(STORE_KEY, JSON.stringify({ ...est }));
+    if (typeof appStorage !== "undefined") {
+      appStorage.setItem(STORE_KEY, JSON.stringify({ ...est }));
     }
   } catch {
     /* ignore */

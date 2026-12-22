@@ -30,11 +30,13 @@ const runnerDependencies = {
 };
 const { DailyTaskRunner } = await loadModule(
   new URL("../src/utils/dailyTaskRunner.js", import.meta.url),
-  runnerDependencies,
   {
-    Date,
-    localStorage: { getItem: (key) => accountSettings.get(key) ?? null },
+    ...runnerDependencies,
+    "@/persistence/store": {
+      appStorage: { getItem: (key) => accountSettings.get(key) ?? null },
+    },
   },
+  { Date },
 );
 const definitions = [
   [1, 1, 1],
@@ -563,20 +565,22 @@ test("disabled genie tasks do not require server genie statistics", async () => 
 test("saved daily switches override defaults and older accounts keep their original behavior", async () => {
   const { DailyTaskRunner: SettingsRunner } = await loadModule(
     new URL("../src/utils/dailyTaskRunner.js", import.meta.url),
-    runnerDependencies,
     {
-      localStorage: {
-        getItem(key) {
-          if (key === "daily-settings:configured")
-            return JSON.stringify({
-              claimGenieTickets: false,
-              genieSweepEnable: false,
-              apexGuessEnable: true,
-              apexVoteEnable: true,
-            });
-          if (key === "daily-settings:older")
-            return JSON.stringify({ payRecruit: false });
-          return null;
+      ...runnerDependencies,
+      "@/persistence/store": {
+        appStorage: {
+          getItem(key) {
+            if (key === "daily-settings:configured")
+              return JSON.stringify({
+                claimGenieTickets: false,
+                genieSweepEnable: false,
+                apexGuessEnable: true,
+                apexVoteEnable: true,
+              });
+            if (key === "daily-settings:older")
+              return JSON.stringify({ payRecruit: false });
+            return null;
+          },
         },
       },
     },

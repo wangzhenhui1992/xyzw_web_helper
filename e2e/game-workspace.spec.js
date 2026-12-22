@@ -145,6 +145,10 @@ test("旧链接的 Token 参数仍可导入并在合并页选中角色", async (
     auto: "true",
   });
   await page.goto(`/tokens?${query}`);
+  await expect(
+    page.getByRole("button", { name: "切换到 链接导入角色" }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "确认导入角色" }).click();
   await expect(page).toHaveURL(/\/admin\/game-features$/);
   await expect(
     page.getByRole("button", { name: "切换到 链接导入角色" }),

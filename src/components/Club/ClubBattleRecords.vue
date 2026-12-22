@@ -723,8 +723,8 @@
 
 <script setup>
 import { Copy, DocumentText, Refresh } from "@vicons/ionicons5";
-
 import html2canvas from "html2canvas";
+
 import {
   NCheckbox,
   NCheckboxGroup,
@@ -733,6 +733,7 @@ import {
   useMessage,
 } from "naive-ui";
 import { computed, onMounted, ref, watch } from "vue";
+import { appStorage } from "@/persistence/store";
 import { useTokenStore } from "@/stores/tokenStore";
 import {
   formatBattleRecordsForExport,
@@ -742,11 +743,11 @@ import { isSameGameValue } from "@/utils/gameValue.js";
 import { downloadCanvasAsImage, expandSaltReport } from "@/utils/imageExport";
 
 const currentStyle = ref(
-  localStorage.getItem("club_battle_records_style") || "style1",
+  appStorage.getItem("club_battle_records_style") || "style1",
 );
 
 watch(currentStyle, (newStyle) => {
-  localStorage.setItem("club_battle_records_style", newStyle);
+  appStorage.setItem("club_battle_records_style", newStyle);
 });
 
 const exportmethod = ref(["2"]);

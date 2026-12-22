@@ -132,8 +132,9 @@
     });
   }
 
-  function install(win, scope) {
-    if (!validateScope(scope)) throw new Error("Invalid MultiGame scope");
+  function install(win, scope, memory, workspace) {
+    if (!(scope === "single" && memory) && !validateScope(scope))
+      throw new Error("Invalid MultiGame scope");
     if (win.__MULTI_GAME_STORAGE_SCOPE__) {
       throw new Error("MultiGame storage bridge already installed");
     }
@@ -176,7 +177,7 @@
       throw new Error("MultiGame storage bridge is not supported");
     }
 
-    const backing = {
+    const backing = memory ?? {
       get length() {
         return native.getLength.call(rawLocalStorage);
       },
@@ -193,7 +194,13 @@
         native.removeItem.call(rawLocalStorage, key);
       },
     };
-    const scoped = createScopedStorageAdapter(backing, scope);
+    const runtime =
+      scope === "single" && memory
+        ? memory
+        : createScopedStorageAdapter(backing, scope);
+    const scoped = workspace
+      ? workspace.gamePreferences(runtime, runtime.getItem("current_bin_id"))
+      : runtime;
     let scopedLocalStorage;
 
     try {
@@ -261,6 +268,13 @@
           return scopedLocalStorage;
         },
       });
+      if (workspace) {
+        const session = workspace.memory();
+        Object.defineProperty(win, "sessionStorage", {
+          configurable: true,
+          value: createScopedStorageProxy(session, session),
+        });
+      }
     } catch (error) {
       try {
         Object.defineProperties(prototype, descriptors);
@@ -296,19 +310,22 @@
     const binId = binIds.length === 1 ? binIds[0] : "";
 
     try {
+      const memory = root.parent !== root && root.parent.__xyzwLaunch;
+      const workspace = root.parent.__xyzwGameStorage;
+      if (!memory || !workspace) throw new Error("Missing parent workspace");
+      if (root.document.currentScript?.hasAttribute("data-single")) {
+        install(root, "single", memory, workspace);
+        return;
+      }
       if (!binId) throw new Error("Missing MultiGame account");
       if (!validateScope(scope)) throw new Error("Invalid MultiGame scope");
       const rawPrefix = `multi-game:${scope}:`;
-      const rawCurrentBinId = root.localStorage.getItem(
-        `${rawPrefix}current_bin_id`,
-      );
-      const rawBinData = root.localStorage.getItem(
-        `${rawPrefix}bin_data_${binId}`,
-      );
+      const rawCurrentBinId = memory.getItem(`${rawPrefix}current_bin_id`);
+      const rawBinData = memory.getItem(`${rawPrefix}bin_data_${binId}`);
       if (rawCurrentBinId !== binId || !rawBinData) {
         throw new Error("MultiGame account seed is unavailable");
       }
-      install(root, scope);
+      install(root, scope, memory, workspace);
       const currentBinId = root.localStorage.getItem("current_bin_id");
       const binData = root.localStorage.getItem(`bin_data_${binId}`);
       if (currentBinId !== binId || !binData) {

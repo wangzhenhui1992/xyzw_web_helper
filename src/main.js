@@ -1,53 +1,76 @@
-import naive from "naive-ui";
-import { createPinia } from "pinia";
 import { createApp } from "vue";
+import { gamePreferences } from "./persistence/gamePreferences";
+import StorageAccess from "./persistence/StorageAccess.vue";
+import {
+  databasePage,
+  flushWorkspace,
+  initializeWorkspace,
+  installSaveGuards,
+  persistence,
+} from "./persistence/store";
+import { launchStorage, memory } from "./persistence/temporary";
+import { api, secure } from "./tasks/api";
 
-import App from "./App.vue";
-import router from "./router";
-import "@arco-design/web-vue/dist/arco.css";
-import "virtual:uno.css";
-import "./assets/styles/global.scss";
-
-// 创建应用实例
-const app = createApp(App);
-
-// 使用插件
-app.use(createPinia());
-app.use(router);
-app.use(naive);
-
-// 全局主题应用：从 localStorage 读取并设置 data-theme 属性
-const applyTheme = () => {
-  const saved = localStorage.getItem("theme") || "auto";
-  if (saved === "dark") {
-    document.documentElement.setAttribute("data-theme", "dark");
-  } else if (saved === "light") {
-    document.documentElement.removeAttribute("data-theme");
-  } else {
-    const prefersDark =
-      window.matchMedia &&
-      window.matchMedia("(prefers-color-scheme: dark)").matches;
-    if (prefersDark)
-      document.documentElement.setAttribute("data-theme", "dark");
-    else document.documentElement.removeAttribute("data-theme");
-
-    // 跟随系统变更
-    if (window.matchMedia) {
-      window
-        .matchMedia("(prefers-color-scheme: dark)")
-        .addEventListener("change", (e) => {
-          const t = localStorage.getItem("theme") || "auto";
-          if (t === "auto") {
-            if (e.matches)
-              document.documentElement.setAttribute("data-theme", "dark");
-            else document.documentElement.removeAttribute("data-theme");
-          }
-        });
+let mounted = false;
+let gate;
+const target = document.getElementById("app");
+function lock(error) {
+  if (gate) return;
+  target.hidden = true;
+  persistence.locked = true;
+  document.body.classList.add("workspace-locked");
+  const host = document.createElement("div");
+  host.className = "access-host";
+  document.body.append(host);
+  gate = createApp(StorageAccess, {
+    error,
+    retry: async (credentials) => {
+      if (!secure) throw new Error("请通过 HTTPS 或本机隧道使用数据库");
+      if (credentials) await api("login", credentials);
+      await load();
+      gate.unmount();
+      host.remove();
+      gate = null;
+      target.hidden = false;
+      document.body.classList.remove("workspace-locked");
+    },
+  });
+  gate.mount(host);
+}
+async function load() {
+  if (databasePage) {
+    const { records } = await api("workspace");
+    if (!mounted) {
+      initializeWorkspace(
+        records,
+        async (changes, closing) =>
+          (await api("workspace-save", { changes }, closing)).versions,
+      );
+      installSaveGuards();
+      window.addEventListener("workspace-lock", () => {
+        persistence.locked = true;
+        launchStorage.clear();
+        if (!persistence.pending && !persistence.saving) {
+          target.hidden = true;
+          window.location.reload();
+          return;
+        }
+        lock("管理会话已结束，请重新验证设备以保存改动");
+      });
+    } else {
+      persistence.locked = false;
+      await flushWorkspace().catch(() => {});
     }
+  } else {
+    // Static previews never read old browser data or send it to a server.
+    initializeWorkspace([]);
   }
-};
-
-applyTheme();
-
-// 挂载应用
-app.mount("#app");
+  if (mounted) return;
+  Object.defineProperty(window, "__xyzwLaunch", { value: launchStorage });
+  Object.defineProperty(window, "__xyzwGameStorage", {
+    value: { gamePreferences, memory },
+  });
+  await import("./application.js");
+  mounted = true;
+}
+load().catch((error) => lock(error.status === 401 ? "" : error.message));

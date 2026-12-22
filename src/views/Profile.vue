@@ -123,7 +123,7 @@
           <div class="security-item">
             <div class="security-info">
               <h3>数据导出</h3>
-              <p>导出全部账号 Token、BIN 登录凭据及所有本地配置</p>
+              <p>导出全部账号 Token、BIN 登录凭据及工作台配置</p>
             </div>
             <n-button @click="exportData"> 导出 </n-button>
           </div>
@@ -143,8 +143,9 @@
 
 <script setup>
 import { useDialog, useMessage } from "naive-ui";
-import { onMounted, reactive, ref } from "vue";
+import { onMounted, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
+import { appStorage, flushWorkspace } from "@/persistence/store";
 import { useAuthStore } from "@/stores/auth";
 import { collectFullBackup, downloadBackupFile } from "@/utils/fullBackup";
 
@@ -195,7 +196,10 @@ const languageOptions = [
 // 方法
 const saveProfile = async () => {
   try {
-    // 这里应该调用API保存用户信息
+    const user = { ...authStore.userInfo, ...userInfo };
+    appStorage.setItem("user", JSON.stringify(user));
+    await flushWorkspace();
+    authStore.user = user;
     message.success("个人信息保存成功");
   } catch (error) {
     message.error("保存失败，请稍后重试");
@@ -222,7 +226,7 @@ const changePassword = async () => {
 
 const updateTheme = (theme) => {
   preferences.theme = theme;
-  localStorage.setItem("theme", theme);
+  appStorage.setItem("theme", theme);
   if (theme === "dark") {
     document.documentElement.setAttribute("data-theme", "dark");
   } else if (theme === "light") {
@@ -245,12 +249,13 @@ const viewLoginHistory = () => {
   message.info("登录历史查看功能开发中...");
 };
 
-// Export a full backup (localStorage config + IndexedDB incl. BIN credentials).
+// Export a portable copy of the current workspace.
 const exportData = async () => {
   try {
     const backup = await collectFullBackup();
-    const accountCount =
-      backup.indexedDB?.xyzw_token_db?.gameTokens?.length ?? 0;
+    const accountCount = JSON.parse(
+      backup.localStorage.gameTokens || "[]",
+    ).length;
     const binCount = backup.indexedDB?.xyzw?.tokens?.length ?? 0;
     downloadBackupFile(backup);
     message.success(
@@ -282,7 +287,7 @@ onMounted(() => {
   }
 
   // 加载用户偏好
-  const savedPreferences = localStorage.getItem("userPreferences");
+  const savedPreferences = appStorage.getItem("userPreferences");
   if (savedPreferences) {
     try {
       Object.assign(preferences, JSON.parse(savedPreferences));
@@ -290,6 +295,12 @@ onMounted(() => {
       console.error("解析用户偏好失败:", error);
     }
   }
+  preferences.theme = appStorage.getItem("theme") || preferences.theme;
+  watch(
+    preferences,
+    (value) => appStorage.setItem("userPreferences", JSON.stringify(value)),
+    { flush: "sync" },
+  );
 });
 </script>
 

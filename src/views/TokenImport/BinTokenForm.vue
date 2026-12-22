@@ -94,7 +94,7 @@ import PQueue from "p-queue";
 
 import { reactive, ref } from "vue";
 
-import useIndexedDB from "@/hooks/useIndexedDB";
+import { useCredentialImport } from "@/persistence/importCredentials";
 import { useTokenStore } from "@/stores/tokenStore";
 import {
   buildRoleBin,
@@ -106,7 +106,7 @@ import { getServerList, getTokenId, transformToken } from "@/utils/token";
 
 const $emit = defineEmits(["cancel", "ok"]);
 
-const { storeArrayBuffer } = useIndexedDB();
+const { stageBin, commitRoles } = useCredentialImport();
 
 const cancel = () => {
   roleList.value = [];
@@ -174,11 +174,7 @@ const addSelectedRole = async (roleInfo: any) => {
     const roleToken = await transformToken(newBinBuffer);
     const roleName = roleInfo.name || `角色_${roleInfo.roleId}`;
 
-    // 刷新indexDB数据库token数据 (保存原始bin)
-    const saved = await storeArrayBuffer(tokenId, newBinBuffer);
-    if (!saved) {
-      throw new Error("保存BIN数据到IndexedDB失败，请检查浏览器存储空间或权限");
-    }
+    stageBin(tokenId, newBinBuffer);
 
     let sid = Number(roleInfo.serverId);
     let roleIndex = 0;
@@ -228,7 +224,6 @@ const addSelectedRole = async (roleInfo: any) => {
 
 const uploadBin = (binFile: File) => {
   tQueue.add(async () => {
-    console.log("上传文件数据:", binFile);
     const reader = new FileReader();
     reader.onload = async (e) => {
       const userToken = e.target?.result as ArrayBuffer;
@@ -246,7 +241,7 @@ const uploadBin = (binFile: File) => {
         } else {
           serverListData.value = [];
         }
-        console.log("Server List:", parsedList);
+
         message.success("获取服务器角色列表成功，请选择角色添加");
       } catch (err) {
         console.error("Failed to get server list", err);
@@ -259,11 +254,9 @@ const uploadBin = (binFile: File) => {
         const binMsg = g_utils.parse(userToken);
         let binData = binMsg.getData();
         if (!binData && (binMsg as any)._raw) {
-          console.log("Bin文件 getData() 为空，尝试使用 _raw");
           binData = { ...(binMsg as any)._raw };
         }
 
-        console.log("Bin文件解析:", binData);
         binDecodedResult.value = JSON.stringify(binData, null, 2);
         originalBinData.value = binData;
       } catch (err: any) {
@@ -284,22 +277,11 @@ const handleImport = async () => {
     message.error("请先上传bin文件！");
     return;
   }
-  roleList.value.forEach((role) => {
-    // tokenStore.gameTokens中发现已存在的重复名称，则移出token后重新添加
-    const gameToken = tokenStore.gameTokens.find((t) => t.id === role.id);
-    if (gameToken) {
-      console.log("移除同名token:", gameToken);
-      // tokenStore.removeToken(gameToken.id);
-      tokenStore.updateToken(gameToken.id, {
-        ...role,
-      });
-    } else {
-      tokenStore.addToken({
-        ...role,
-      });
-    }
-  });
-  console.log("当前Token列表:", tokenStore.gameTokens);
+  try {
+    await commitRoles(roleList.value);
+  } catch {
+    return message.error("角色未保存，请检查数据库连接后重试");
+  }
   message.success("Token添加成功");
   roleList.value = [];
   $emit("ok");

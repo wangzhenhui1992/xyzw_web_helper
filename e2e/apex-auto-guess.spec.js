@@ -6,13 +6,25 @@ test.use({ timezoneId: "Asia/Shanghai" });
 test.beforeEach(async ({ page }) => {
   // 第一期 64 强（赛程 20）已开放，第二期同时处于报名阶段。
   await page.clock.setFixedTime(new Date("2026-07-20T12:00:00+08:00"));
-  await seedGameRoles(page);
+  const settings = JSON.stringify({
+    claimHangUp: false,
+    bossTimes: 0,
+    arenaEnable: false,
+    freeGachaEnable: false,
+    commandDelay: 0,
+    taskDelay: 0,
+  });
+  await seedGameRoles(page, {
+    "daily-settings:role-a": settings,
+    "daily-settings:role-b": settings,
+  });
   await page.route("**/*", (route) =>
     new URL(route.request().url()).hostname === "127.0.0.1"
-      ? route.continue()
+      ? route.fallback()
       : route.abort(),
   );
   await page.goto("/admin/game-features");
+  await page.waitForFunction(() => document.querySelector("#app")?.__vue_app__);
   await page.evaluate(() => {
     const pinia =
       document.querySelector("#app").__vue_app__.config.globalProperties.$pinia;
@@ -183,19 +195,6 @@ test("日常一键补差按各角色独立保存的开关执行竞猜和助威",
         statistics: { "artifact:normal:lottery:time": dailyTime },
       },
     });
-    for (const role of ["role-a", "role-b"]) {
-      localStorage.setItem(
-        `daily-settings:${role}`,
-        JSON.stringify({
-          claimHangUp: false,
-          bossTimes: 0,
-          arenaEnable: false,
-          freeGachaEnable: false,
-          commandDelay: 0,
-          taskDelay: 0,
-        }),
-      );
-    }
   }, conditions);
   const daily = page.locator(".daily-task");
   const settingsButton = daily.getByRole("button", { name: "任务设置" });

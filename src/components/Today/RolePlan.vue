@@ -5,8 +5,8 @@
         <NIcon :size="32" color="var(--teal)"><ShieldCheckmarkOutline /></NIcon>
         <h2>{{ renew ? "更新登录凭据" : "授权后台托管" }}</h2>
         <p>
-          只上传「{{ row.name }}」的游戏 Token、标识和显示信息。服务器核验游戏
-          ID 后加密保存 Token，不上传 BIN 或账号备份。
+          将「{{ row.name }}」的游戏 Token 单独授权给调度服务，核验角色 ID
+          后加密保存。调度服务不读取个人数据库中的 BIN、其他角色或备份。
         </p>
         <p v-if="!secure">
           当前为 HTTP 本机页，无法上传托管凭据。请在 HTTPS 或 SSH

@@ -568,6 +568,7 @@
 <script setup>
 import { NInput, useDialog, useMessage } from "naive-ui";
 import { computed, h, onMounted, ref, watch } from "vue";
+import { appStorage } from "@/persistence/store";
 import { useTokenStore } from "@/stores/tokenStore";
 import {
   color,
@@ -1269,7 +1270,7 @@ const loadSavedLineups = () => {
     const token = tokenStore.selectedToken;
     if (!token) return;
     const key = `${STORAGE_KEY}_${token.id}`;
-    const data = localStorage.getItem(key);
+    const data = appStorage.getItem(key);
     if (data) {
       savedLineups.value = JSON.parse(data);
     } else {
@@ -1286,7 +1287,7 @@ const saveLineupsToStorage = () => {
     const token = tokenStore.selectedToken;
     if (!token) return;
     const key = `${STORAGE_KEY}_${token.id}`;
-    localStorage.setItem(key, JSON.stringify(savedLineups.value));
+    appStorage.setItem(key, JSON.stringify(savedLineups.value));
   } catch (e) {
     console.error("保存阵容到缓存失败:", e);
     message.error("保存阵容失败");

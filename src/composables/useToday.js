@@ -1,6 +1,7 @@
 import { useMessage } from "naive-ui";
 import { computed, inject, onUnmounted, ref } from "vue";
 import { useRoleOnline } from "@/composables/useRoleOnline";
+import { appStorage } from "@/persistence/store";
 import { useTokenStore } from "@/stores/tokenStore";
 import { api, authorizeRole, knownRole, session } from "@/tasks/api";
 import { gameConfig } from "@/tasks/config.js";
@@ -28,7 +29,7 @@ const labels = {
 };
 const localCache = () => {
   try {
-    return JSON.parse(localStorage.getItem(cacheKey)) || [];
+    return JSON.parse(appStorage.getItem(cacheKey)) || [];
   } catch {
     return [];
   }
@@ -169,9 +170,9 @@ export function useToday() {
   });
   function save() {
     try {
-      localStorage.setItem(cacheKey, JSON.stringify(local.value.slice(0, 250)));
+      appStorage.setItem(cacheKey, JSON.stringify(local.value.slice(0, 250)));
     } catch {
-      message.warning("本机记录保存失败");
+      message.warning("执行记录保存失败");
     }
   }
   async function manual(row, mode) {

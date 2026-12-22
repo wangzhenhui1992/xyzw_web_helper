@@ -8,15 +8,14 @@ import {
   getUserToken as dbGetUserToken,
   putGameToken as dbPutGameToken,
   setUserToken as dbSetUserToken,
-  migrateFromLocalStorageIfNeeded,
 } from "@/utils/tokenDb";
 
 /**
  * 本地Token管理器
- * 用于管理用户认证token和游戏角色token的本地存储
+ * 用于管理用户认证token和游戏角色token的工作台
  */
 export const useLocalTokenStore = defineStore("localToken", () => {
-  // 状态（内存态，实际持久化到 IndexedDB）
+  // 状态（内存态，实际持久化到工作台数据库）
   const userToken = ref(null);
   const gameTokens = ref({});
   const wsConnections = ref({}); // WebSocket连接状态
@@ -30,7 +29,7 @@ export const useLocalTokenStore = defineStore("localToken", () => {
   // 用户认证token管理
   const setUserToken = (token) => {
     userToken.value = token;
-    // 持久化到 IndexedDB（异步，不阻塞 UI）
+    // 持久化到工作台数据库（异步，不阻塞 UI）
     dbSetUserToken(token).catch((e) => console.warn("保存用户Token失败:", e));
   };
 
@@ -443,10 +442,7 @@ export const useLocalTokenStore = defineStore("localToken", () => {
   // 初始化
   const initTokenManager = async () => {
     try {
-      // 一次性迁移旧 localStorage 数据（如有）
-      await migrateFromLocalStorageIfNeeded();
-
-      // 从 IndexedDB 恢复
+      // 从工作台数据库恢复
       const [dbUser, dbTokens] = await Promise.all([
         dbGetUserToken(),
         dbGetAllGameTokens(),

@@ -164,6 +164,7 @@ import {
   ref,
 } from "vue";
 import { useRouter } from "vue-router";
+import { launchStorage } from "@/persistence/temporary";
 import {
   buildMultiGameFrameSrc,
   closeMultiGameSession,
@@ -234,7 +235,7 @@ function failureReason(reason) {
 
 function readLaunchSafely() {
   try {
-    return readActiveMultiGameLaunch(window.sessionStorage);
+    return readActiveMultiGameLaunch(launchStorage);
   } catch {
     return null;
   }
@@ -372,7 +373,7 @@ async function moveFrame(scopeId, direction, event) {
     const updatedLaunch = moveMultiGameSession({
       scopeId,
       direction,
-      sessionStorage: window.sessionStorage,
+      sessionStorage: launchStorage,
     });
     if (!updatedLaunch) return;
 
@@ -398,8 +399,8 @@ function closeFrame(frame) {
   try {
     const updatedLaunch = closeMultiGameSession({
       scopeId: frame.scopeId,
-      localStorage: window.localStorage,
-      sessionStorage: window.sessionStorage,
+      localStorage: launchStorage,
+      sessionStorage: launchStorage,
     });
     clearFrameTimeout(frame.scopeId);
     frameElements.delete(frame.scopeId);

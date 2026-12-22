@@ -192,3 +192,36 @@ test("install rolls back earlier descriptors when a later method cannot be repla
 });
 
 export { MemoryStorage };
+
+test("single and multi game frames keep launch and tab data ephemeral, with separate database settings per role", async () => {
+  const { gamePreferences } =
+    await import("../src/persistence/gamePreferences.js");
+  const { memory } = await import("../src/persistence/temporary.js");
+  const { appStorage, initializeWorkspace } =
+    await import("../src/persistence/store.js");
+  initializeWorkspace([]);
+  for (const scope of ["single", "mg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]) {
+    const RealmStorage = createRealmStorageClass();
+    const original = new RealmStorage();
+    const tabs = new RealmStorage();
+    const win = {
+      Storage: RealmStorage,
+      localStorage: original,
+      sessionStorage: tabs,
+    };
+    const backing = memory();
+    const prefix = scope === "single" ? "" : `multi-game:${scope}:`;
+    backing.setItem(`${prefix}current_bin_id`, scope);
+    bridge.install(win, scope, backing, { gamePreferences, memory });
+    win.localStorage.setItem("GM_layout", scope);
+    win.localStorage.setItem("bin_data_example", "synthetic-hex");
+    win.sessionStorage.setItem("tab", "temporary");
+    assert.equal(original.values.size, 0);
+    assert.equal(tabs.values.size, 0);
+    assert.equal(backing.getItem(`${prefix}bin_data_example`), "synthetic-hex");
+    assert.deepEqual(JSON.parse(appStorage.getItem(`game-settings:${scope}`)), [
+      ["GM_layout", scope],
+    ]);
+    assert.equal(gamePreferences(memory(), scope).getItem("GM_layout"), scope);
+  }
+});

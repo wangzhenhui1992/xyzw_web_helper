@@ -180,7 +180,7 @@ test("legacy and new batch templates preserve per-account camp selections", () =
     defaultSettings,
     defaultTemplate,
     CAMP_DEFAULTS,
-    localStorage: {
+    appStorage: {
       getItem: (key) => saved.get(key) ?? null,
       setItem: (key, value) => saved.set(key, value),
     },
