@@ -148,24 +148,144 @@ export async function campAttacks({
   return state ?? pending("尚未取得营地状态");
 }
 
-export async function saltCupStatus({ read, config, now }) {
-  const slot = cupWindows(config.FootballMatchScheduleConf).find(
-    (t) => now() < t.end,
+// Android config 71fa9 and public da6870e190 agree on the no-item,
+// zero-price activity and its two rewards. Reject new cost signals even
+// when the activity itself still has a zero admission price.
+function cupCost(data) {
+  return Object.entries(data).some(([key, value]) =>
+    /cost|price|fee|spend|consume|stake|wager|charge|pay(?!load)|paid|currency|betAmount|betItem|betCoin/i.test(
+      key,
+    )
+      ? value !== 0 &&
+        value !== false &&
+        !(Array.isArray(value) && !value.length)
+      : /^(?:isFree|free|freeBet)$/i.test(key) && value !== true,
   );
+}
+function freeCup(config, slot) {
+  const row = config.FootballMatchScheduleConf[slot.id];
+  const act = config.ActFestivalConf?.[row?.actId];
+  const rules = config.FootballMatchConstantConf;
+  const reward = (items) =>
+    Array.isArray(items) &&
+    items.length > 0 &&
+    items.every((item) => valid(item?.value) && item.value > 0);
+  return (
+    row?.id === slot.id &&
+    valid(row.actId) &&
+    row.actId > 0 &&
+    act?.id === row.actId &&
+    act.actType === 32 &&
+    act.price === 0 &&
+    act.itemId === 0 &&
+    valid(act.start) &&
+    act.start <= row.betStart &&
+    valid(act.end) &&
+    act.end >= row.betEnd &&
+    valid(rules?.footballMatchStart) &&
+    rules.footballMatchStart <= row.betStart &&
+    valid(rules.footballMatchEnd) &&
+    rules.footballMatchEnd >= row.betEnd &&
+    reward(rules.betReward) &&
+    reward(rules.betParticipationReward) &&
+    ![act, row, rules].some(cupCost)
+  );
+}
+
+export async function saltCupStatus({
+  read,
+  write,
+  config,
+  now,
+  roleId,
+  inspectOnly,
+  cupPick,
+  sleep,
+}) {
+  const slots = cupWindows(config.FootballMatchScheduleConf);
+  const slot = slots.find((t) => now() < t.end);
   if (!slot || now() < slot.start) return later(slot, "暂无后续赛程");
-  const bets = (await read("saltcup26_getbetinfo"))?.roleData?.betRecord?.[
-    slot.id
-  ];
-  if (!record(bets) || now() >= slot.end) return pending("未确认本场盐杯记录");
-  const matches = Object.values(bets);
-  if (!matches.length || matches.some((t) => ![0, 1, 2, 3].includes(t?.pick)))
-    return pending("本场对阵待核对");
-  const done = matches.filter((t) => t.pick !== 0).length;
-  return outcome(
-    "checked",
-    `已选 ${done}/${matches.length} 场 · 仅查询`,
-    slot.end,
-  );
+  if (
+    slots.some(
+      (t) =>
+        t !== slot &&
+        (t.id === slot.id || (t.start < slot.end && t.end > slot.start)),
+    )
+  )
+    return pending("盐杯赛程重复或重叠，请在游戏核对");
+  const guard = () => {
+    if (now() < slot.start || now() >= slot.end) throw new Closed();
+  };
+  const lookup = async () => {
+    const response = await read("saltcup26_getbetinfo", {}, guard);
+    guard();
+    if (!record(response) || cupCost(response)) return null;
+    const { roleData } = response;
+    const bets = roleData?.betRecord?.[slot.id];
+    if (
+      !record(bets) ||
+      (roleData.roleId != null && String(roleData.roleId) !== String(roleId)) ||
+      cupCost(roleData)
+    )
+      return null;
+    const choices = new Map();
+    for (const [id, match] of Object.entries(bets)) {
+      if (
+        !id.trim() ||
+        !record(match) ||
+        (match.matchId != null && String(match.matchId) !== id) ||
+        ![0, 1, 2, 3].includes(match.pick) ||
+        cupCost(match)
+      )
+        return null;
+      choices.set(id, match.pick);
+    }
+    return choices.size ? choices : null;
+  };
+  let awaitingPick = false;
+  try {
+    const picks = await lookup();
+    if (!picks) return pending("未确认本场盐杯记录");
+    const todo = [...picks.keys()].filter((id) => picks.get(id) === 0);
+    const summary = `已选 ${picks.size - todo.length}/${picks.size} 场`;
+    if (!todo.length) return outcome("checked", summary, slot.end);
+    if (!freeCup(config, slot))
+      return outcome(
+        "skipped",
+        `${summary} · 未确认免费规则，仅查询`,
+        slot.end,
+      );
+    if (inspectOnly !== false || ![1, 2, 3].includes(cupPick))
+      return outcome("available", `${summary} · 仅查询`, slot.end);
+
+    for (const matchId of todo) {
+      guard();
+      await write("saltcup26_placebet", { matchId, pick: cupPick }, guard);
+      awaitingPick = true;
+      // Pace writes before the confirmation read, so the next selection
+      // is always based on a fresh, unchanged list of this role's picks.
+      if (todo.length > 1) await sleep(1200);
+      const after = await lookup();
+      picks.set(matchId, cupPick);
+      if (
+        after?.size !== picks.size ||
+        [...picks].some(([id, pick]) => after.get(id) !== pick)
+      )
+        return pending("盐杯选项回读未确认，本轮停止竞猜");
+      awaitingPick = false;
+    }
+    const label = ["", "主胜", "平局", "客胜"][cupPick];
+    return outcome(
+      "completed",
+      `已选 ${picks.size}/${picks.size} 场 · 本轮${label} ${todo.length} 场`,
+      slot.end,
+    );
+  } catch (error) {
+    if (!(error instanceof Closed)) throw error;
+    return awaitingPick
+      ? pending("盐杯已截止，最后一场选择待核实")
+      : skipped("本场盐杯竞猜已截止");
+  }
 }
 
 function guessedTeams(info, slot, now, roleId) {

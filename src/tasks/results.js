@@ -96,7 +96,10 @@ export function reviewResult(id, item) {
     )
       return {
         status: "checked",
-        note: note.replace(suffix, ` · 挑战需手动进行（${period}最多 10 场）`),
+        note: note.replace(
+          suffix,
+          ` · 仅核对，免费挑战需单独开启（${period}最多 10 场）`,
+        ),
       };
   }
   if (id === "7" && note === "游戏拒绝请求（400122）")

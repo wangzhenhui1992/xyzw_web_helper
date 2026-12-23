@@ -543,10 +543,21 @@ test("功法和赛事可分角色授权，补领与挑战、选队分开确认�
   await expect(page.locator(".plan")).toContainText(
     "每场开赛前 60 分钟和 15 分钟",
   );
-  for (const label of ["篝火营地挑战", "盐山竞猜"]) {
+  await expect(page.locator(".plan")).toContainText("10:10、15:00、21:00");
+  for (const label of ["四阵营灯神免费挑战", "深海灯神免费挑战"])
+    await expect(check(label)).not.toBeChecked();
+  for (const label of ["篝火营地挑战", "盐山竞猜", "盐杯竞猜"]) {
     await expect(check(label)).not.toBeChecked();
     await check(label).check();
   }
+  await expect(btn("保存计划")).toBeDisabled();
+  const draw = page.getByRole("radio", { name: "平局" });
+  await draw.check();
+  await expect(btn("保存计划")).toBeEnabled();
+  await check("盐杯竞猜").uncheck();
+  await check("盐杯竞猜").check();
+  await expect(draw).not.toBeChecked();
+  await draw.check();
   await expect(page.locator(".camp-settings")).toContainText("阵容 1");
   await btn("保存计划").click();
   await expect.poll(() => plan.tasks).toContain("apex-guess");
@@ -554,14 +565,26 @@ test("功法和赛事可分角色授权，补领与挑战、选队分开确认�
   expect(plan).not.toHaveProperty("legacyExtra");
   expect(plan.tasks).toContain("legacy-hangup");
   expect(plan.tasks).toContain("camp-attack");
+  expect(plan.tasks).toContain("salt-cup");
+  expect(plan.cupPick).toBe(2);
   expect(plan.campSettings.campFormation).toEqual(1);
   expect(requests).toEqual([]);
   await expect(btn("测试主号 盐山竞猜")).toHaveAttribute("title", /已启用/);
-  for (const label of ["补领活动奖励", "挑战营地", "盐山竞猜", "收残卷"]) {
+  for (const label of [
+    "补领活动奖励",
+    "挑战营地",
+    "盐山竞猜",
+    "盐杯竞猜",
+    "收残卷",
+  ]) {
     await btn("分组操作").click();
     await btn(label).click();
     if (label === "盐山竞猜")
       await expect(page.getByText(/已提交的选择不能撤回/)).toBeVisible();
+    if (label === "盐杯竞猜")
+      await expect(
+        page.getByText(/所有未选的免费对阵选「平局」/),
+      ).toBeVisible();
     if (label === "挑战营地")
       await expect(page.getByText(/最多 10 次或 3 胜，本机角色/)).toBeVisible();
     await btn("确认执行").click();
@@ -569,10 +592,12 @@ test("功法和赛事可分角色授权，补领与挑战、选队分开确认�
   await expect
     .poll(() => requests)
     .toEqual(
-      ["events", "camp-attack", "apex-guess", "legacy-hangup"].map((mode) => ({
-        id: "role-a",
-        mode,
-      })),
+      ["events", "camp-attack", "apex-guess", "salt-cup", "legacy-hangup"].map(
+        (mode) => ({
+          id: "role-a",
+          mode,
+        }),
+      ),
     );
   await btn("切换主题").click();
   expect(

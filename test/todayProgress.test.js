@@ -517,3 +517,27 @@ test("历史邮件正常响应无需再核对，真实超时和业务拒绝仍�
     assert.equal(results.reviewRun(run).status, "partial");
   }
 });
+
+test("盐杯格只允许已配置竞猜选项的托管角色提交，显示本场进度", () => {
+  const column = cycleColumns.find((c) => c.id === "salt-cup");
+  assert.equal(column.readOnly, false);
+  const row = progress([], {
+    passes: {
+      "salt-cup": {
+        status: "available",
+        note: "已选 1/3 场 · 仅查询",
+        at: now,
+      },
+    },
+  });
+  const cell = cycleCell(row, column, now);
+  assert.equal(cell.enabled, false);
+  assert.equal(cell.short, "1/3");
+  assert.equal(cell.label, "可竞猜");
+  row.plan = { ...row.plan, tasks: ["salt-cup"], cupPick: 2 };
+  assert.equal(cycleCell(row, column, now).enabled, true);
+  assert.equal(
+    canRunCycle({ ...row, managed: false, local: true }, "salt-cup"),
+    false,
+  );
+});

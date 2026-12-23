@@ -42,6 +42,7 @@ import {
   trackingIds,
   validPlan,
   weeklyIds,
+  weekStart,
 } from "./plan.js";
 import { mailProcessed } from "./results.js";
 import { runTower } from "./tower.js";
@@ -181,6 +182,7 @@ export async function runPlan({
   check = () => {},
   report = () => {},
   reserve = () => false,
+  confirmedGift = () => false,
   sleep = wait,
   now = Date.now,
 }) {
@@ -213,6 +215,7 @@ export async function runPlan({
     );
   function active(id) {
     if (view.locks[id] || (!hosted && hostedIds.includes(id))) return false;
+    if (id === "salt-cup" && !inspectOnly && !hosted) return false;
     if (mode === "overview-sync")
       return trackingIds.includes(id) || id === "pass-weekly";
     if (mode === "events-sync")
@@ -766,11 +769,6 @@ export async function runPlan({
     inspectOnly,
     roleId: identity,
   };
-  if (active("salt-cup"))
-    await step("salt-cup", async () => {
-      const outcome = await saltCupStatus(contest);
-      result("salt-cup", outcome.status, outcome.reason, outcome);
-    });
   const longBatch = scheduled && (active("tower") || active("evo-fight"));
   for (const { id } of longBatch ? scheduledExtras : extras) {
     // An authorized challenge checks chapter rewards before and after the
@@ -814,7 +812,12 @@ export async function runPlan({
           battleVersion: session.battleVersion,
           reserve: (key, amount, max) => {
             assertLive();
-            return reserve(started, key, amount, max);
+            // The ledger prunes past dates. Keep each deep-sea attempt through Sunday.
+            const through =
+              id === "deep-auto"
+                ? gameDay(weekStart(now()) + 6 * 86400000)
+                : started;
+            return reserve(through, key, amount, max);
           },
           onBossProgress: (battles) =>
             result(id, "running", `本轮已核实咸王挑战 ${battles} 场`, {
@@ -866,6 +869,13 @@ export async function runPlan({
           ...contest,
           role,
           claim: !inspectOnly,
+        });
+        return result(id, outcome.status, outcome.reason, outcome);
+      }
+      if (id === "salt-cup") {
+        const outcome = await saltCupStatus({
+          ...contest,
+          cupPick: plan.cupPick,
         });
         return result(id, outcome.status, outcome.reason, outcome);
       }
@@ -1045,6 +1055,14 @@ export async function runPlan({
           `已领 ${count() ?? "未知"}/3`,
         );
       }
+      // For single daily freebies the game has no separate claim-state
+      // field. Reuse only confirmed same-role, same-day receipts on rechecks.
+      if (
+        selected &&
+        (id === "gift" || id === "collection") &&
+        confirmedGift(id)
+      )
+        return result(id, "checked", "今日已有领取确认，未重复请求");
       const deal = raw.DailyDealConf?.[1];
       if (
         id === "gift" &&

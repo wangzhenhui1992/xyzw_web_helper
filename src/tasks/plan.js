@@ -1,6 +1,7 @@
 import { LINEUP_RULES } from "../utils/HeroList.js";
 
-const contenders = ["camp-attack", "apex-guess"];
+const contenders = ["camp-attack", "apex-guess", "salt-cup"];
+export const cupPicks = ["主胜", "平局", "客胜"];
 export const extraOptIns = [
   "evo-fight",
   "bottle-auto",
@@ -9,6 +10,8 @@ export const extraOptIns = [
   "free-fish",
   "genie-fight",
   "deep-fight",
+  "genie-auto",
+  "deep-auto",
   "study",
   "dream-team",
 ];
@@ -22,6 +25,8 @@ export const freeDailyIds = [
   "free-fish",
   "genie-fight",
   "deep-fight",
+  "genie-auto",
+  "deep-auto",
   "study",
   "dream-team",
 ];
@@ -97,6 +102,12 @@ export const extras = [
     "C17",
     "开赛前选助威数领先的一方，平票跳过，不投鼓槌",
   ],
+  [
+    "salt-cup",
+    "盐杯竞猜",
+    "C18",
+    "按该角色指定的结果填写开放期内的免费场次，跳过已选对阵。提交后无法撤回。",
+  ],
   ["camp", "篝火营地领奖", "C15", "仅收已达成任务和声望奖励，不发起挑战"],
   ["gift", "每日免费特惠", "B28", "金砖 ×66、木材火把 ×5、进阶石 ×50"],
   ["cards", "每日卡礼包", "B29", "仅领免费卡和已有永久卡，不开卡或续费"],
@@ -141,19 +152,29 @@ export const extras = [
   ["weird-tower-tasks", "怪异塔任务", "A08", "当期个人与军团达标奖"],
   ["legacy-hangup", "功法探索", "A14", "当季挂机残卷"],
   ["hangup-help", "挂机加钟", "B04", "只补可用的免费助力槽位，不购买时长"],
-  ["hangup-income", "持续收挂机收益", "B03", "完成每日五次后仍按时收取"],
+  [
+    "hangup-income",
+    "持续收挂机收益",
+    "B03",
+    "00:35 起每 2 小时收取一次，达标后继续收取",
+  ],
   [
     "bottle-auto",
     "盐罐机器人与持续收罐",
     "B05",
-    "日常达标后也会定时检查、启动和收取。运行中不重置计时，自动占罐可能影响手动占罐",
+    "每小时第 35 分检查，日常达标后也会启动和收取。运行中不重置计时，自动占罐可能影响手动占罐",
   ],
-  ["daily-boss", "每日咸王", "B17", "按当前阵容挑战，每天最多 3 场"],
+  [
+    "daily-boss",
+    "每日咸王",
+    "B17",
+    "09:30、15:30、21:30 检查，按当前阵容每天最多尝试 3 场",
+  ],
   [
     "club-boss",
     "俱乐部BOSS",
     "C02",
-    "每天只打前两次免费挑战，不换阵或购买次数",
+    "09:35、15:35、22:35 检查，只打当天前两次免费挑战，不换阵或购买次数",
   ],
   [
     "free-fish",
@@ -165,9 +186,26 @@ export const extras = [
     "genie-fight",
     "四阵营灯神挑战核对",
     "B20",
-    "核对通关和挑战状态，无法确认免费挑战时需手动处理",
+    "只读核对通关层数、挑战进度与免费扫荡，不发起挑战",
   ],
-  ["deep-fight", "深海灯神挑战核对", "B22", "核对本周挑战资格，不用扫荡券"],
+  [
+    "deep-fight",
+    "深海灯神挑战核对",
+    "B22",
+    "只读核对本周挑战进度与免费扫荡，不发起挑战",
+  ],
+  [
+    "genie-auto",
+    "四阵营灯神免费挑战",
+    "B20",
+    "每天 10:30 检查，使用已保存阵容轮流挑战未通关阵营，每天合计最多 10 场。无法确认免费余量时跳过。",
+  ],
+  [
+    "deep-auto",
+    "深海灯神免费挑战",
+    "B22",
+    "每天 10:40 检查，使用已保存阵容，每周最多 10 场。无法确认免费余量时跳过。",
+  ],
   ["study", "咸鱼大冲关", "B37", "只处理当日已确认的免费场次，不消耗能量"],
   [
     "dream-team",
@@ -274,6 +312,9 @@ export function validPlan(plan) {
         new Set(plan.times).size === plan.times.length)) &&
     valid(plan.tasks, options) &&
     (plan.campSettings === undefined || validCamp(plan.campSettings)) &&
+    (plan.tasks.includes("salt-cup")
+      ? [1, 2, 3].includes(plan.cupPick)
+      : plan.cupPick === undefined) &&
     (plan.legacyExtra === undefined ||
       (typeof plan.legacyExtra === "boolean" &&
         (!plan.legacyExtra || plan.tasks.includes("legacy-hangup")))) &&
@@ -308,6 +349,7 @@ export const weeklyIds = [
   "weekly-rewards",
   "nightmare-rewards",
   "deep-fight",
+  "deep-auto",
 ];
 export const eventIds = [
   "peach",
@@ -317,15 +359,10 @@ export const eventIds = [
   "weird-tower-tasks",
   "legacy-hangup",
 ];
-export const trackingIds = [
-  "tower-rewards",
-  ...eventIds,
-  ...contenders,
-  "salt-cup",
-];
+export const trackingIds = ["tower-rewards", ...eventIds, ...contenders];
 // An explicit allowlist keeps new challenges, draws and purchases out of claim-only runs.
 export const groups = {
-  weekly: weeklyIds.filter((id) => id !== "deep-fight"),
+  weekly: weeklyIds.filter((id) => !participation.includes(id)),
   events: [...eventIds, "pass-daily", "merge-rewards", "free-events"],
   rewards: [
     "points",

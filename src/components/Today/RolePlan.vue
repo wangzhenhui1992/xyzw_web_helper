@@ -160,7 +160,7 @@
           >
         </label>
         <p class="muted">
-          赛期周二至周四 10:10 和 21:00 核对，挑战 10 次或胜 3
+          赛期周二至周四 10:10、15:00、21:00 核对，挑战 10 次或胜 3
           场停止。默认出战阵容 1，不购买次数，不用道具。领奖开关独立。
         </p>
         <CampSettingsFields
@@ -189,6 +189,41 @@
           每场开赛前 60 分钟和 15
           分钟核对，选择助威数领先的一方。跳过平票和已选对阵，不消耗鼓槌。
         </p>
+        <label class="extra-slot">
+          <input
+            type="checkbox"
+            v-model="draft.tasks"
+            value="salt-cup"
+            aria-label="盐杯竞猜"
+          />盐杯竞猜
+          <small v-if="row.locks['salt-cup']" class="lock-note"
+            >未解锁 · {{ row.locks["salt-cup"] }}</small
+          >
+          <small
+            v-if="draft.enabled && draft.tasks.includes('salt-cup')"
+            class="next"
+            >{{ nextTime("salt-cup") }}</small
+          >
+        </label>
+        <p class="muted">
+          每场竞猜截止前 60 分钟和 15
+          分钟检查，按下方选择填写所有未选的免费场次。已提交的选择不能撤回。无赛程时等待官方开放。
+        </p>
+        <div
+          v-if="draft.tasks.includes('salt-cup')"
+          class="tools cup-options"
+          role="radiogroup"
+          aria-label="盐杯竞猜结果"
+        >
+          <label v-for="(pick, i) of cupPicks" :key="pick">
+            <input
+              type="radio"
+              v-model="draft.cupPick"
+              :value="i + 1"
+              name="cup-pick"
+            />{{ pick }}
+          </label>
+        </div>
       </section>
       <section>
         <h3>其他单独授权 · 仅后台</h3>
@@ -248,7 +283,15 @@
         </p>
       </section>
       <div v-if="row.busy" class="muted">执行中，请停止后再修改计划。</div>
-      <div v-if="!validPlan(draft)" class="muted">请至少选择一项任务。</div>
+      <div
+        v-if="draft.tasks.includes('salt-cup') && !draft.cupPick"
+        class="muted"
+      >
+        请先选择盐杯竞猜结果。
+      </div>
+      <div v-else-if="!validPlan(draft)" class="muted">
+        请至少选择一项任务。
+      </div>
       <div class="between">
         <button
           class="btn primary"
@@ -287,6 +330,7 @@ import { spendTask } from "@/tasks/cycleProgress";
 import {
   allowed,
   costs,
+  cupPicks,
   dailyBottleNotice,
   defaults,
   eventIds,
@@ -330,7 +374,7 @@ const taskGroups = [
   {
     title: "免费任务与进度核对",
     items: daily,
-    note: "登录随连接完成。竞技场在 06:00–22:00 内补免费场次。开箱、黑市和额外招募需在下方单独授权。日周活跃奖励随任务领取，23:15 和 23:45 再核对。",
+    note: "登录随连接完成。挂机从 00:35 起每 2 小时检查，盐罐每小时第 35 分检查。免费特惠、每日卡和珍宝阁 21:40 补查。竞技场在 06:00–22:00 内补免费场次。开箱、黑市和额外招募需在下方单独授权。日周活跃奖励随任务领取，23:15 和 23:45 再核对。",
   },
   {
     title: "本周任务",
@@ -365,6 +409,12 @@ const draft = ref(copyPlan());
 const saving = ref(false);
 const consent = ref(false);
 const renew = ref(false);
+watch(
+  () => draft.value.tasks.includes("salt-cup"),
+  (v) => {
+    if (!v) delete draft.value.cupPick;
+  },
+);
 watch(
   () => draft.value.tasks.includes("4"),
   (v) => {
@@ -424,6 +474,15 @@ async function submit(action) {
 }
 </script>
 <style scoped>
+.cup-options label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  padding: 6px 10px;
+  background: var(--pond);
+  border-radius: 7px;
+}
 .extra-slot {
   display: flex;
   align-items: center;

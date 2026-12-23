@@ -5,6 +5,7 @@ import {
   dreamMembers,
   ensureDreamTeam,
 } from "./dreamSelection.js";
+import { genieUses, runGenieChallenge } from "./genieChallenge.js";
 import { clock, gameDay, gameWeekday, weekStart } from "./plan.js";
 
 const completed = (reason) => ({ status: "completed", reason });
@@ -155,6 +156,21 @@ function bossReceiptIssue(result, bossId, battleVersion) {
     return "咸王缺少战斗结果";
 }
 
+// The send guard runs after queue delays, cancellation and game-day checks.
+// An empty reply is still a sent attempt, distinct from a denied reservation.
+async function reservedAttempt(write, command, args, reserve) {
+  const denied = new Error("挑战额度不足");
+  try {
+    const reply = await write(command, args, () => {
+      if (!reserve()) throw denied;
+    });
+    return { reply };
+  } catch (error) {
+    if (error !== denied) throw error;
+    return null;
+  }
+}
+
 // The game allows unlimited daily boss challenges. Limit this assistant to
 // the legacy daily target and reserve each attempt before a possible lost ack.
 async function boss({
@@ -177,10 +193,16 @@ async function boss({
   )
     return deferred("当日咸王或战斗版本待核对");
   let battles = 0;
-  while (battles < 3 && reserve?.("daily-boss", 1, 3)) {
-    const result = await write("fight_startboss", { bossId, battleVersion });
+  while (battles < 3) {
+    const attempt = await reservedAttempt(
+      write,
+      "fight_startboss",
+      { bossId, battleVersion },
+      () => reserve?.("daily-boss", 1, 3),
+    );
+    if (!attempt) break;
     await readRole();
-    const reason = bossReceiptIssue(result, bossId, battleVersion);
+    const reason = bossReceiptIssue(attempt.reply, bossId, battleVersion);
     if (reason)
       return {
         ...deferred(`本轮已核实 ${battles} 场 · ${reason}，停止追加挑战`),
@@ -216,6 +238,7 @@ export function clubBossProgress(role, now) {
 
 async function clubBoss(ctx) {
   const { config, now, battleVersion, write, readRole, reserve } = ctx;
+  const previous = clubUses(ctx.role, now());
   let role = await readRole();
   if (!/^[1-9]\d*$/.test(String(role.legionId)))
     return skipped("未确认俱乐部资格");
@@ -226,6 +249,8 @@ async function clubBoss(ctx) {
     return deferred("军团首领战斗版本或截止时间待核对");
   let used = clubUses(role, now());
   if (used === null) return deferred("军团首领的当日次数待核对");
+  if (previous !== null && used < previous)
+    return deferred("军团首领的当日次数回退，停止本轮");
   if (used >= 2) return skipped("军团首领免费次数已用完");
   const guard = () => {
     if (clock(now()) >= "23:30") throw new WindowClosed();
@@ -237,10 +262,19 @@ async function clubBoss(ctx) {
     if (String(role.legionId) !== String(ctx.role.legionId))
       return deferred("俱乐部已变化，停止挑战");
     guard();
-    if (!reserve?.("club-boss", 1, 2))
-      return deferred("军团首领今日尝试额度已用完，待核对");
-    await write("fight_startlegionboss", { battleVersion }, guard);
+    const attempt = await reservedAttempt(
+      write,
+      "fight_startlegionboss",
+      { battleVersion },
+      () => {
+        guard();
+        return reserve?.("club-boss-ordinal", 1, used + 1);
+      },
+    );
+    if (!attempt) return deferred("军团首领本场已尝试，等待游戏确认次数");
     role = await readRole();
+    if (String(role.legionId) !== String(ctx.role.legionId))
+      return deferred("俱乐部已变化，停止挑战");
     const after = clubUses(role, now());
     if (after !== used + 1)
       return deferred("军团首领计数未按预期增加，停止本轮");
@@ -498,7 +532,7 @@ async function dream({ role, config, now, battleVersion, write, readRole }) {
   return completed(`${prefix}本轮梦境已推进 ${won} 层`);
 }
 
-function genie({ role, config, now }, deep) {
+function genie({ role, config, now, plan }, deep) {
   // GENIE_INFO and GENIE_INFO_Pearl describe the limits. role.genie holds
   // cleared indices, and genie:daily:free:* tracks sweeps, not challenges.
   const ids = deep ? [5] : [1, 2, 3, 4];
@@ -549,8 +583,13 @@ function genie({ role, config, now }, deep) {
   const progress = `${floors.join("、")} · ${sweep}`;
   if (!verified) return deferred(progress);
   if (allCleared) return checked(`${progress} · 已通关`);
+  const used = genieUses(role, deep, now());
+  const auto = plan?.tasks?.includes(deep ? "deep-auto" : "genie-auto");
+  const period = deep ? "本周" : "今日";
+  const summary =
+    used === null ? "剩余挑战次数待核实" : `${period}挑战 ${used}/${limit}`;
   return checked(
-    `${progress} · 挑战需手动进行（${deep ? "每周" : "每日"}最多 ${limit} 场）`,
+    `${progress} · ${summary}${auto || used === limit ? "" : " · 仅核对，免费挑战需单独开启"}`,
   );
 }
 
@@ -582,6 +621,9 @@ export async function runFreeDaily(id, ctx) {
         return await study(ctx);
       case "dream-team":
         return await dream(ctx);
+      case "genie-auto":
+      case "deep-auto":
+        return await runGenieChallenge(id, ctx, reservedAttempt);
       case "genie-fight":
         return genie(ctx, false);
       case "deep-fight":

@@ -127,6 +127,8 @@ export function createScheduler({
     },
   });
   const timetable = createTimetable(db, configuration, now);
+  const confirmedGift = db.prepare(`SELECT 1 FROM runs WHERE id=? AND day=?
+    AND json_extract(results,?) IN ('completed','checked') LIMIT 1`);
   const planning = new Set();
   const jobs = new Map();
   let closed = false;
@@ -283,7 +285,15 @@ export function createScheduler({
   function configure(id, plan) {
     ensureIdle(id);
     requireValue(validPlan(plan), "任务设置无效");
-    const { enabled, keepOnline, tasks, spend, weekdays, campSettings } = plan;
+    const {
+      enabled,
+      keepOnline,
+      tasks,
+      spend,
+      weekdays,
+      campSettings,
+      cupPick,
+    } = plan;
     requireValue(
       db.prepare("UPDATE roles SET plan=? WHERE id=?").run(
         encode({
@@ -293,6 +303,7 @@ export function createScheduler({
           spend,
           weekdays,
           campSettings,
+          cupPick,
         }),
         id,
       ).changes,
@@ -338,6 +349,22 @@ export function createScheduler({
       count > max
     )
       return false;
+    if (kind === "club-boss-ordinal") {
+      // Track the free slot itself: a manual first fight can leave only #2.
+      // Legacy counts do not identify that slot, so keep that day on hold.
+      if (count !== 1 || max > 2) return false;
+      return (
+        db
+          .prepare(
+            `INSERT INTO spend SELECT ?,?,?,? WHERE NOT EXISTS (
+                SELECT 1 FROM spend WHERE gameId=? AND day=? AND kind='club-boss' AND used>0
+              )
+              ON CONFLICT(gameId,day,kind) DO UPDATE SET used=excluded.used
+              WHERE used<excluded.used`,
+          )
+          .run(gameId, day, kind, max, gameId, day).changes === 1
+      );
+    }
     return (
       db
         .prepare(
@@ -466,6 +493,8 @@ export function createScheduler({
         check,
         now,
         reserve: (...args) => reserve(account.gameId, ...args),
+        confirmedGift: (task) =>
+          Boolean(confirmedGift.get(id, day, `$.${task}.status`)),
         report: (view, results) => {
           check();
           remember(id, view);

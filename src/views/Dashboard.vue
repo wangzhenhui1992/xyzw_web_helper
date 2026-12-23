@@ -842,6 +842,7 @@ import {
 import {
   clock,
   costs,
+  cupPicks,
   dailyBottleNotice,
   extraOptIns,
   extras,
@@ -964,6 +965,7 @@ const batchGroups = [
       ["tower", "挑战咸将塔"],
       ["camp-attack", "挑战营地"],
       ["apex-guess", "盐山竞猜"],
+      ["salt-cup", "盐杯竞猜"],
       ...extraOptIns.map((id) => [id, taskName(id)]),
     ],
   },
@@ -1188,6 +1190,15 @@ function confirmRun(list, mode) {
     if (rows.length)
       notice.push(
         `${t.name}（${roleNames(rows)}）· ${challenges[t.id] ?? t.note}`,
+      );
+  }
+  for (const [index, pick] of cupPicks.entries()) {
+    const rows = participants("salt-cup").filter(
+      (r) => r.plan.cupPick === index + 1,
+    );
+    if (rows.length)
+      notice.push(
+        `盐杯竞猜（${roleNames(rows)}）· 所有未选的免费对阵选「${pick}」，已提交的选择不能撤回。`,
       );
   }
   for (const cost of costs) {

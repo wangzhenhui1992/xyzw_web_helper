@@ -10,6 +10,7 @@ const plan = { ...defaults(), enabled: true };
 const all = {
   ...plan,
   tasks: options.map((t) => t.id),
+  cupPick: 1,
   spend: ["box", "recruit"],
 };
 const config = {
@@ -21,6 +22,14 @@ const config = {
   GachaConstant: { gachaFreeDay: [2, 4, 6], gachaFreeNum: 1 },
   ClubWarScheduleConf: [{ startDate: "2026/12/22", endDate: "2026/12/28" }],
   ClubWarConstantConf: { matchDayBattleTime: [36000, 79200] },
+  FootballMatchScheduleConf: [
+    {
+      id: 901,
+      betStart: at("11:00") / 1000,
+      betEnd: at("14:00") / 1000,
+      matchStart: at("15:00") / 1000,
+    },
+  ],
   ApexScheduleConf: [
     {
       id: 7,
@@ -253,4 +262,93 @@ test("新授权费用、免费资源、变异塔和周常按各自窗口排程",
       cal.some((s) => s.id === id),
       id,
     );
+});
+
+test("挂机和盐罐增加频次、下午营地和晚间补查只在授权与游戏窗口内生效", () => {
+  const cal = calendar();
+  const times = (id) =>
+    cal.filter((s) => s.id === id && s.at < at("00:00", 23)).map((s) => s.at);
+  const every = (hour, minute) =>
+    Array.from(
+      { length: 24 / hour },
+      (_, i) => zero + (i * hour * 60 + minute) * 60000,
+    );
+  assert.deepEqual(times("daily-boss"), [
+    at("09:30"),
+    at("15:30"),
+    at("21:30"),
+  ]);
+  assert.deepEqual(times("club-boss"), [at("09:35"), at("15:35"), at("22:35")]);
+  assert.deepEqual(times("camp-attack"), [
+    at("10:10"),
+    at("15:00"),
+    at("21:00"),
+  ]);
+  assert.deepEqual(times("hangup-help"), every(4, 32));
+  assert.deepEqual(times("hangup-income"), every(2, 35));
+  assert.deepEqual(times("5"), [...every(2, 35), at("23:15")]);
+  assert.deepEqual(times("bottle-auto"), every(1, 35));
+  assert.deepEqual(
+    times("14"),
+    [...every(1, 35), at("23:15")].sort((a, b) => a - b),
+  );
+  for (const id of ["gift", "cards", "collection"])
+    assert.deepEqual(times(id), [at("00:10"), at("21:40")]);
+  assert(!due("21:40", plan).includes("daily-boss"));
+  assert(!due("23:30").includes("club-boss"));
+  assert(!due("22:00").includes("camp-attack"));
+  const marks = {
+    "camp-attack": at("10:10"),
+    "daily-boss": at("09:30"),
+    "club-boss": at("09:35"),
+  };
+  const { upcoming } = schedule("14:58", all, marks);
+  assert.equal(upcoming.camp, at("15:00"));
+  assert.equal(upcoming["daily-boss"], at("15:30"));
+  assert.equal(upcoming["club-boss"], at("15:35"));
+  assert.equal(
+    schedule("21:31", all).due.find((s) => s.id === "daily-boss").at,
+    at("21:30"),
+  );
+});
+
+test("盐杯按竞猜截止时间排两轮，短窗口不重复，不越界补做", () => {
+  const plan = { ...defaults(true), enabled: true };
+  assert(!plan.tasks.includes("salt-cup"));
+  const p = { ...plan, tasks: ["salt-cup"], cupPick: 2 };
+  assert(validPlan(p));
+  for (const cupPick of [0, 4, "1", undefined, null])
+    assert(!validPlan({ ...p, cupPick }));
+  assert.equal(schedule("08:00", p).upcoming["salt-cup"], at("13:00"));
+  assert.deepEqual(due("13:00", p), ["salt-cup"]);
+  assert(!due("13:00", plan).includes("salt-cup"));
+  assert.deepEqual(due("13:45", p, { "salt-cup": at("13:00") }), ["salt-cup"]);
+  assert.deepEqual(due("14:00", p), []);
+  const short = buildCalendar(
+    {
+      FootballMatchScheduleConf: [
+        {
+          id: 1,
+          betStart: at("13:55") / 1000,
+          betEnd: at("14:00") / 1000,
+          matchStart: at("14:00") / 1000,
+        },
+      ],
+    },
+    zero,
+  ).filter((s) => s.id === "salt-cup");
+  assert.deepEqual(
+    short.map((s) => [s.at, s.until]),
+    [[at("13:55"), at("14:00")]],
+  );
+});
+test("灯神只读旧授权不触发挑战，深海挑战沿用星期限制", () => {
+  const a = { ...defaults(true), enabled: true };
+  for (const id of ["genie-auto", "deep-auto"]) assert(!a.tasks.includes(id));
+  const old = { ...a, tasks: ["genie-fight", "deep-fight"] };
+  assert.deepEqual(due("10:40", old), old.tasks);
+  const both = { ...a, tasks: ["genie-auto", "deep-auto"] };
+  assert.deepEqual(due("10:30", both), ["genie-auto"]);
+  assert.deepEqual(due("10:40", both), both.tasks);
+  assert.deepEqual(due("10:40", { ...both, weekdays: [1] }), ["genie-auto"]);
 });

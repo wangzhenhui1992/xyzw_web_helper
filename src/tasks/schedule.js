@@ -1,4 +1,9 @@
-import { campSeasons, campWindow, guessWindows } from "./contestTimes.js";
+import {
+  campSeasons,
+  campWindow,
+  cupWindows,
+  guessWindows,
+} from "./contestTimes.js";
 import { allowed, gameDay, gameWeekday, goals, weeklyIds } from "./plan.js";
 
 const MINUTE = 60000;
@@ -20,9 +25,12 @@ const rounds = [
     "nightmare-rewards",
   ],
   ["09:30", "daily-boss"],
-  ["10:30", "genie-fight"],
-  ["10:40", "deep-fight"],
+  ["10:30", "genie-fight", "genie-auto"],
+  ["10:40", "deep-fight", "deep-auto"],
   ["12:10", "pass-daily", "free-events"],
+  ["15:30", "daily-boss"],
+  ["21:30", "daily-boss"],
+  ["21:40", "gift", "cards", "collection"],
   [
     "23:45",
     "points",
@@ -111,7 +119,10 @@ function minute(t) {
 export function buildCalendar(raw, now) {
   const first = midnight(now);
   const slots = [];
-  const apex = guessWindows(raw.ApexScheduleConf);
+  const contests = [
+    ["apex-guess", guessWindows(raw.ApexScheduleConf)],
+    ["salt-cup", cupWindows(raw.FootballMatchScheduleConf)],
+  ];
   const seasons = campSeasons(raw.ClubWarScheduleConf);
   const battle = raw.ClubWarConstantConf?.matchDayBattleTime;
   const peach = raw.PayLoadConstant;
@@ -129,16 +140,20 @@ export function buildCalendar(raw, now) {
         slots.push({ id, at, until: Math.min(until, tomorrow), weekday });
     }
     for (const [t, ...ids] of rounds) for (const id of ids) add(id, time(t));
-    for (let t = time("00:35"); t < tomorrow; t += 4 * 60 * MINUTE) {
-      add("hangup-help", t - 3 * MINUTE);
-      add("hangup-income", t);
+    for (let hour = 0; hour < 24; hour++) {
+      const t = time("00:35") + hour * 60 * MINUTE;
+      if (hour % 4 === 0) add("hangup-help", t - 3 * MINUTE);
+      if (hour % 2 === 0) {
+        add("hangup-income", t);
+        add("5", t);
+      }
       add("bottle-auto", t);
-      add("5", t);
       add("14", t);
     }
     for (let t = time("00:42"); t < tomorrow; t += 4 * 60 * MINUTE)
       add("tower-rewards", t);
-    add("club-boss", time("09:35"), time("23:30"));
+    for (const t of ["09:35", "15:35", "22:35"])
+      add("club-boss", time(t), time("23:30"));
     if (
       arena?.dreamTime === 172800 &&
       Array.isArray(arena.dreamUnlock) &&
@@ -194,16 +209,17 @@ export function buildCalendar(raw, now) {
       battle[1] === 79200
     ) {
       add("camp-attack", camp.start + 10 * MINUTE, camp.end);
+      add("camp-attack", time("15:00"), camp.end);
       add("camp-attack", camp.end - 60 * MINUTE, camp.end);
     }
-    for (const slot of apex) {
-      if (slot.end <= day || slot.start >= tomorrow) continue;
-      for (const lead of [60, 15])
-        add(
-          "apex-guess",
-          Math.max(slot.start, slot.end - lead * MINUTE),
-          slot.end,
-        );
+    for (const [id, windows] of contests) {
+      for (const slot of windows) {
+        if (slot.end <= day || slot.start >= tomorrow) continue;
+        const first = Math.max(slot.start, slot.end - 60 * MINUTE);
+        add(id, first, slot.end);
+        const last = slot.end - 15 * MINUTE;
+        if (last > first) add(id, last, slot.end);
+      }
     }
     // Unclaimed peach rewards also remain eligible outside the competition.
     if (

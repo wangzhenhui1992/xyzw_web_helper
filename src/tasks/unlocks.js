@@ -43,10 +43,19 @@ const modules = [
   [10033, ["study"], ["B37", "B49"], [[1, 201]]],
   [
     10034,
-    ["tickets", "sweeps", "deep-sea", "genie-fight", "deep-fight"],
+    [
+      "tickets",
+      "sweeps",
+      "deep-sea",
+      "genie-fight",
+      "deep-fight",
+      "genie-auto",
+      "deep-auto",
+    ],
     ["B19", "B20", "B21", "B22", "B23"],
     [[1, 3001]],
   ],
+  [10085, ["deep-auto"], [], [[1, 6001]]],
   [10135, ["collection"], ["B30"], [[1, 4001]]],
   [10136, ["peach"], ["C13"], [[2, 4001]]],
   [

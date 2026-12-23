@@ -219,6 +219,32 @@ test("军团首领仅挑战今日未用的前两次免费次数，逐次回读",
   ]);
 });
 
+test("首领任务在队列中取消或进入结算期，不会预扣下次补查的挑战次数", async () => {
+  for (const id of ["daily-boss", "club-boss"]) {
+    const { ctx, run } = fixture();
+    let reserved = 0;
+    ctx.reserve = () => ++reserved === 1;
+    ctx.write = async () => {
+      throw new Error("排队已取消");
+    };
+    await assert.rejects(run(id), /排队已取消/);
+    assert.equal(reserved, 0);
+  }
+});
+
+test("首领补查发现俱乐部当日场数回退，不把旧读数当作可用免费次数", async () => {
+  const { role, ctx, calls, run } = fixture();
+  role.statistics["legion:boss"] = 1;
+  role.statisticsTime["legion:boss"] = day;
+  ctx.readRole = async () => ({
+    ...structuredClone(role),
+    statistics: {},
+    statisticsTime: {},
+  });
+  assert.equal((await run("club-boss")).status, "deferred");
+  assert.equal(calls.length, 0);
+});
+
 test("军团首领缺失状态、价格变化、结算时段、无军团或无版本不发战斗", async () => {
   for (const mutate of [
     ({ role }) => delete role.statisticsTime,
@@ -545,7 +571,7 @@ test("灯神按阵营展示通关层数，分别核对日扫荡与周扫荡，�
   const weekly = await run("deep-fight");
   assert.match(weekly.reason, /深海 5\/10.*本周免费扫荡 1\/1/);
   assert.equal(weekly.status, "checked");
-  assert.match(weekly.reason, /挑战需手动/);
+  assert.match(weekly.reason, /仅核对，免费挑战需单独开启/);
   role.genie[5] = 9;
   assert.equal((await run("deep-fight")).status, "checked");
   assert.equal(calls.length, 0);
@@ -581,6 +607,7 @@ test("涉及额外消耗可能的项目先复核最新状态，旧快照不能�
 
 test("门槛判定后排队跨过 23:30 时不出战，保留结算时段提示", async () => {
   const { ctx, run, calls } = fixture();
+  ctx.reserve = () => assert.fail("进入结算期前未发起挑战，不能占用额度");
   const write = ctx.write.bind(ctx);
   let at = ctx.now();
   ctx.now = () => at;

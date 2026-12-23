@@ -89,8 +89,12 @@ export function cupWindows(table) {
     .filter(
       (t) =>
         valid(t?.id) &&
+        t.id > 0 &&
         valid(t.betStart) &&
+        valid(t.betStart * 1000) &&
         valid(t.betEnd) &&
+        valid(t.betEnd * 1000) &&
+        valid(t.matchStart) &&
         t.betStart > 0 &&
         t.betStart < t.betEnd &&
         t.betEnd <= t.matchStart,

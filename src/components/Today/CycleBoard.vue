@@ -45,6 +45,9 @@
       <p v-else-if="challengeEnabled" class="muted">{{ towerRoundNotice }}</p>
     </template>
     <p v-else-if="!cell.locked" class="muted">{{ column.note }}</p>
+    <p v-if="column.id === 'salt-cup' && cell.enabled">
+      已选策略 · {{ cupPicks[row.plan.cupPick - 1] }}
+    </p>
     <p v-if="!cell.locked && stamp" class="muted">上次核对 {{ stamp }}</p>
     <div class="tools">
       <button v-if="row.busy" class="btn" @click="emit('stop', row)">
@@ -228,7 +231,7 @@ import { useWorkspaceRef } from "@/persistence/store";
 import { catalog, cycleWindow, towerRoundNotice } from "@/tasks/catalog";
 import { shortTime } from "@/tasks/contestTimes";
 import { canRunCycle, cycleCell } from "@/tasks/cycleProgress";
-import { allowed, extras, gameTime, weekStart } from "@/tasks/plan";
+import { allowed, cupPicks, extras, gameTime, weekStart } from "@/tasks/plan";
 const props = defineProps({
   row: { type: Object, required: true },
   column: { type: Object, required: true },
@@ -264,6 +267,7 @@ const action = computed(
       "legacy-hangup": "收残卷",
       "camp-attack": "挑战营地",
       "apex-guess": "盐山竞猜",
+      "salt-cup": "盐杯竞猜",
       "deep-sea": "免费扫荡",
       dream: props.row.view?.dream === "本期已选将" ? "推进一轮" : "选将并推进",
     })[props.column.id] ?? "核对并补领",
@@ -291,7 +295,7 @@ const agenda = computed(() =>
     ["A14", "功法探索", "当季已开启探索后，托管约每 6 小时收取"],
     ["C14", "篝火营地", "最多 10 次或 3 胜 · 不使用道具"],
     ["C17", "盐山竞猜", "助威数领先者优先 · 平票跳过"],
-    ["C18", "盐杯竞猜", "逐场核对 · 仅查询"],
+    ["C18", "盐杯竞猜", "截止前 60 和 15 分钟核对 · 仅限已授权的免费场次"],
   ].map(([code, name, note]) => {
     const w = cycleWindow(code, props.now);
     const text = w.text

@@ -14,7 +14,7 @@ test("逐项比较主线与主公等级，临界值本身可用，两个条件�
     [201, ["club", "camp", "camp-attack", "boss"]],
     [401, ["13", "gacha"]],
     [1001, ["dream"]],
-    [3001, ["sweeps", "tickets", "deep-sea", "refine"]],
+    [3001, ["sweeps", "tickets", "deep-sea", "genie-auto", "refine"]],
     [4000, ["purchase"]],
     [
       4001,
@@ -25,7 +25,7 @@ test("逐项比较主线与主公等级，临界值本身可用，两个条件�
         "evo-tower-rewards",
       ],
     ],
-    [6001, ["apex-guess"]],
+    [6001, ["apex-guess", "deep-auto"]],
     [8001, ["legacy-hangup"]],
   ];
   for (const [threshold, tasks] of gates) {

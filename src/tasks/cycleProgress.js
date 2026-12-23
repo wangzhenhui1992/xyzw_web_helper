@@ -35,13 +35,6 @@ const shortNames = {
   "apex-guess": "盐山",
   "salt-cup": "盐杯",
 };
-const readOnly = {
-  "salt-cup": {
-    name: "盐杯竞猜",
-    code: "C18",
-    note: "仅核对赛程与已猜场次，不会提交竞猜。",
-  },
-};
 // Towers are persistent progress, independent of the ten daily point goals.
 // One cell per tower combines the chapter rewards and optional challenge.
 const towers = {
@@ -70,11 +63,12 @@ export const cycleColumns = [
 ].map((id) => {
   const tower = towers[id];
   const actionId = id === "dream" ? "dream-team" : id;
+  const action = extras.find((t) => t.id === actionId);
   return {
     short: shortNames[id],
     weekly: weekColumns.includes(id),
-    readOnly: !!readOnly[id],
-    ...(readOnly[id] ?? extras.find((t) => t.id === actionId)),
+    readOnly: !action,
+    ...action,
     id,
     actionId,
     ...(bossTargets[id] && { boss: true }),
@@ -343,7 +337,7 @@ function state(row, id, now) {
   if (!item) return { label: "待同步" };
   if (item.status === "available")
     return {
-      label: id === "apex-guess" ? "可竞猜" : "可挑战",
+      label: id === "apex-guess" || id === "salt-cup" ? "可竞猜" : "可挑战",
       tone: "info",
       note: item.note,
       available: true,
@@ -404,8 +398,11 @@ export function cycleCell(row, column, now) {
       short = `${item.missions.filter((m) => m.claimed).length}/${
         item.missions.length
       }`;
-    if (!value.blocked && (id === "camp-attack" || id === "apex-guess"))
-      short = item.note?.match(/(?:挑战|已猜)\s*(\d+\/\d+)/)?.[1] ?? short;
+    if (
+      !value.blocked &&
+      ["camp-attack", "apex-guess", "salt-cup"].includes(id)
+    )
+      short = item.note?.match(/(?:挑战|已猜|已选)\s*(\d+\/\d+)/)?.[1] ?? short;
   }
   const tower = column.tower && item?.tower;
   if (tower) {
@@ -447,15 +444,13 @@ export function cycleCell(row, column, now) {
       ? enabled
         ? "已启用领奖"
         : "未启用领奖"
-      : column.readOnly
-        ? "只读核对"
-        : !enabled
-          ? "未启用 · 设置"
-          : participation.includes(actionId)
-            ? row.managed
-              ? "已启用"
-              : "手动执行"
-            : "",
+      : !enabled
+        ? "未启用 · 设置"
+        : participation.includes(actionId)
+          ? row.managed
+            ? "已启用"
+            : "手动执行"
+          : "",
   ]
     .filter(Boolean)
     .join(" · ");

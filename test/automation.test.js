@@ -2308,7 +2308,10 @@ test("整批未解锁共用一次检查，重启不重复，下一时段达标�
   assert.deepEqual(row.plan.tasks, tasks);
   assert.deepEqual(row.view.passes, {});
   assert.equal(row.upcoming["tower-rewards"], morning + 27 * 60000);
-  assert.equal(row.upcoming.collection, (dayStart + 86400 + 600) * 1000);
+  assert.equal(
+    row.upcoming.collection,
+    Date.parse("2026-12-21T21:40:00+08:00"),
+  );
   advance(15000);
   service.tick();
   await idle(service);
@@ -2347,7 +2350,10 @@ test("同批按实时状态跳过尚未开放的玩法，继续处理其余项�
   assert.equal(count("collection_goodslist"), 0);
   assert.equal(count("collection_claimfreereward"), 0);
   assert.match(row.locks.collection, /4001/);
-  assert.equal(row.upcoming.collection, (dayStart + 86400 + 600) * 1000);
+  assert.equal(
+    row.upcoming.collection,
+    Date.parse("2026-12-21T21:40:00+08:00"),
+  );
 });
 
 test("即使已授权消耗，未解锁也只检查角色，不预扣道具额度", async () => {
@@ -3112,6 +3118,81 @@ test("两项 BOSS 只展示已确认的场数，俱乐部手动挑战可同步�
   assert.equal((await f.run({ ...options, mode: "sync" })).view.clubBoss, null);
 });
 
+async function bossRecheck(t, task) {
+  const f = backend(t);
+  f.role.legionId = 123;
+  f.raw.ConstantConf.LegionBossEndTime = 84600;
+  f.raw.LegionBossCostConf = {
+    1: { fightId: 1, fightCost: 0 },
+    2: { fightId: 2, fightCost: 0 },
+  };
+  f.raw.BossLoopConfig = { 1: { id: 1, monsters: [9905] } };
+  await f.service.authorize(credentials);
+  f.service.configure(credentials.id, { ...defaults(true), tasks: [task] });
+  return {
+    ...f,
+    async run() {
+      const s = f.restart();
+      s.enqueue(credentials.id, task);
+      await idle(s);
+      return s.status().runs[0].results[task];
+    },
+    used(n) {
+      f.role.statistics["legion:boss"] = n;
+      f.role.statisticsTime["legion:boss"] = dayStart + 100;
+    },
+  };
+}
+
+test("咸王补查与重启共用每日三场上限，首轮丢失的回执不计作已确认", async (t) => {
+  const f = await bossRecheck(t, "daily-boss");
+  assert.equal((await f.run()).status, "deferred");
+  const send = f.session.send;
+  f.session.send = async (cmd, args) => {
+    const response = await send(cmd, args);
+    return cmd === "fight_startboss" ? { isWin: false } : response;
+  };
+  assert.equal((await f.run()).battles, 2);
+  assert.equal((await f.run()).status, "skipped");
+  assert.equal(f.count("fight_startboss"), 3);
+});
+
+test("俱乐部首领补查不重发未确认的免费场次，游戏确认后才允许下一场", async (t) => {
+  const f = await bossRecheck(t, "club-boss");
+  assert.equal((await f.run()).status, "deferred");
+  assert.equal((await f.run()).status, "deferred");
+  assert.equal(f.count("fight_startlegionboss"), 1);
+  f.used(1);
+  assert.equal((await f.run()).status, "deferred");
+  assert.equal(f.count("fight_startlegionboss"), 2);
+  f.used(2);
+  assert.equal((await f.run()).status, "skipped");
+  assert.equal(f.count("fight_startlegionboss"), 2);
+});
+
+test("首场在游戏内手动挑战，助手第二场回执不明时重启不会重复挑战", async (t) => {
+  const f = await bossRecheck(t, "club-boss");
+  f.used(1);
+  for (let i = 0; i < 3; i++) assert.equal((await f.run()).status, "deferred");
+  assert.equal(f.count("fight_startlegionboss"), 1);
+});
+
+test("旧版俱乐部首领单次预扣可能对应第二场，升级当日不再发起挑战", async (t) => {
+  const f = await bossRecheck(t, "club-boss");
+  f.used(1);
+  const db = new DatabaseSync(f.path);
+  try {
+    db.prepare("INSERT INTO spend VALUES(?,?,'club-boss',1)").run(
+      String(f.role.roleId),
+      gameDay(morning),
+    );
+  } finally {
+    db.close();
+  }
+  assert.equal((await f.run()).status, "deferred");
+  assert.equal(f.count("fight_startlegionboss"), 0);
+});
+
 test("机器人刚启动时收取被拒会保留日常缺口，下一轮不重启，回读收获后才达标", async () => {
   const f = setupBottles(0);
   const send = f.session.send;
@@ -3132,4 +3213,164 @@ test("机器人刚启动时收取被拒会保留日常缺口，下一轮不重�
   assert.equal(second.results["14"].status, "completed");
   assert.equal(f.count("bottlehelper_start"), 1);
   assert.equal(f.count("bottlehelper_stop"), 0);
+});
+
+test("21:40 只补缺失的免费礼包，重启后仍识别已确认回执和新解锁的珍宝阁", async (t) => {
+  const f = backend(t);
+  const { service, raw, session, role, count, advance } = f;
+  role.levelId = 4000;
+  raw.CardConf = { 1: { cardSpend: 0 } };
+  const send = session.send;
+  session.send = async (cmd, args) => {
+    const response = await send(cmd, args);
+    if (cmd === "discount_claimreward" || cmd === "collection_claimfreereward")
+      return { reward: [{}] };
+    if (cmd === "card_claimreward")
+      role.cardTime = { 1: { lastClaimTime: dayStart + 1 } };
+    return response;
+  };
+  await service.authorize({ ...credentials, startFree: true });
+  service.configure(credentials.id, {
+    ...defaults(true),
+    enabled: true,
+    tasks: ["gift", "cards", "collection"],
+  });
+  service.tick();
+  await idle(service);
+  assert.equal(count("discount_claimreward"), 1);
+  assert.equal(count("card_claimreward"), 1);
+  assert.equal(count("collection_claimfreereward"), 0);
+  role.levelId = 4001;
+  const next = f.restart();
+  advance((13 * 60 + 25) * 60000);
+  next.tick();
+  await idle(next);
+  assert.equal(count("discount_claimreward"), 1);
+  assert.equal(count("card_claimreward"), 1);
+  assert.equal(count("collection_claimfreereward"), 1);
+  assert.match(next.status().runs[0].results.gift.note, /未重复/);
+  advance(86400000);
+  f.daily.dailyTime += 86400;
+  next.tick();
+  await idle(next);
+  assert.equal(count("discount_claimreward"), 2);
+  assert.equal(count("collection_claimfreereward"), 2);
+});
+
+test("盐杯按角色保存选项，活动同步与补领只读，后台只提交当场未选免费对阵", async (t) => {
+  const f = backend(t);
+  const { service, raw, session, count } = f;
+  const start = dayStart;
+  const end = dayStart + 9 * 3600;
+  raw.FootballMatchScheduleConf = {
+    901: {
+      id: 901,
+      actId: 11,
+      betStart: start,
+      betEnd: end,
+      matchStart: end + 60,
+    },
+  };
+  raw.ActFestivalConf = {
+    11: { id: 11, actType: 32, itemId: 0, price: 0, start, end },
+  };
+  raw.FootballMatchConstantConf = {
+    footballMatchStart: start,
+    footballMatchEnd: end,
+    betReward: [{ value: 300 }],
+    betParticipationReward: [{ value: 100 }],
+  };
+  const bets = { a: { pick: 0 }, b: { pick: 2 } };
+  const send = session.send;
+  session.send = async (cmd, args) => {
+    const reply = await send(cmd, args);
+    if (cmd === "saltcup26_getbetinfo")
+      return {
+        roleData: { roleId: 813, betRecord: { 901: structuredClone(bets) } },
+      };
+    if (cmd === "saltcup26_placebet") {
+      assert.deepEqual(args, { matchId: "a", pick: 3 });
+      bets.a.pick = args.pick;
+    }
+    return reply;
+  };
+  await service.authorize({ ...credentials, startFree: true });
+  const plan = {
+    ...defaults(true),
+    enabled: true,
+    tasks: ["salt-cup", "camp"],
+    cupPick: 3,
+  };
+  assert.throws(
+    () => service.configure(credentials.id, { ...plan, cupPick: undefined }),
+    /无效/,
+  );
+  service.configure(credentials.id, plan);
+  const next = f.restart();
+  assert.equal(next.status().roles[0].plan.cupPick, 3);
+  for (const mode of ["events-sync", "overview-sync", "events", "rewards"]) {
+    next.enqueue(credentials.id, mode);
+    await idle(next);
+  }
+  assert.equal(count("saltcup26_placebet"), 0);
+  next.tick();
+  await idle(next);
+  assert.equal(count("saltcup26_placebet"), 1);
+  assert.equal(next.status().runs[0].results["salt-cup"].status, "completed");
+  f.advance(30 * 60000);
+  next.tick();
+  await idle(next);
+  assert.equal(next.status().runs[0].results["salt-cup"].status, "checked");
+  assert.equal(count("saltcup26_placebet"), 1);
+});
+
+test("深海灯神同一周重启和跨天不重发未确认场次，周一重新核对资格", async (t) => {
+  const f = backend(t);
+  const { service, raw, role, session, count, daily } = f;
+  raw.genieConf = { 5: { id: 5, maxLevel: 10 } };
+  raw.ConstantConf.PearlGenieWeekLimit = 10;
+  Object.assign(role, {
+    season: 7,
+    genie: { 5: 1 },
+    genieBattleTeam: { 5: { 0: 101 } },
+    heroes: { 101: { level: 1 } },
+    statistics: { "pearl:genie:battle": 9 },
+    statisticsTime: { "pearl:genie:battle": dayStart + 1 },
+  });
+  const send = session.send;
+  session.send = async (cmd, args) => {
+    const response = await send(cmd, args);
+    if (cmd === "fight_startgenie")
+      return { battleData: { result: { isWin: false } } };
+    return response;
+  };
+  await service.authorize({ ...credentials, startFree: true });
+  service.configure(credentials.id, {
+    ...defaults(true),
+    enabled: true,
+    tasks: ["deep-auto", "weekly-points"],
+  });
+  service.enqueue(credentials.id, "weekly");
+  await idle(service);
+  assert.equal(count("fight_startgenie"), 0);
+  f.advance(3 * 3600000);
+  service.tick();
+  await idle(service);
+  assert.equal(count("fight_startgenie"), 1);
+  const next = f.restart();
+  const advance = (days) => {
+    f.advance(86400000 * days);
+    daily.dailyTime += 86400 * days;
+  };
+  advance(1);
+  next.tick();
+  await idle(next);
+  assert.equal(count("fight_startgenie"), 1);
+  assert.equal(next.status().runs[0].results["deep-auto"].status, "deferred");
+  advance(6);
+  daily.weekTime += 7 * 86400;
+  role.statisticsTime["pearl:genie:battle"] = daily.dailyTime + 1;
+  next.tick();
+  await idle(next);
+  assert.equal(count("fight_startgenie"), 2);
 });
