@@ -2632,7 +2632,10 @@ test("到期日常尚未解锁也会核对已达标的活跃奖励", async () =>
 });
 test("盐罐与扭蛋返回 200020 时回读确认，未确认的收获不计作成功", async () => {
   const f = fixture();
-  f.role.bottleHelpers = { helperStopTime: morning / 1000 + 600 };
+  f.role.bottleHelpers = {
+    helperStopTime: morning / 1000 + 600,
+    bottleHelper: { 0: { obtainCnt: 1 } },
+  };
   const send = f.session.send;
   f.session.send = async (cmd, args) => {
     const response = await send(cmd, args);
@@ -3022,7 +3025,10 @@ test("托管梦境只在授权和解锁后选将，跨周保留阵容，概览�
 function setupBottles(stop) {
   const f = fixture();
   f.raw.ConstantConf.bottlehelper_worktime = 8;
-  f.role.bottleHelpers = { helperStopTime: stop };
+  f.role.bottleHelpers = {
+    helperStopTime: stop,
+    bottleHelper: { 1: { obtainCnt: 1 } },
+  };
   const send = f.session.send;
   f.session.send = async (cmd, args) => {
     const response = await send(cmd, args);
@@ -3036,6 +3042,34 @@ function setupBottles(stop) {
   };
   return f;
 }
+
+test("盐罐启动后空仓不请求收取，日常仍待完成，下一轮刷新有库存再收", async () => {
+  const f = setupBottles(0);
+  const params = { mode: "14", hosted: true };
+  f.role.bottleHelpers.bottleHelper = {
+    0: { obtainCnt: 0 },
+    1: { obtainCnt: 0 },
+  };
+  const first = await f.run(params);
+  assert.equal(f.count("bottlehelper_claim"), 0);
+  assert.equal(f.count("bottlehelper_getinfo"), 1);
+  assert.equal(first.results["14"].status, "checked");
+  assert.match(first.results["14"].note, /已启动.*空仓/);
+  assert.equal(first.view.states.find((s) => s.condition === 14).remaining, 1);
+  const send = f.session.send;
+  f.session.send = async (cmd, args) => {
+    if (cmd === "bottlehelper_getinfo") {
+      assert.deepEqual(args, {});
+      f.role.bottleHelpers.bottleHelper[2] = { obtainCnt: 1 };
+    }
+    return send(cmd, args);
+  };
+  const second = await f.run(params);
+  assert.equal(second.results["14"].status, "completed");
+  assert.equal(f.count("bottlehelper_start"), 1);
+  assert.equal(f.count("bottlehelper_getinfo"), 2);
+  assert.equal(f.count("bottlehelper_claim"), 1);
+});
 
 test("只开日常盐罐也会启动已停机的机器人，先回读再收取，已有进度和运行中不重启", async () => {
   for (const stop of [0, morning / 1000, morning / 1000 + 60]) {

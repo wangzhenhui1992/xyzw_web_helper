@@ -61,11 +61,29 @@ function newBottleCredit(before, role) {
   return before === 0 && (after === -1 || positive(after));
 }
 
+// BottleRobotDialog only enables the receive button for a positive total.
+function bottleReady(role) {
+  const warehouse = role.bottleHelpers?.bottleHelper;
+  if (!record(warehouse)) return null;
+  const entries = Object.values(warehouse);
+  // GDBottleHelper defaults an omitted count to zero on a full role read.
+  if (
+    !entries.every(
+      (entry) =>
+        record(entry) &&
+        (entry.obtainCnt === undefined || count(entry.obtainCnt)),
+    )
+  )
+    return null;
+  return entries.some((entry) => entry.obtainCnt > 0);
+}
+
 export async function collectBottles({
   role,
   now,
   config,
   write,
+  read,
   readRole,
   dailyOnly = false,
 }) {
@@ -109,7 +127,24 @@ export async function collectBottles({
     if (!positive(until) || until * 1000 <= now())
       return deferred("未确认盐罐机器人已启动");
   }
+  // Passive gains may not be reflected until the helper info refreshes.
+  if (!bottleReady(role)) {
+    await read("bottlehelper_getinfo", {});
+    role = await readRole();
+    const ready = bottleReady(role);
+    if (ready === null) return deferred("盐罐仓库数量待核对，本轮未收取");
+    if (!ready) {
+      const until = role.bottleHelpers?.helperStopTime;
+      if (!positive(until) || until * 1000 <= now())
+        return deferred("未确认盐罐机器人仍在运行");
+      return checked(
+        `${started ? "已启动盐罐机器人" : "盐罐机器人运行中"}，当前空仓，下轮再查`,
+      );
+    }
+  }
   // The helper warehouse can refill even after the first daily harvest.
+  if (dailyOnly && newBottleCredit(0, role))
+    return checked("回读确认今日收罐日常已达标");
   const before = role.dailyTask?.complete?.[14] ?? 0;
   let response;
   try {

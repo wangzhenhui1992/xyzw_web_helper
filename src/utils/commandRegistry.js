@@ -193,6 +193,7 @@ export function registerDefaultCommands(reg) {
     .register("tower_buyenergy", { buyNum: 1 })
 
     // 瓶子机器人
+    .register("bottlehelper_getinfo")
     .register("bottlehelper_claim")
     .register("bottlehelper_start", { bottleType: -1 })
     .register("bottlehelper_stop", { bottleType: -1 })

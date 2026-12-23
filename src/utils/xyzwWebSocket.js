@@ -854,6 +854,7 @@ export class XyzwWebSocketClient {
       system_hangupupgraderesp: "system_hangupupgrade",
       item_openboxresp: ["item_openbox", "item_batchclaimboxpointreward"],
       item_consumeresp: "item_consume",
+      bottlehelper_getinforesp: "bottlehelper_getinfo",
       bottlehelper_claimresp: "bottlehelper_claim",
       bottlehelper_startresp: "bottlehelper_start",
       bottlehelper_stopresp: "bottlehelper_stop",

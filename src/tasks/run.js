@@ -584,6 +584,7 @@ export async function runPlan({
         now,
         config: raw,
         write: send,
+        read: send,
         readRole: read,
         dailyOnly: true,
       });

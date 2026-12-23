@@ -17,7 +17,10 @@ function fixture() {
     statisticsTime: {},
     items: { 1011: { quantity: 0 } },
     hangUp: { checkTime: now, lastTime: now - 15, helpFriend: [] },
-    bottleHelpers: { helperStopTime: now - 1 },
+    bottleHelpers: {
+      helperStopTime: now - 1,
+      bottleHelper: { 0: { obtainCnt: 1 } },
+    },
     study: { beginTime: day - 3 * 86400, maxCorrectNum: 10 },
     dungeon: { beginTime: day, battleTeam: { 0: 107 }, levelId: 15 },
   };
@@ -145,6 +148,35 @@ test("盐罐机器人仅到期后启动，运行中不停止，收罐不依赖�
   delete role.bottleHelpers.helperStopTime;
   assert.equal((await run("bottle-auto")).status, "deferred");
   assert.equal(calls.length, 3);
+});
+
+test("持续收罐只在有库存时请求收取，缺失和错误数据不能当作空仓", async () => {
+  for (const [warehouse, expected] of [
+    [{}, "checked"],
+    [{ 2: { obtainCnt: 0 } }, "checked"],
+    [{ 1: {} }, "checked"],
+    [{ 1: { obtainCnt: null } }, "deferred"],
+    [undefined, "deferred"],
+    [{ 1: { obtainCnt: -1 } }, "deferred"],
+    [{ 1: { obtainCnt: "1" } }, "deferred"],
+  ]) {
+    const { ctx, role, run, now, calls } = fixture();
+    role.bottleHelpers.helperStopTime = now + 500;
+    role.bottleHelpers.bottleHelper = warehouse;
+    role.dailyTask.complete[14] = -1;
+    let refreshed = 0;
+    ctx.read = async (cmd, args) => {
+      assert.equal(cmd, "bottlehelper_getinfo");
+      assert.deepEqual(args, {});
+      refreshed++;
+      return {};
+    };
+    const result = await run("bottle-auto");
+    assert.equal(result.status, expected);
+    assert.equal(refreshed, 1);
+    assert.equal(calls.length, 0);
+    assert.doesNotMatch(result.reason, /已收取/);
+  }
 });
 
 test("盐罐收到 2000150 时分开记录启动和收取，回读前后状态且不重试", async () => {
