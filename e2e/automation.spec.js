@@ -701,7 +701,12 @@ test("今日进度按角色显示托管在线、重连序号和跨日冷却，�
       id: "role-b",
       name: "测试小号",
       plan,
-      connection: { state: "cooldown", failures: 5, retryAt: now + 3600000 },
+      connection: {
+        state: "cooldown",
+        failures: 5,
+        retryAt: now + 3600000,
+        reason: "登录凭据已过期",
+      },
     },
     { id: "role-c", name: "在线角色", plan, connection: { state: "online" } },
   ];
@@ -717,6 +722,7 @@ test("今日进度按角色显示托管在线、重连序号和跨日冷却，�
   await page.goto("/");
   await expect(page.getByText("23:40:15 重连 · 3/5")).toBeVisible();
   await expect(page.getByText("5 次失败 · 明天 00:40:00 再试")).toBeVisible();
+  await expect(page.locator(".matrix")).toContainText("登录凭据已过期");
   await expect(page.getByText("托管在线", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "同步进度" }).click();
   await expect
@@ -724,6 +730,8 @@ test("今日进度按角色显示托管在线、重连序号和跨日冷却，�
     .toEqual([{ id: "role-c", mode: "overview-sync" }]);
   await page.getByRole("button", { name: "详情" }).nth(1).click();
   await expect(page.getByText(/后台会自动重连/)).toBeVisible();
+  await expect(page.getByText(/最近一次失败 · 登录凭据已过期/)).toBeVisible();
+  await expect(page.getByText(/再到「托管计划」更新凭据/)).toBeVisible();
 });
 
 test("Token 列表全部上线，切换到别的角色仍会独立重连，返回进度可下线", async ({
@@ -926,5 +934,83 @@ test("九个长名角色同一行显示日常、周常和活动，笔记本和�
   ).toEqual(position);
   await page.getByRole("button", { name: "展开概览" }).click();
   await expect(page.getByRole("button", { name: "全部上线" })).toBeVisible();
+  expect(await page.evaluate(() => window.__testWebSockets.created)).toBe(0);
+});
+
+test("今日进度按筛选批量设置托管，续期单独授权、支持多选和关闭", async ({
+  page,
+}) => {
+  const roles = fixtureRoles().map((r, i) => ({
+    ...r,
+    wsUrl: null,
+    roleId: 101 + i,
+    importMethod: "bin",
+  }));
+  const bins = Object.fromEntries(
+    roles.map((r) => [
+      `bin:${r.id}`,
+      JSON.stringify({
+        id: r.id,
+        data: {
+          __xyzwType: "ArrayBuffer",
+          b64: Buffer.from(`demo-${r.id}`).toString("base64"),
+        },
+      }),
+    ]),
+  );
+  await seedGameRoles(page, { gameTokens: JSON.stringify(roles), ...bins });
+  const hosted = roles.map(({ id, roleId, name, server }) => ({
+    id,
+    name,
+    server,
+    gameId: String(roleId),
+    plan: { enabled: false, keepOnline: false, tasks: ["2"], spend: [] },
+    connection: { state: "paused" },
+    renewal: { enabled: false },
+  }));
+  const calls = [];
+  await page.route("**/api/automation/*", (route) => {
+    const action = route.request().url().split("/").at(-1);
+    if (action === "status")
+      return route.fulfill({ json: { roles: hosted, runs: [] } });
+    if (!["batch-plan", "renewal"].includes(action)) return route.fallback();
+    const body = route.request().postDataJSON();
+    const r = hosted.find((r) => r.id === body.id);
+    calls.push(body);
+    if (action === "batch-plan") Object.assign(r.plan, body.changes);
+    else r.renewal.enabled = body.enabled;
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.goto("/");
+  await page.getByLabel("搜索角色").fill("主号");
+  await page.getByRole("button", { name: "批量设置托管" }).click();
+  await expect(page.getByText("当前筛选 1 个角色")).toBeVisible();
+  await page.getByLabel("批量自动执行").selectOption({ label: "开启" });
+  await page.getByRole("button", { name: "核对设置 (1)" }).click();
+  expect(calls).toEqual([]);
+  await page.getByRole("button", { name: "确认应用 (1)" }).click();
+  await expect(page.getByText(/成功 1 · 跳过 0 · 失败 0/)).toBeVisible();
+  expect(calls).toEqual([
+    { id: "role-a", gameId: "101", changes: { enabled: true } },
+  ]);
+  await page.getByRole("button", { name: "完成", exact: true }).click();
+  await page.getByLabel("搜索角色").fill("");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "自动续期 (0/2)" }).click();
+  await page.getByRole("button", { name: "全选可续期角色" }).click();
+  await page.getByRole("button", { name: "授权续期 (2)" }).click();
+  await expect(page.getByText("2 / 2 个角色已授权自动续期")).toBeVisible();
+  for (const [i, r] of roles.entries()) {
+    expect(calls[1 + i]).toEqual({
+      id: r.id,
+      gameId: String(r.roleId),
+      enabled: true,
+      bin: JSON.parse(bins[`bin:${r.id}`]).data.b64,
+    });
+  }
+  await page.getByLabel("选择续期角色 测试主号").check();
+  await page.getByRole("button", { name: "关闭续期 (1)" }).click();
+  await expect(page.getByText("1 / 1 个角色已关闭自动续期")).toBeVisible();
+  expect(calls.at(-1)).toEqual({ id: "role-a", gameId: "101", enabled: false });
   expect(await page.evaluate(() => window.__testWebSockets.created)).toBe(0);
 });

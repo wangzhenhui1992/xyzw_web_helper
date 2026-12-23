@@ -399,6 +399,8 @@ test("独立 WebSocket 使用共享命令参数，只接收匹配回执，关闭
     send(data) {
       const p = g_utils.parse(data);
       frames.push({ cmd: p.cmd, body: p.rawData, seq: p.seq });
+      this.onmessage({ data: new ArrayBuffer(0) });
+      this.onmessage({ data: new Uint8Array([1]).buffer });
       this.onmessage({
         data: g_utils.encode({
           resp: 0,
@@ -1411,6 +1413,7 @@ test("长连接断开后重连 5 次，身份不符也计失败，重启后仍�
     state: "waiting",
     failures: 0,
     retryAt: beforeShare + 15000,
+    reason: "游戏连接异常中断",
   });
   for (let i = 1; i <= 5; i++) {
     failure(i % 2 === 0 ? "mismatch" : "network");
@@ -1420,14 +1423,21 @@ test("长连接断开后重连 5 次，身份不符也计失败，重启后仍�
     advance(1);
     await tick();
     assert.equal(status().failures, i);
+    assert.equal(
+      status().reason,
+      i % 2 === 0 ? "游戏角色 ID 不匹配" : "游戏连接握手失败",
+    );
     assert.equal(dials.length, 2 + i);
   }
   assert.deepEqual(status(), {
     state: "cooldown",
     failures: 5,
     retryAt: beforeShare + 75000 + 3600000,
+    reason: "游戏连接握手失败",
   });
+  const cooldownStatus = status();
   const after = restart();
+  assert.deepEqual(status(), cooldownStatus);
   failure(false);
   advance(3599999);
   await tick();
@@ -1443,6 +1453,33 @@ test("长连接断开后重连 5 次，身份不符也计失败，重启后仍�
   sockets.at(-1).onclose();
   await setImmediate();
   assert.equal(status().failures, 0);
+});
+
+test("升级旧重连表保留冷却时间，不为历史失败编造原因", async (t) => {
+  const { service, path, restart, advance } = backend(t);
+  await service.authorize(credentials);
+  service.presence(credentials.id, true);
+  const db = new DatabaseSync(path);
+  db.exec("ALTER TABLE reconnect DROP COLUMN reason");
+  const retryAt = morning + 3600000;
+  db.prepare("INSERT INTO reconnect VALUES(?,?,?)").run(
+    credentials.id,
+    5,
+    retryAt,
+  );
+  db.close();
+  const after = restart();
+  after.tick();
+  assert.deepEqual(after.status().roles[0].connection, {
+    state: "cooldown",
+    failures: 5,
+    retryAt,
+    reason: null,
+  });
+  advance(3600000);
+  after.tick();
+  await idle(after);
+  assert.deepEqual(after.status().roles[0].connection, { state: "online" });
 });
 
 test("单角色连接失败不阻塞其他角色，握手期间暂停会取消连接", async (t) => {
@@ -1713,6 +1750,77 @@ test("九个已授权角色只保持在线，关闭计划不执行任务，掉�
   assert.equal(online(), 8);
   assert.equal(s.status().runs.length, 0);
   assert.throws(() => s.presence("missing", true), /授权/);
+});
+
+test("九个角色收到短帧仍在线，系统拒绝不丢原因，冷却结束后独立核验", async (t) => {
+  const sockets = new Map();
+  let time = Date.parse("2026-12-23T22:57:53+08:00");
+  let rejectLogin = false;
+  const s = createScheduler({
+    key: Buffer.alloc(32, 7),
+    path: ":memory:",
+    now: () => time,
+    transport(token, _, signal) {
+      const roleId = token.slice(-1);
+      class Socket {
+        constructor() {
+          sockets.set(roleId, this);
+          queueMicrotask(() => this.onopen());
+        }
+        send(data) {
+          const { seq } = g_utils.parse(data);
+          if (!seq) return;
+          this.onmessage({ data: new Uint8Array([1]).buffer });
+          this.onmessage({
+            data: rejectLogin
+              ? g_utils.encode({
+                  cmd: "_sys/fatal",
+                  code: -1,
+                  error: "token expired: sensitive-test-value",
+                })
+              : JSON.stringify({ resp: seq, body: { role: { roleId } } }),
+          });
+        }
+        close() {}
+      }
+      return connect(token, Socket, signal);
+    },
+  });
+  t.after(() => s.close());
+  for (let i = 1; i <= 9; i++) {
+    const id = String(i);
+    await s.authorize({ ...credentials, id, token: credentials.token + i });
+    s.presence(id, true);
+  }
+  const tick = async () => {
+    s.tick();
+    await setImmediate();
+  };
+  const states = () => s.status().roles.map((r) => r.connection);
+  await tick();
+  assert.equal(states().filter((c) => c.state === "online").length, 9);
+  rejectLogin = true;
+  for (const socket of sockets.values())
+    socket.onclose({ code: 1006, reason: "sensitive-test-value" });
+  await setImmediate();
+  for (let i = 1; i <= 5; i++) {
+    time += 15000;
+    await tick();
+    for (const c of states()) {
+      assert.equal(c.failures, i);
+      assert.equal(c.reason, "登录凭据已过期");
+    }
+  }
+  for (const c of states()) {
+    assert.equal(c.state, "cooldown");
+    assert.equal(c.retryAt, Date.parse("2026-12-23T23:59:08+08:00"));
+  }
+  assert.doesNotMatch(JSON.stringify(s.status()), /sensitive-test-value/);
+  rejectLogin = false;
+  time += 3600000;
+  await tick();
+  for (const c of states()) assert.deepEqual(c, { state: "online" });
+  assert.equal(s.status().runs.length, 0);
 });
 
 test("竞技场首场达标立即收积分，第二场掉线不丢失首场奖励", async () => {

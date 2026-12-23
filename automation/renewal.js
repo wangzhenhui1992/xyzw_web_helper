@@ -1,0 +1,167 @@
+import { Buffer } from "node:buffer";
+import { setTimeout as wait } from "node:timers/promises";
+import { TaskError } from "../src/tasks/run.js";
+import { g_utils } from "../src/utils/bonProtocol.js";
+import { forwardLogin } from "./login.js";
+import { ConnectionError, expiredLogin } from "./session.js";
+import { open, seal } from "./vault.js";
+
+// Share a single queue across workspaces. The browser's authuser limit is 25/min.
+export function createLoginQueue(post = forwardLogin, interval = 2500) {
+  let tail = Promise.resolve();
+  let next = 0;
+  return (bin, signal) => {
+    const task = tail.then(async () => {
+      signal.throwIfAborted();
+      if (next > Date.now())
+        await wait(next - Date.now(), undefined, { signal });
+      signal.throwIfAborted();
+      next = Date.now() + interval;
+      const { status, body } = await post(
+        {
+          target: new URL(
+            "https://xxz-xyzw.hortorgames.com/login/authuser?_seq=1",
+          ),
+          method: "POST",
+          headers: { "Content-Type": "application/octet-stream" },
+        },
+        bin,
+        signal,
+      );
+      if (status !== 200) throw new ConnectionError("续期服务暂时不可用");
+      const packet = g_utils.parse(body);
+      if (packet.code === 200400)
+        throw new ConnectionError("续期请求过快，稍后重试");
+      if (packet.code || packet.error)
+        throw new ConnectionError("续期资料已失效，请重新扫码授权");
+      return packet.getData();
+    });
+    tail = task.then(
+      () => {},
+      () => {},
+    );
+    return task;
+  };
+}
+const exchangeLogin = createLoginQueue();
+
+// Like transformToken followed by parseBase64Token, accept the game login's
+// direct token or construct fresh session metadata for a roleToken.
+function loginToken(data, gameId, now) {
+  if (data?.roleId != null && String(data.roleId) !== gameId)
+    throw new ConnectionError("游戏角色 ID 不匹配");
+  let token = data?.token || data?.gameToken;
+  if (!token && typeof data?.roleToken === "string" && data.roleToken.trim())
+    token = JSON.stringify({
+      roleToken: data.roleToken,
+      sessId: now * 100 + Math.floor(Math.random() * 100),
+      connId: now + Math.floor(Math.random() * 10),
+      isRestore: 0,
+    });
+  if (
+    typeof token !== "string" ||
+    token.trim().length < 8 ||
+    token.length > 16384
+  )
+    throw new ConnectionError("续期未返回有效凭据，请重新授权");
+  return token;
+}
+
+const binding = ({ id, gameId }) => JSON.stringify(["renewal", id, gameId]);
+
+export function createRenewals({ db, key, now, exchange = exchangeLogin }) {
+  db.exec(`CREATE TABLE IF NOT EXISTS renewals(
+    id TEXT PRIMARY KEY REFERENCES roles(id) ON DELETE CASCADE,
+    secret BLOB NOT NULL, pending INTEGER NOT NULL DEFAULT 0, lastAt INTEGER)`);
+  const status = db.prepare("SELECT pending,lastAt FROM renewals WHERE id=?");
+  const pending = db.prepare("UPDATE renewals SET pending=? WHERE id=?");
+  const read = db.prepare(
+    "SELECT secret FROM renewals WHERE id=? AND pending=1",
+  );
+  return {
+    status(id) {
+      const r = status.get(id);
+      return r
+        ? { enabled: true, pending: !!r.pending, lastAt: r.lastAt }
+        : { enabled: false };
+    },
+    configure(account, { gameId, enabled, bin }, connection) {
+      if (!account || account.gameId !== gameId || typeof enabled !== "boolean")
+        throw new TaskError("请核对托管角色和续期设置");
+      const { id } = account;
+      if (!enabled) {
+        db.prepare("DELETE FROM renewals WHERE id=?").run(id);
+        return;
+      }
+      if (
+        typeof bin !== "string" ||
+        !bin.length ||
+        bin.length > 131072 ||
+        !/^[A-Z0-9+/]+={0,2}$/i.test(bin) ||
+        Buffer.from(bin, "base64").toString("base64") !== bin
+      )
+        throw new TaskError("续期资料无效，请重新导入该角色");
+      const previous = status.get(id);
+      const needed = previous?.pending || connection.reason === expiredLogin;
+      db.prepare(
+        `INSERT INTO renewals(id,secret,pending) VALUES(?,?,?)
+        ON CONFLICT(id) DO UPDATE SET secret=excluded.secret, pending=excluded.pending`,
+      ).run(id, seal(key, binding(account), bin), Number(needed));
+      // First grant on a legacy cooldown permits a read-only login check.
+      // A normal network backoff stays in force.
+      if (
+        needed ||
+        (!previous && connection.state === "cooldown" && !connection.reason)
+      )
+        db.prepare("UPDATE reconnect SET retryAt=? WHERE id=?").run(now(), id);
+    },
+    expired(id) {
+      pending.run(1, id);
+    },
+    clear(id) {
+      pending.run(0, id);
+    },
+    async candidate(account, signal) {
+      try {
+        const stored = read.get(account.id);
+        if (!stored) throw new ConnectionError("缺少续期资料");
+        const bytes = Buffer.from(
+          open(key, binding(account), stored.secret),
+          "base64",
+        );
+        const data = await exchange(bytes, signal);
+        signal.throwIfAborted();
+        return loginToken(data, account.gameId, now());
+      } catch (error) {
+        if (error instanceof ConnectionError) throw error;
+        throw new ConnectionError("自动续期暂未成功，稍后重试");
+      }
+    },
+    // Called only after a live role_getroleinfo response matched this exact role.
+    commit(account, token) {
+      const { id, gameId } = account;
+      const secret = seal(key, `${id}:${gameId}`, token);
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        if (
+          !db
+            .prepare(
+              "UPDATE renewals SET lastAt=?,pending=0 WHERE id=? AND pending=1",
+            )
+            .run(now(), id).changes ||
+          !db
+            .prepare(
+              "UPDATE roles SET secret=? WHERE id=? AND gameId=? AND secret=?",
+            )
+            .run(secret, id, gameId, account.secret).changes
+        )
+          throw new ConnectionError("续期授权已变更");
+        db.prepare("DELETE FROM reconnect WHERE id=?").run(id);
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
+  };
+}

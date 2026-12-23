@@ -200,7 +200,11 @@ export function createApp({
           return expired();
         const data = await body(
           req,
-          action === "workspace-save" ? 32 * 1024 * 1024 : undefined,
+          action === "workspace-save"
+            ? 32 * 1024 * 1024
+            : action === "renewal"
+              ? 132 * 1024
+              : undefined,
         );
         if (!sameUser()) return expired();
         const logout = () => {
@@ -268,7 +272,9 @@ export function createApp({
           [
             "authorize",
             "plan",
+            "batch-plan",
             "presence",
+            "renewal",
             "revoke",
             "stop",
             "run",
@@ -288,8 +294,14 @@ export function createApp({
           case "plan":
             scheduler.configure(id, data.plan);
             break;
+          case "batch-plan":
+            scheduler.batchPlan(id, data);
+            break;
           case "presence":
             scheduler.presence(id, data.enabled);
+            break;
+          case "renewal":
+            scheduler.renewal(id, data);
             break;
           case "revoke":
             scheduler.revoke(id);

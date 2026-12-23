@@ -15,6 +15,19 @@
         全部上线
       </button>
       <button
+        v-if="managedIds.length"
+        type="button"
+        :disabled="working || backend.unreachable.value"
+        @click="renewalOpen = true"
+      >
+        自动续期 ({{ renewalCount }}/{{ managedIds.length }})
+      </button>
+      <RenewalSettings
+        v-if="renewalOpen && session"
+        :ids="managedIds"
+        @close="renewalOpen = false"
+      />
+      <button
         v-if="localCount"
         type="button"
         :disabled="working"
@@ -45,12 +58,18 @@ import { computed, ref } from "vue";
 import { useRoleOnline } from "@/composables/useRoleOnline";
 import { useTokenStore } from "@/stores/tokenStore";
 import { api, knownRole, session } from "@/tasks/api";
+import RenewalSettings from "./RenewalSettings.vue";
 
 const props = defineProps({ ids: { type: Array, required: true } });
 const store = useTokenStore();
 const { backend, managed, connection } = useRoleOnline();
 const message = useMessage();
 const working = ref(false);
+const renewalOpen = ref(false);
+const managedIds = computed(() => props.ids.filter((id) => managed(id)));
+const renewalCount = computed(
+  () => managedIds.value.filter((id) => managed(id).renewal?.enabled).length,
+);
 const online = computed(
   () => props.ids.filter((id) => connection(id).state === "online").length,
 );

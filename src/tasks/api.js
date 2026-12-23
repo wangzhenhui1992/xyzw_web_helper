@@ -70,7 +70,12 @@ export async function foreground(id) {
 }
 
 // Use an explicit allowlist. QR records include credentials the scheduler does not need.
-export async function authorizeRole(store, token, startFree = false) {
+export async function authorizeRole(
+  store,
+  token,
+  startFree = false,
+  newOnly = false,
+) {
   if (!loginAvailable || !session.value) throw new Error("请先登录账号");
   if (!token) throw new Error("请先导入本机角色");
   if (token.wsUrl)
@@ -91,7 +96,9 @@ export async function authorizeRole(store, token, startFree = false) {
     roleId,
     token: actual,
     ...(startFree ? { startFree: true } : {}),
+    ...(newOnly ? { newOnly: true } : {}),
   });
   if (startFree && !result.freeEnabled)
     throw new Error("请在托管计划中核对是否开启定时执行");
+  return result.gameId;
 }

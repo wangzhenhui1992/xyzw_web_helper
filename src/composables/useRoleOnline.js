@@ -34,6 +34,7 @@ export function useRoleOnline() {
   }
   function label(id, now = Date.now()) {
     const c = connection(id);
+    if (c.renewing) return "正在自动续期";
     if (c.retryAt) {
       const time =
         (gameDay(c.retryAt) === gameDay(now) ? "" : "明天 ") +

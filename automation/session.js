@@ -26,6 +26,42 @@ function chestHint(hint) {
   return hint.trim();
 }
 
+// Only this transport's own messages can be used as persistent retry reasons.
+export class ConnectionError extends TaskError {}
+export const expiredLogin = "登录凭据已过期";
+
+// Never persist raw game errors, close reasons, or WebSocket URLs.
+export function gameRejection(code, error) {
+  if (code === 200760) return "登录状态已变化（200760）";
+  if (code === 200400) return "操作过快（200400）";
+  if (typeof error === "string") {
+    if (
+      /(?:token|login|session|登录|登陆|凭据).{0,32}(?:expire|过期|失效)|(?:expired|invalidated) (?:role)?token/i.test(
+        error,
+      ) ||
+      (code === -1 && /^(?:expired?|已?过期|已?失效)$/i.test(error.trim()))
+    )
+      return expiredLogin;
+    if (
+      /异地登录|重复登录|被踢下线|other[_ ]?login|duplicate[_ ]?login/i.test(
+        error,
+      )
+    )
+      return "其他设备登录";
+  }
+  return Number.isInteger(code) && code > 0 && code < 100000000
+    ? `游戏拒绝请求（${code}）`
+    : "游戏拒绝连接";
+}
+
+function socketFailure(opened, code) {
+  if (!opened) return "游戏连接握手失败";
+  if (code === 1000) return "游戏连接已关闭";
+  if (code === 1012) return "游戏服务重启";
+  if (code === 1013) return "游戏服务暂时繁忙";
+  return "游戏连接异常中断";
+}
+
 // Only the official endpoint is allowed. No user-provided callback or WebSocket URL.
 export function connect(token, Socket = WebSocket, signal) {
   const registry = registerDefaultCommands(
@@ -44,21 +80,22 @@ export function connect(token, Socket = WebSocket, signal) {
     let pending;
     let heartbeat;
     let closed = false;
+    let opened = false;
     let lastReceived = Date.now();
     let lastRoleAt = -Infinity;
     const ended = Promise.withResolvers();
     const abort = () => close("已取消连接");
     signal?.addEventListener("abort", abort, { once: true });
-    const timer = setTimeout(() => close("连接超时，请核对凭据"), 15000);
-    function close(reason = "连接已断开，请检查授权") {
+    const timer = setTimeout(() => close("游戏连接握手超时"), 15000);
+    function close(reason = "游戏连接已断开") {
       if (closed) return;
       closed = true;
       signal?.removeEventListener("abort", abort);
-      ended.resolve();
+      const error = new ConnectionError(reason);
+      ended.resolve(error);
       clearTimeout(timer);
       clearInterval(heartbeat);
       clearTimeout(pending?.timer);
-      const error = new TaskError(reason);
       reject(error);
       pending?.reject(error);
       pending = null;
@@ -70,6 +107,7 @@ export function connect(token, Socket = WebSocket, signal) {
     socket.onopen = () => {
       clearTimeout(timer);
       if (closed) return;
+      opened = true;
       heartbeat = setInterval(() => {
         try {
           transmit("heart_beat", 0, {});
@@ -78,7 +116,7 @@ export function connect(token, Socket = WebSocket, signal) {
         }
       }, 5000);
       resolve({
-        close,
+        close: () => close(),
         closed: ended.promise,
         get isClosed() {
           return closed;
@@ -113,10 +151,13 @@ export function connect(token, Socket = WebSocket, signal) {
         },
       });
     };
-    socket.onerror = () => close("游戏连接失败，请检查网络或重新授权");
-    socket.onclose = () => close();
+    socket.onerror = () => close(socketFailure(opened));
+    socket.onclose = (event) => close(socketFailure(opened, event?.code));
     socket.onmessage = ({ data }) => {
       if (closed) return;
+      // Like the game client, skip empty / one-byte frames before BON parsing.
+      // They cannot acknowledge a command or prove this role is online.
+      if (data?.byteLength <= 1) return;
       lastReceived = Date.now();
       try {
         const packet =
@@ -124,8 +165,19 @@ export function connect(token, Socket = WebSocket, signal) {
             ? JSON.parse(data)
             : g_utils.parse(data, "auto");
         if (Number.isInteger(packet.seq) && packet.seq >= 0) ack = packet.seq;
-        if (!pending || String(packet.resp) !== String(pending.id)) return;
         const code = Number(packet.code ?? 0);
+        if (packet.cmd === "_sys/error" || packet.cmd === "_sys/fatal") {
+          close(gameRejection(code, packet.error));
+          return;
+        }
+        if (!pending || String(packet.resp) !== String(pending.id)) return;
+        if (
+          pending.cmd === "role_getroleinfo" &&
+          gameRejection(code, packet.error) === expiredLogin
+        ) {
+          close(expiredLogin);
+          return;
+        }
         const body = code ? null : (packet.rawData ?? packet.body);
         const request = pending;
         pending = null;

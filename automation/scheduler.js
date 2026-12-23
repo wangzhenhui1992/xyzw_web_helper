@@ -5,6 +5,7 @@ import {
   allowed,
   defaults,
   gameDay,
+  options,
   scheduledToday,
   validPlan,
   weekStart,
@@ -20,6 +21,7 @@ import {
 import { runTower } from "../src/tasks/tower.js";
 import { roleLevels, taskLocks } from "../src/tasks/unlocks.js";
 import { createConnections } from "./connections.js";
+import { createRenewals } from "./renewal.js";
 import { connect } from "./session.js";
 import { createTimetable } from "./timetable.js";
 import { open, seal } from "./vault.js";
@@ -83,6 +85,7 @@ export function createScheduler({
   path,
   key,
   transport = connect,
+  exchange,
   configuration = gameConfig,
   now = Date.now,
   sleep,
@@ -103,9 +106,10 @@ export function createScheduler({
  CREATE INDEX IF NOT EXISTS history ON runs(id,n DESC);
  UPDATE runs SET status='failed',note='服务重启，请重新同步' WHERE status IN ('running','queued');`);
   addTowerRewards(db);
-  const dial = (account, signal) =>
+  const renewals = createRenewals({ db, key, now, exchange });
+  const dial = (account, signal, candidate) =>
     transport(
-      open(key, `${account.id}:${account.gameId}`, account.secret),
+      candidate ?? open(key, `${account.id}:${account.gameId}`, account.secret),
       undefined,
       signal,
     );
@@ -121,6 +125,7 @@ export function createScheduler({
     db,
     now,
     dial,
+    renewals,
     onVerified(account, role, current) {
       remember(account.id, role);
       return fillTower(account, role, current);
@@ -213,6 +218,7 @@ export function createScheduler({
     token,
     roleId,
     startFree = false,
+    newOnly = false,
   }) {
     requireValue(
       typeof id === "string" &&
@@ -225,7 +231,7 @@ export function createScheduler({
     );
     requireValue(typeof startFree === "boolean", "托管设置无效");
     ensureIdle(id);
-    if (startFree) {
+    if (startFree || newOnly) {
       requireValue(!row(id), "此角色已托管，请在托管计划中更新凭据");
       if (roleId)
         requireValue(
@@ -271,6 +277,7 @@ export function createScheduler({
         encode(plan),
       );
       remember(id, role);
+      renewals.clear(id);
       links.reset(id);
       if (startFree) {
         links.adopt(id, session);
@@ -316,6 +323,68 @@ export function createScheduler({
     const account = row(id);
     requireValue(account, "角色未授权");
     configure(id, { ...JSON.parse(account.plan), keepOnline: enabled });
+  }
+  // Merge only explicit changes into each role's current plan.
+  function batchPlan(id, { gameId, changes }) {
+    const account = row(id);
+    requireValue(
+      account && account.gameId === gameId,
+      "托管角色已变化，请刷新",
+    );
+    requireValue(
+      changes && typeof changes === "object" && Object.keys(changes).length,
+      "批量设置无效",
+    );
+    const plan = JSON.parse(account.plan);
+    const tasks = new Set(plan.tasks);
+    const spend = new Set(plan.spend);
+    for (const [field, enabled] of Object.entries(changes)) {
+      if (field === "salt-cup") {
+        requireValue([0, 1, 2, 3].includes(enabled), "请选择盐杯竞猜结果");
+        if (enabled) {
+          tasks.add(field);
+          plan.cupPick = enabled;
+        } else {
+          tasks.delete(field);
+          delete plan.cupPick;
+        }
+        continue;
+      }
+      if (field === "boxes") {
+        requireValue(
+          ["off", "box", "box-all"].includes(enabled),
+          "开箱设置无效",
+        );
+        spend.delete("box");
+        spend.delete("box-all");
+        if (enabled !== "off") spend.add(enabled);
+        continue;
+      }
+      requireValue(typeof enabled === "boolean", "批量开关无效");
+      if (field === "enabled" || field === "keepOnline") plan[field] = enabled;
+      else if (field === "recruit" || field === "market") {
+        if (field === "market") spend.delete("market-first");
+        if (enabled) spend.add(field);
+        else spend.delete(field);
+      } else {
+        requireValue(
+          options.some((t) => t.id === field),
+          "未知托管项目",
+        );
+        if (enabled) tasks.add(field);
+        else tasks.delete(field);
+      }
+    }
+    requireValue(
+      !spend.has("recruit") || tasks.has("4"),
+      "招募令需要开启招募任务，请一并设置",
+    );
+    configure(id, { ...plan, tasks: [...tasks], spend: [...spend] });
+  }
+  function renewal(id, data) {
+    requireValue(!authorizing.has(id), "正在核验授权，请稍后再试");
+    renewals.configure(row(id), data, links.status(id));
+    links.cancelRenewal(id);
   }
   function wantsConnection(plan) {
     return plan.keepOnline || (plan.enabled && scheduledToday(plan, now()));
@@ -647,6 +716,7 @@ export function createScheduler({
               ? timetable.select(r.id, plan).upcoming
               : {},
           connection,
+          renewal: renewals.status(r.id),
           view: view?.day === day ? view : null,
           weekView:
             view?.day !== day && view?.updated >= weekStart(now())
@@ -704,7 +774,9 @@ export function createScheduler({
     workspace,
     authorize,
     configure,
+    batchPlan,
     presence,
+    renewal,
     revoke,
     stop,
     enqueue,

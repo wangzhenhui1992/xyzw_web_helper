@@ -125,6 +125,13 @@
             {{ tableOnly ? "展开概览" : "只看表格" }}
           </button>
           <button class="text-btn" @click="showCatalog()">任务图鉴</button>
+          <button
+            class="text-btn"
+            :disabled="unreachable || !targets.length"
+            @click="openHosting"
+          >
+            批量设置托管
+          </button>
           <button class="text-btn" @click="batchOpen = true">
             分组操作<NIcon><ChevronDownOutline /></NIcon>
           </button>
@@ -355,6 +362,12 @@
                       :class="{ online: r.connection.state === 'online' }"
                       >{{ r.connectionLabel }}</small
                     >
+                    <small
+                      v-if="r.waiting && r.connection.reason"
+                      class="connection"
+                    >
+                      {{ r.connection.reason }}
+                    </small>
                   </td>
                   <td>
                     <button
@@ -489,6 +502,13 @@
         </div>
       </NDrawerContent>
     </NDrawer>
+    <BatchHosting
+      v-if="hosting"
+      :roles="hosting.roles"
+      :scope="hosting.scope"
+      :refresh="refresh"
+      @close="hosting = null"
+    />
     <NDrawer v-model:show="batchOpen" width="min(400px,100vw)">
       <NDrawerContent title="分组操作" closable>
         <div class="today-ui batch">
@@ -637,9 +657,22 @@
               </button>
             </p>
             <p v-if="current.waiting" class="server-warning warn">
+              <template v-if="current.connection.reason">
+                最近一次失败 · {{ current.connection.reason }}。<br />
+              </template>
               {{ current.connectionLabel }}（北京时间）。{{
                 current.connection.local ? "本机" : "后台"
-              }}会自动重连。已发送但未确认的操作请在恢复后先同步进度。
+              }}会自动重连。
+              <template v-if="current.renewal?.pending">
+                已授权自动续期，后台会在下次连接时换取新凭据并核验角色。如续期资料失效，请重新扫码导入后再次授权。
+              </template>
+              <template
+                v-else-if="current.connection.reason === '登录凭据已过期'"
+              >
+                可在「自动续期」授权该角色，或在「角色管理」刷新
+                Token，再到「托管计划」更新凭据。手动更新后请重新开启原计划和常驻。
+              </template>
+              已发送但未确认的操作请在恢复后先同步进度。
             </p>
             <p v-else-if="current.blocked" class="server-warning warn">
               {{
@@ -822,6 +855,7 @@ import { useElementSize } from "@vueuse/core";
 import { useDialog, useMessage } from "naive-ui";
 import { computed, h, nextTick, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import BatchHosting from "@/components/Today/BatchHosting.vue";
 import CycleBoard from "@/components/Today/CycleBoard.vue";
 import OnlineControls from "@/components/Today/OnlineControls.vue";
 import PondScene from "@/components/Today/PondScene.vue";
@@ -943,6 +977,24 @@ const cycles = computed(() =>
   ),
 );
 const batchOpen = ref(false);
+const hosting = ref(null);
+function openHosting() {
+  hosting.value = {
+    scope: selected.value.length ? "已选择" : "当前筛选",
+    roles: targets.value.map(
+      ({ id, name, server, gameId, managed, plan, busy, held }) => ({
+        id,
+        name,
+        server,
+        gameId,
+        managed,
+        enabled: plan.enabled,
+        busy,
+        held,
+      }),
+    ),
+  };
+}
 const batchGroups = [
   {
     name: "本周任务",
