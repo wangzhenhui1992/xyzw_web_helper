@@ -350,7 +350,9 @@ test("日常两项 BOSS 在同一行展示，可查看场次和单独挑战，�
   await expect(drawer).not.toContainText("活动赛程");
   await expect(button("同步进度").and(drawer.locator("button"))).toBeVisible();
   await button("挑战咸王").click();
-  await expect(page.locator(".n-dialog")).toContainText("每天最多 3 场");
+  await expect(page.locator(".n-dialog")).toContainText(
+    /09:30、15:30、21:30.*每天最多尝试 3 场/,
+  );
   await button("取消").click();
   await expect(page.locator(".n-dialog")).toHaveCount(0);
   await close();
