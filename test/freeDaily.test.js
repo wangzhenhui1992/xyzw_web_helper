@@ -691,3 +691,41 @@ test("梦境未开放日无需入场数据，开放日必须有当日服务器�
   );
   assert.equal(dreamSelectionSkipReason(role, config, day * 1000), "");
 });
+
+test("梦境选将后层号 -1 且最高 200 层已通关，其他未知层号不能推定通关", async () => {
+  const { ctx, role, calls, run } = dreamFixture();
+  const select = ctx.effect;
+  ctx.effect = (cmd, p) => {
+    select(cmd, p);
+    Object.assign(role.dungeon, { id: -1, maxId: 200 });
+  };
+  const first = await run("dream-team");
+  assert.equal(first.status, "completed");
+  assert.match(first.reason, /选将 5 名.*已通关/);
+  assert.equal((await run("dream-team")).status, "checked");
+  role.dungeon.maxId = 199;
+  assert.equal((await run("dream-team")).status, "deferred");
+  assert.equal(calls.length, 1);
+});
+
+test("梦境最后一层胜利时核实通关标记，游戏已通关回执也停止挑战", async () => {
+  for (const outcome of ["win", "closed", "unknown"]) {
+    const { ctx, role, calls, run } = dreamFixture();
+    role.dungeon = {
+      beginTime: day,
+      id: 200,
+      maxId: 199,
+      battleTeam: { 0: { heroId: 107, hp: 50 } },
+    };
+    ctx.effect = () => {
+      if (outcome !== "unknown")
+        Object.assign(role.dungeon, { id: -1, maxId: 200 });
+      if (outcome === "win") return { isWin: true };
+      throw Object.assign(new Error("梦境已通关"), { gameCode: 2600050 });
+    };
+    const result = await run("dream-team");
+    if (outcome === "unknown") assert.equal(result.status, "deferred");
+    else assert.match(result.reason, /已通关/);
+    assert.equal(calls.length, 1);
+  }
+});

@@ -353,3 +353,23 @@ test("梦境列使用独立推进权限，展示已选人数、阵容和层数",
   row.plan.tasks = [];
   assert.equal(cycleCell(row, column, now).enabled, false);
 });
+
+test("梦境只有同角色新快照确认通关才解除层数待核对", () => {
+  const column = cycleColumns.find((c) => c.id === "dream");
+  const history = [
+    record("dream-team", "partial", {
+      "dream-team": outcome("deferred", "本期梦境层数待核对"),
+    }),
+  ];
+  const data = {
+    dream: "本期已选将",
+    dreamTeam: { ids: [107, 108, 109, 110, 111], floor: -1 },
+  };
+  assert.ok(progress(history, data).issues["dream-team"]);
+  data.dreamTeam.cleared = true;
+  const row = progress(history, data);
+  assert.equal(row.issues["dream-team"], undefined);
+  const cell = cycleCell(row, column, now);
+  assert.equal(cell.short, "已通关");
+  assert.match(cell.note, /已通关.*吕布/);
+});

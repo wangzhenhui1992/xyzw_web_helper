@@ -22,7 +22,7 @@ import {
 } from "./contests.js";
 import { peachRewards, summarizeCamp, weeklyPass } from "./cycles.js";
 import { boxBatch, catalogOffer, chestName, chestStock } from "./dailySpend.js";
-import { dreamMembers } from "./dreamSelection.js";
+import { dreamCleared, dreamMembers } from "./dreamSelection.js";
 import { runEvoTower } from "./evoTower.js";
 import { runFreeDaily } from "./freeDaily.js";
 import { runMoreEvents } from "./moreEvents.js";
@@ -157,6 +157,7 @@ function snapshot(role, config, raw, now) {
       dreamTeam: {
         ids: dreamMembers(role.dungeon).map((m) => m.heroId),
         floor: role.dungeon.id ?? role.dungeon.levelId,
+        ...(dreamCleared(role.dungeon) && { cleared: true }),
       },
     }),
     passes: {},

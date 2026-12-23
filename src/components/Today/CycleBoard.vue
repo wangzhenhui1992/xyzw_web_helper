@@ -72,7 +72,11 @@
           <button
             v-if="
               cell.enabled &&
-              !(column.id === 'dream' && row.view?.dream === '今天未开放')
+              !(
+                column.id === 'dream' &&
+                (row.view?.dream === '今天未开放' ||
+                  row.view?.dreamTeam?.cleared)
+              )
             "
             class="btn primary"
             :disabled="blocked"

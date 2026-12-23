@@ -5,6 +5,12 @@ import { taskLocks } from "./unlocks.js";
 const schedule = { dreamUnlock: [3, 7], dreamTime: 172800 };
 const deferred = (reason) => ({ status: "deferred", reason, ids: [] });
 
+// The game returns 2600050 at this terminal state. maxId alone is a historical best.
+export function dreamCleared(dungeon) {
+  const floor = dungeon?.id ?? dungeon?.levelId;
+  return floor === 201 || (floor === -1 && dungeon?.maxId === 200);
+}
+
 // SelectHero accepts IDs. The role read returns a combat snapshot in each occupied slot.
 export function dreamMembers(dungeon) {
   const slots = dungeon?.battleTeam;

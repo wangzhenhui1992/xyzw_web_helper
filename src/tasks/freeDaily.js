@@ -1,6 +1,10 @@
 import { getHangUpState } from "../utils/dailyTaskState.js";
 import { getDeepSeaState } from "../utils/periodicResourceTasks.js";
-import { dreamMembers, ensureDreamTeam } from "./dreamSelection.js";
+import {
+  dreamCleared,
+  dreamMembers,
+  ensureDreamTeam,
+} from "./dreamSelection.js";
 import { clock, gameDay, gameWeekday, weekStart } from "./plan.js";
 
 const completed = (reason) => ({ status: "completed", reason });
@@ -397,11 +401,13 @@ async function dream({ role, config, now, battleVersion, write, readRole }) {
   role = team.role;
   const begin = role.dungeon.beginTime;
   const prefix = team.status === "selected" ? "已核实选将 5 名 · " : "";
+  if (dreamCleared(role.dungeon))
+    return prefix ? completed(`${prefix}梦境已通关`) : checked("梦境已通关");
   let won = 0;
   while (won < 8) {
     const levelId = role.dungeon.id ?? role.dungeon.levelId;
-    if (!positive(levelId)) return deferred(`${prefix}本期梦境层数待核对`);
-    if (levelId > 200) return skipped("梦境已通关");
+    if (!positive(levelId) || levelId > 200)
+      return deferred(`${prefix}本期梦境层数待核对`);
     const members = dreamMembers(role.dungeon);
     if (
       members.length !== team.ids.length ||
@@ -413,12 +419,23 @@ async function dream({ role, config, now, battleVersion, write, readRole }) {
       return deferred(`${prefix}本期梦境阵容或剩余血量待核对`);
     const heroId = members.find((m) => m.legacy || m.hp > 0)?.heroId;
     if (!heroId) return skipped("本期梦境咸将均已阵亡");
-    const battle = await write("fight_startdungeon", { heroId, battleVersion });
+    let battle;
+    try {
+      battle = await write("fight_startdungeon", { heroId, battleVersion });
+    } catch (error) {
+      if (error?.gameCode !== 2600050) throw error;
+      const latest = (await readRole()).dungeon;
+      return latest?.beginTime === begin && dreamCleared(latest)
+        ? checked(`${prefix}梦境已通关`)
+        : deferred(`${prefix}梦境通关状态待核对`);
+    }
     role = await readRole();
     if (role.dungeon?.beginTime !== begin || typeof battle?.isWin !== "boolean")
       return deferred(`${prefix}梦境战斗结果待核对`);
     if (!battle.isWin)
       return completed(`${prefix}梦境已推进 ${won} 层，战败后停止`);
+    if (levelId === 200 && dreamCleared(role.dungeon))
+      return completed(`${prefix}本轮推进 ${won + 1} 层，梦境已通关`);
     if ((role.dungeon.id ?? role.dungeon.levelId) !== levelId + 1)
       return deferred(`${prefix}梦境层数未按预期增加`);
     won++;

@@ -3006,5 +3006,9 @@ test("托管梦境只在授权和解锁后选将，跨周保留阵容，概览�
   await run({ plan, hosted: true, mode: "dream-team" });
   assert.equal(count("dungeon_selecthero"), 1);
   assert.equal(count("fight_startdungeon"), 2);
+  Object.assign(role.dungeon, { id: -1, maxId: 200 });
+  const cleared = await run({ plan, hosted: true, mode: "dream-team" });
+  assert.equal(cleared.view.dreamTeam.cleared, true);
+  assert.equal(count("fight_startdungeon"), 2);
   assert.equal(count("dungeon_buymerchant"), 0);
 });

@@ -208,6 +208,7 @@ export function taskReview({ history, view, weekView, locks, busy }, now) {
           (id === "points" && view.daily?.unclaimed?.length === 0) ||
           (id === "weekly-points" && view.weekly?.unclaimed?.length === 0) ||
           (id === "deep-sea" && view.deepSea?.claimed) ||
+          (id === "dream-team" && view.dreamTeam?.cleared) ||
           id === "sync"
     )
       delete issues[id];
@@ -234,14 +235,14 @@ function state(row, id, now) {
     const team = row.view?.dreamTeam;
     if (hero === "本期已选将" && team?.ids?.length) {
       const floor =
-        team.floor > 200
+        team.cleared || team.floor === 201
           ? "已通关"
           : team.floor > 0
             ? `第 ${team.floor} 层`
             : "";
       return {
         label: `已选 ${team.ids.length} 人`,
-        short: `已选${team.ids.length}人`,
+        short: team.cleared ? "已通关" : `已选${team.ids.length}人`,
         tone: "good",
         note: [
           floor,
