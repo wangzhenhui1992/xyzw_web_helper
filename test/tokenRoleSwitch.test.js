@@ -9,9 +9,15 @@ import {
   shallowReactive,
   watch,
 } from "vue";
+import * as tokenImport from "../src/utils/tokenImport.js";
 import { loadModule } from "./helpers/loadModule.js";
 
-async function fixture({ autoOpen = true, refreshToken } = {}) {
+async function fixture({
+  autoOpen = true,
+  refreshToken,
+  getArrayBuffer,
+  transformToken,
+} = {}) {
   setActivePinia(createPinia());
   const logger = new Proxy({}, { get: () => () => {} });
   const clients = [];
@@ -52,7 +58,7 @@ async function fixture({ autoOpen = true, refreshToken } = {}) {
       pinia: { defineStore },
       vue: { computed, markRaw, onScopeDispose, ref, shallowReactive, watch },
       "@/hooks/useIndexedDB": {
-        default: () => ({ deleteArrayBuffer: async () => {} }),
+        default: () => ({ getArrayBuffer, deleteArrayBuffer: async () => {} }),
       },
       "@/router": {
         default: { currentRoute: ref({ path: "/admin/game-features" }) },
@@ -65,7 +71,8 @@ async function fixture({ autoOpen = true, refreshToken } = {}) {
         wsLogger: logger,
       },
       "@/utils/randomSeed": {},
-      "@/utils/token": {},
+      "@/utils/token": { transformToken },
+      "@/utils/tokenImport": tokenImport,
       "@/utils/wechatForceLogout": {
         refreshTokenFromCombUser: refreshToken,
         roleIndexFromServerId: () => 0,
@@ -219,6 +226,46 @@ test("等待期间另一标签页接管角色，不再新建连接", async (t) =
   await flush();
   assert.equal(store.reconnectingTokenId, null);
   assert.equal(clients.length, 1);
+});
+
+test("抖音版两种扫码角色长期保留，断线只按角色 ID 取 BIN，不使用旧微信凭据或同名角色", async () => {
+  for (const importMethod of ["dyWxQrcode", "dyQrcode"]) {
+    for (const available of [true, false]) {
+      const reads = [];
+      const bin = new ArrayBuffer(8);
+      const { store, clients } = await fixture({
+        autoOpen: false,
+        getArrayBuffer: async (id) => {
+          reads.push(id);
+          return available ? bin : null;
+        },
+        transformToken: async (data) =>
+          data === bin ? "synthetic-refreshed" : "wrong",
+        refreshToken: async () => ({ token: "wrong", role: { serverId: 1 } }),
+      });
+      delete store.wsConnections["role-a"];
+      store.updateToken("role-a", {
+        name: "同名角色",
+        importMethod,
+        lastUsed: "2020-01-01T00:00:00Z",
+        combUser: { id: "legacy" },
+      });
+      assert.equal(await store.cleanExpiredTokens(), 0);
+      assert.equal(store.upgradeTokenToPermanent("role-a"), false);
+      store.selectToken("role-a");
+      await flush();
+      const closed = clients[0].onDisconnect({ code: 1006 });
+      store.selectToken("role-b");
+      await closed;
+      await flush();
+      assert.deepEqual(reads, ["role-a"]);
+      assert.equal(
+        store.gameTokens[0].token,
+        available ? "synthetic-refreshed" : "synthetic-token-role-a",
+      );
+      assert.equal(store.selectedToken.id, "role-b");
+    }
+  }
 });
 
 test("首次握手失败仍会刷新凭据，刷新期间切换角色不会切回原角色", async () => {

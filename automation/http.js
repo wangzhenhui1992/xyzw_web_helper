@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { extname, resolve, sep } from "node:path";
 import { TaskError } from "../src/tasks/run.js";
 
+import { callbackPath, createDouyin, serveDouyinCallback } from "./douyin.js";
 import { forwardLogin, loginRoute } from "./login.js";
 import { createUsers } from "./users.js";
 import { WorkspaceConflict } from "./workspace.js";
@@ -50,10 +51,12 @@ export function createApp({
   dist,
   origin,
   loginRequest = forwardLogin,
+  douyin,
   devicesPath = ":memory:",
   now: clock = Date.now,
 }) {
   const httpSite = origin?.startsWith("http://");
+  const scan = createDouyin(douyin, clock);
   const flags = `Path=/api/; HttpOnly; SameSite=Strict${origin?.startsWith("https://") ? "; Secure" : ""}`;
   const users = createUsers({
     devicesPath,
@@ -109,6 +112,11 @@ export function createApp({
           !/^(?:localhost|127\.0\.0\.1):\d+$/.test(req.headers.host)
         )
           return json(403, {});
+        if (path === callbackPath) {
+          if (req.method !== "GET" || !scan.enabled(allowed))
+            return json(404, {});
+          return serveDouyinCallback(res);
+        }
         const token = req.headers.cookie?.match(
           /(?:^|;\s*)xyzw_admin=([\w-]{43})(?:;|$)/,
         )?.[1];
@@ -135,7 +143,17 @@ export function createApp({
           if (!user || wrongUser()) return expired();
           const data = req.method === "POST" ? await readBytes(req) : undefined;
           if (!sameUser()) return expired();
-          const response = await loginRequest(route, data);
+          // Switching QR channels must also release the outstanding upstream poll.
+          const controller = new AbortController();
+          const abort = () => controller.abort();
+          res.once("close", abort);
+          let response;
+          try {
+            response = await loginRequest(route, data, controller.signal);
+          } finally {
+            res.off("close", abort);
+          }
+          if (res.destroyed) return;
           if (!sameUser()) return expired();
           res.writeHead(response.status, {
             "Content-Type": "text/plain; charset=utf-8",
@@ -168,6 +186,7 @@ export function createApp({
           const trusted = !httpSite && data.remember === true;
           const session = users.issue(row, allowed, trusted);
           users.revoke(digest);
+          scan.revoke(digest);
           res.setHeader(
             "Set-Cookie",
             `xyzw_admin=${session.token}; ${flags}${trusted ? `; Max-Age=${session.lifetime}` : ""}`,
@@ -186,10 +205,28 @@ export function createApp({
         if (!sameUser()) return expired();
         const logout = () => {
           users.revoke(digest);
+          scan.revoke(digest);
           res.setHeader("Set-Cookie", `xyzw_admin=; Max-Age=0; ${flags}`);
           return json(200, { ok: true });
         };
         if (action === "logout") return logout();
+        if (action === "douyin-config")
+          return json(200, { enabled: scan.enabled(allowed) });
+        if (action === "douyin-start")
+          return json(200, scan.start(digest, allowed));
+        if (action === "douyin-cancel") {
+          scan.cancel(digest, data?.state);
+          return json(200, { ok: true });
+        }
+        if (action === "douyin-complete") {
+          try {
+            const result = await scan.complete(digest, data);
+            return sameUser() ? json(200, result) : expired();
+          } catch (error) {
+            if (!sameUser()) return expired();
+            throw error;
+          }
+        }
         if (action === "change-password") {
           if (busy()) return json(429, { error: "请稍后再试" });
           await hashJob(() => users.change(user, data));

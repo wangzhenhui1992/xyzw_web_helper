@@ -32,6 +32,10 @@ test("白名单 HTTP 首次改密、管理员创建用户、普通用户登录�
   const dir = mkdtempSync(join(tmpdir(), "accounts-ui-"));
   const schedulers = createUserSchedulers(dir, Buffer.alloc(32, 17));
   let calls = 0;
+  const qrImage = "https://open.weixin.qq.com/connect/qrcode/test-qr-only";
+  await page.route(qrImage, (route) =>
+    route.fulfill({ path: "public/icons/xiaoyugan.png" }),
+  );
   const server = createApp({
     origin,
     dist: "dist",
@@ -43,7 +47,7 @@ test("白名单 HTTP 首次改密、管理员创建用户、普通用户登录�
       calls++;
       return {
         status: 200,
-        body: '<img class="auth_qrcode" src="/icons/xiaoyugan.png">',
+        body: `<img class="auth_qrcode" src="${qrImage}">`,
       };
     },
   });

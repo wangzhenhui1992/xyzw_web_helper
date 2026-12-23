@@ -1,179 +1,190 @@
 <template>
   <div class="wx-qrcode-import">
-    <!-- 微信登录流程说明 -->
     <div class="login-flow-info">
-      <h3>微信扫码登录流程</h3>
-      <ol class="flow-steps">
-        <li>点击下方按钮获取微信登录二维码</li>
-        <li>使用微信扫码并确认登录</li>
-        <li>
-          扫码后选择角色。只为勾选「同时开启后台托管」的角色自动执行任务。
-        </li>
-      </ol>
-      <NCheckbox v-model:checked="saveCombUser">强制下线账号请勾选</NCheckbox>
+      <h3>{{ title }}</h3>
+      <p v-if="method === 'dyWxQrcode'">
+        请使用微信扫一扫，确认登录《咸鱼之王抖音版》。请在微信里核对应用名称。
+      </p>
+      <p v-else-if="douyin">
+        打开抖音官方授权页后，使用抖音 App 扫码并确认，再回到本页选角色。
+      </p>
+      <p v-else>用微信扫码并确认登录，再选择要导入的角色。</p>
+      <NCheckbox
+        v-if="method === 'wxQrcode'"
+        v-model:checked="saveCombUser"
+        :disabled="isAdding || isImporting"
+        >强制下线账号请勾选</NCheckbox
+      >
     </div>
 
     <p class="hosting-tip" v-if="!databasePage">
       扫码需要登录账号，请打开正式服务首页。
     </p>
-    <p class="hosting-tip" v-else-if="!session">请先登录账号。</p>
-    <!-- 二维码显示区域 -->
-    <div v-if="loginAvailable && session" class="qrcode-container">
-      <div
-        v-if="!qrcodeUrl"
-        id="qr-placeholder"
-        class="qr-placeholder"
-        @click="generateQRCode"
-      >
-        <NIcon size="48" color="var(--text-tertiary)">
-          <Scan />
-          <!-- 使用扫码图标 -->
-        </NIcon>
-        <p>点击获取微信登录二维码</p>
-      </div>
+    <p class="hosting-tip" v-else-if="!loginAvailable || !session">
+      请先登录账号。
+    </p>
+    <div v-else-if="douyin && !enabled" class="hosting-tip" role="status">
+      <template v-if="configError">
+        暂时无法读取抖音登录配置。
+        <NButton size="small" @click="loadConfig">重新检查</NButton>
+      </template>
+      <template v-else-if="enabled === null">正在检查抖音登录配置…</template>
+      <template v-else>
+        本站尚未配置抖音网站授权和游戏登录接口，暂时无法用抖音 App 扫码。
+        如果你用微信登录抖音版，请选「抖音版·微信扫」。
+      </template>
+    </div>
+    <div v-else class="qrcode-container">
       <img
-        v-else
+        v-if="qrcodeUrl"
         id="qr-image"
         :src="qrcodeUrl"
-        alt="微信登录二维码"
+        referrerpolicy="no-referrer"
+        :alt="method === 'wxQrcode' ? '微信登录二维码' : '抖音版微信登录二维码'"
         class="qr-image"
       />
-
-      <!-- 状态信息 -->
       <div
-        v-if="statusMessage !== '点击获取微信登录二维码'"
+        v-if="statusMessage"
         id="qr-status"
+        role="status"
         class="qr-status"
         :class="statusType"
       >
         {{ statusMessage }}
       </div>
-    </div>
-
-    <!-- 操作按钮 -->
-    <div v-if="loginAvailable && session" class="form-actions">
       <NButton
-        type="primary"
-        block
-        @click="generateQRCode"
+        :type="serverListData.length || qrcodeUrl ? 'default' : 'primary'"
+        :disabled="isAdding || isImporting || !!roleList.length"
         :loading="isProcessing"
-      >
-        <template #icon>
-          <NIcon>
-            <Refresh />
-          </NIcon>
-        </template>
-        {{ qrcodeUrl ? "刷新二维码" : "获取二维码" }}
-      </NButton>
-    </div>
-
-    <!-- 角色命名格式配置 -->
-    <NForm
-      :model="importForm"
-      label-placement="top"
-      :show-label="true"
-      style="margin-top: 16px"
-    >
-      <NFormItem label="角色命名格式" :show-label="true">
-        <NInput
-          v-model:value="importForm.nameTemplate"
-          placeholder="{name}-{index}-{id}"
-        />
-        <template #feedback>
-          支持变量: {name}角色名, {id}角色ID, {index}角色序号, {server}区服
-        </template>
-      </NFormItem>
-    </NForm>
-
-    <!-- 服务器角色列表 -->
-    <ServerRoleList
-      :data="serverListData"
-      server-column-title="区服ID"
-      max-height="50vh"
-      @add="addSelectedRole"
-      @download="handleDownload"
-    />
-
-    <div v-if="roleList.length" class="enrollment">
-      <p v-if="loginAvailable && session">
-        勾选后该角色全天在线，后台按各玩法的开放时间自动做免费任务并领奖。
-        默认不消耗库存，不参加营地挑战或竞猜。
-      </p>
-      <div
-        v-for="(role, roleIndex) in roleList"
-        :key="role.id"
-        class="role-choice"
-      >
-        <div>
-          <b>{{ role.name }}</b> · {{ role.server }}
-        </div>
-        <NButton
-          type="error"
-          size="small"
-          :disabled="isImporting"
-          @click="removeRole(roleIndex)"
-          >移除</NButton
-        >
-        <small v-if="alreadyHosted(role)"
-          >已托管，保留原计划。请在托管计划中更新凭据。</small
-        >
-        <label v-else-if="loginAvailable && session">
-          <input
-            type="checkbox"
-            v-model="enrollIds"
-            :disabled="isImporting"
-            :value="role.id"
-            :aria-label="`${role.name} 同时开启后台托管`"
-            @change="requestPairing"
-          />
-          同时开启后台托管
-        </label>
-        <small v-else>临时使用</small>
-        <small v-if="failures[role.id]" class="failure">{{
-          failures[role.id]
-        }}</small>
-      </div>
-    </div>
-
-    <!-- 操作按钮 -->
-    <div class="form-actions">
-      <NButton
-        type="primary"
-        size="large"
+        @click="generateQRCode"
         block
-        :loading="isImporting"
-        @click="handleImport"
       >
-        <template #icon>
-          <NIcon>
-            <CloudUpload />
-          </NIcon>
-        </template>
+        <template #icon
+          ><NIcon><Scan /></NIcon
+        ></template>
         {{
-          enrollIds.length
-            ? `导入并开启托管（${enrollIds.length} 个）`
-            : "添加Token"
+          douyin
+            ? "打开抖音扫码授权页"
+            : qrcodeUrl
+              ? "刷新二维码"
+              : serverListData.length
+                ? "重新扫码"
+                : "获取二维码"
         }}
       </NButton>
-
-      <NButton
-        block
-        @click="$emit('cancel')"
-        :disabled="isProcessing || isImporting"
+      <NButton v-if="douyin && isProcessing" size="small" @click="clearScan"
+        >取消本次授权</NButton
       >
-        <template #icon>
-          <NIcon>
-            <Close />
-          </NIcon>
-        </template>
-        取消
-      </NButton>
+      <small v-if="roleList.length"
+        >重新扫码前，请先确认导入或移除待选角色。</small
+      >
     </div>
+    <template v-if="serverListData.length || roleList.length">
+      <!-- 角色命名格式配置 -->
+      <NForm
+        :model="importForm"
+        label-placement="top"
+        :show-label="true"
+        style="margin-top: 16px"
+      >
+        <NFormItem label="角色命名格式" :show-label="true">
+          <NInput
+            v-model:value="importForm.nameTemplate"
+            placeholder="{name}-{index}-{id}"
+          />
+          <template #feedback>
+            支持变量: {name}角色名, {id}角色ID, {index}角色序号, {server}区服
+          </template>
+        </NFormItem>
+      </NForm>
+
+      <!-- 服务器角色列表 -->
+      <ServerRoleList
+        :data="serverListData"
+        server-column-title="区服ID"
+        max-height="50vh"
+        @add="addSelectedRole"
+        @download="handleDownload"
+      />
+
+      <div v-if="roleList.length" class="enrollment">
+        <p v-if="loginAvailable && session">
+          勾选后该角色全天在线，后台按各玩法的开放时间自动做免费任务并领奖。
+          默认不消耗库存，不参加营地挑战或竞猜。
+        </p>
+        <div
+          v-for="(role, roleIndex) in roleList"
+          :key="role.id"
+          class="role-choice"
+        >
+          <div>
+            <b>{{ role.name }}</b> · {{ role.server }}
+          </div>
+          <NButton
+            type="error"
+            size="small"
+            :disabled="isImporting"
+            @click="removeRole(roleIndex)"
+            >移除</NButton
+          >
+          <small v-if="alreadyHosted(role)"
+            >已托管，保留原计划。请在托管计划中更新凭据。</small
+          >
+          <label v-else-if="loginAvailable && session">
+            <input
+              type="checkbox"
+              v-model="enrollIds"
+              :disabled="isImporting"
+              :value="role.id"
+              :aria-label="`${role.name} 同时开启后台托管`"
+              @change="requestPairing"
+            />
+            同时开启后台托管
+          </label>
+          <small v-else>临时使用</small>
+          <small v-if="failures[role.id]" class="failure">{{
+            failures[role.id]
+          }}</small>
+        </div>
+      </div>
+
+      <!-- 操作按钮 -->
+      <div class="form-actions">
+        <NButton
+          type="primary"
+          size="large"
+          block
+          :loading="isImporting"
+          :disabled="isAdding || !roleList.length || !session"
+          @click="handleImport"
+        >
+          <template #icon>
+            <NIcon>
+              <CloudUpload />
+            </NIcon>
+          </template>
+          {{
+            enrollIds.length
+              ? `导入并开启托管（${enrollIds.length} 个）`
+              : "添加Token"
+          }}
+        </NButton>
+      </div>
+    </template>
+    <NButton block @click="$emit('cancel')" :disabled="isImporting">
+      <template #icon>
+        <NIcon>
+          <Close />
+        </NIcon>
+      </template>
+      取消
+    </NButton>
   </div>
 </template>
 
 <script lang="ts" setup>
-import { Close, CloudUpload, Refresh, Scan } from "@vicons/ionicons5";
+import type { ScanMethod } from "@/utils/qrLogin";
+import { Close, CloudUpload, Scan } from "@vicons/ionicons5";
 import {
   NButton,
   NCheckbox,
@@ -183,12 +194,13 @@ import {
   NInput,
   useMessage,
 } from "naive-ui";
-import { inject, onMounted, onUnmounted, reactive, ref } from "vue";
+import { inject, onUnmounted, reactive, ref, watch } from "vue";
 import { useCredentialImport } from "@/persistence/importCredentials";
 import { databasePage } from "@/persistence/store";
 import { useTokenStore } from "@/stores/tokenStore";
 import {
   accountHeaders,
+  api,
   authorizeRole,
   disconnect,
   loginAvailable,
@@ -200,14 +212,24 @@ import {
   getRoleBinFileName,
 } from "@/utils/binFile";
 import { g_utils } from "@/utils/bonProtocol";
+import { ScanError, scanGame } from "@/utils/qrLogin";
 import { getServerList, getTokenId, transformToken } from "@/utils/token";
-// 定义事件
+import { isQrMethod } from "@/utils/tokenImport";
+// TokenImport keys the component by channel. All scan data is local to that instance.
+const { method = "wxQrcode" } = defineProps<{ method?: ScanMethod }>();
 const emit = defineEmits(["cancel", "ok"]);
+const douyin = method === "dyQrcode";
+const title = {
+  wxQrcode: "微信扫码登录",
+  dyWxQrcode: "咸鱼之王抖音版 · 微信扫码",
+  dyQrcode: "抖音 App 扫码登录",
+}[method];
 const tokenStore = useTokenStore();
 const { stageBin, commitRoles } = useCredentialImport();
 
 const message = useMessage();
 const isImporting = ref(false);
+const isAdding = ref(false);
 const backend = inject<{
   state: { value: { roles: Array<{ id: string; gameId: string }> } };
   connect: () => void;
@@ -224,9 +246,6 @@ function requestPairing() {
 }
 
 const importForm = reactive({
-  name: "",
-  server: "",
-  wsUrl: "",
   nameTemplate: "{name}-{index}-{id}",
 });
 
@@ -238,15 +257,23 @@ const removeRole = (index: number) => {
 
 // 响应式数据
 const qrcodeUrl = ref<string | null>(null);
-const qrcodeUUID = ref<string | null>(null);
 const isProcessing = ref(false);
-const statusMessage = ref("点击获取微信登录二维码");
+const statusMessage = ref("");
 const statusType = ref("info");
-const isScanning = ref(false);
-const scanInterval = ref<any>(null);
-const timeout = 120000; // 120秒超时
-const startTime = ref<number | null>(null);
-
+const enabled = ref<boolean | null>(null);
+const configError = ref(false);
+let active: AbortController | undefined;
+async function loadConfig() {
+  if (!douyin || !loginAvailable || !session.value) return;
+  configError.value = false;
+  enabled.value = null;
+  try {
+    const config = await api("douyin-config");
+    enabled.value = config.enabled === true;
+  } catch {
+    configError.value = true;
+  }
+}
 const serverListData = ref<any[]>([]);
 const originalBinData = ref<any>(null);
 const roleList = ref<
@@ -258,7 +285,7 @@ const roleList = ref<
     server: string;
     roleIndex?: number;
     wsUrl: string;
-    importMethod: string;
+    importMethod: ScanMethod;
     serverId?: string | number;
     combUser?: any;
   }>
@@ -276,18 +303,27 @@ const handleDownload = (roleInfo: any) => {
     const fileName = getRoleBinFileName(roleInfo);
     downloadBinFile(fileName, newBinBuffer);
     message.success(`已开始下载: ${fileName}`);
-  } catch (e: any) {
-    message.error(`下载失败: ${e.message}`);
+  } catch {
+    message.error("下载失败，请重新选择角色");
   }
 };
 
 const addSelectedRole = async (roleInfo: any) => {
-  if (isImporting.value) return;
-  if (!originalBinData.value) {
-    message.error("Bin数据丢失，请重新上传");
+  const scan = active;
+  if (
+    !scan ||
+    scan.signal.aborted ||
+    !session.value ||
+    isAdding.value ||
+    isImporting.value
+  )
+    return;
+  if (!originalBinData.value || !serverListData.value.includes(roleInfo)) {
+    message.error("请重新扫码后选择角色");
     return;
   }
-
+  const useComb = method === "wxQrcode" && saveCombUser.value;
+  isAdding.value = true;
   try {
     const newBinBuffer = buildRoleBin(originalBinData.value, roleInfo.serverId);
     // A new QR credential can change the binary ID. Reuse the verified role's
@@ -296,15 +332,14 @@ const addSelectedRole = async (roleInfo: any) => {
       !!id && String(id) === String(roleInfo.roleId);
     const hosted = backend?.state.value.roles.find((r) => sameRole(r.gameId));
     const previous = tokenStore.gameTokens.find(
-      (t) => t.importMethod === "wxQrcode" && sameRole(t.roleId),
+      (t) =>
+        isQrMethod(t.importMethod) &&
+        sameRole(t.roleId) &&
+        (t.serverId == null ||
+          String(t.serverId) === String(roleInfo.serverId)),
     );
     const tokenId = hosted?.id ?? previous?.id ?? getTokenId(newBinBuffer);
-    const roleToken = await transformToken(newBinBuffer);
     const roleName = roleInfo.name || `角色_${roleInfo.roleId}`;
-
-    if (!saveCombUser.value) {
-      stageBin(tokenId, newBinBuffer);
-    }
 
     let sid = Number(roleInfo.serverId);
     let roleIndex = 0;
@@ -334,6 +369,18 @@ const addSelectedRole = async (roleInfo: any) => {
       return;
     }
 
+    const roleToken = await transformToken(newBinBuffer);
+    if (scan.signal.aborted || !session.value) return;
+    const credentials = JSON.parse(roleToken);
+    const gameToken = credentials?.token || credentials?.gameToken;
+    if (
+      typeof gameToken !== "string" ||
+      !gameToken.trim() ||
+      (credentials.roleId != null && !sameRole(credentials.roleId))
+    ) {
+      return message.error("游戏未确认所选角色，请重新扫码");
+    }
+    if (!useComb) stageBin(tokenId, newBinBuffer);
     roleList.value.push({
       id: tokenId,
       roleId: roleInfo.roleId,
@@ -341,429 +388,127 @@ const addSelectedRole = async (roleInfo: any) => {
       name: finalName,
       server: `${String(serverNum)}服`,
       roleIndex,
-      wsUrl: importForm.wsUrl || "",
-      importMethod: "wxQrcode",
+      wsUrl: "",
+      importMethod: method,
       serverId: roleInfo.serverId,
-      ...(saveCombUser.value ? { combUser: currentCombUser.value } : {}),
+      ...(useComb ? { combUser: currentCombUser.value } : {}),
     });
 
     message.success(`已添加角色: ${finalName}`);
-  } catch (e: any) {
-    message.error(`添加角色失败: ${e.message}`);
-  }
-};
-
-/**
- * 生成微信登录二维码
- */
-const generateQRCode = async () => {
-  try {
-    isProcessing.value = true;
-    updateStatus("正在获取二维码...", "info");
-
-    // 重置状态
-    resetQRCode();
-
-    // 调用获取二维码接口
-    const success = await tryGetWeixinQR();
-
-    if (!success) {
-      throw new Error("二维码获取失败");
-    }
-  } catch (error) {
-    updateStatus(`二维码获取失败：${error.message}`, "error");
+  } catch {
+    if (!scan.signal.aborted)
+      message.error("未能取得该角色的游戏凭据，请重新扫码");
   } finally {
-    isProcessing.value = false;
+    isAdding.value = false;
   }
 };
 
-/**
- * 尝试获取微信二维码
- */
-const tryGetWeixinQR = async () => {
+function clearScan() {
+  active?.abort();
+  active = undefined;
+  qrcodeUrl.value = null;
+  statusMessage.value = "";
+  isProcessing.value = false;
+  originalBinData.value = null;
+  serverListData.value = [];
+  currentCombUser.value = null;
+}
+function clearForm() {
+  clearScan();
+  roleList.value = [];
+  enrollIds.value = [];
+  failures.value = {};
+}
+watch(
+  session,
+  (loggedIn) => {
+    if (loggedIn) void loadConfig();
+    else clearForm();
+  },
+  { immediate: true },
+);
+onUnmounted(clearForm);
+
+async function generateQRCode() {
+  if (
+    !loginAvailable ||
+    !session.value ||
+    (douyin && !enabled.value) ||
+    isImporting.value ||
+    isAdding.value ||
+    roleList.value.length
+  )
+    return;
+  clearScan();
+  const controller = new AbortController();
+  active = controller;
+  const { signal } = controller;
+  isProcessing.value = true;
+  statusType.value = "info";
+  statusMessage.value = douyin ? "正在打开抖音授权页…" : "正在获取二维码…";
   try {
-    const qrPageUrl =
-      "/api/weixin/connect/app/qrconnect" +
-      "?appid=wxfb0d5667e5cb1c44" +
-      "&bundleid=com.hortor.games.xyzw" +
-      "&scope=snsapi_base,snsapi_userinfo,snsapi_friend,snsapi_message" +
-      "&state=weixin";
-
-    const response = await new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open("GET", qrPageUrl, true);
-      xhr.timeout = 15000;
-      for (const [name, value] of Object.entries(accountHeaders()))
-        xhr.setRequestHeader(name, value);
-      xhr.setRequestHeader("Accept", "text/html");
-      xhr.onload = () => resolve(xhr);
-      xhr.onerror = () => reject(new Error("网络错误"));
-      xhr.ontimeout = () => reject(new Error("请求超时"));
-      xhr.send();
-    });
-
-    if (response.status === 401 && loginAvailable) {
-      disconnect();
-      backend?.connect();
-      updateStatus("请重新登录后再获取二维码", "info");
-      return true;
-    }
-    if (response.status !== 200) {
-      throw new Error(`HTTP 状态码：${response.status}`);
-    }
-
-    const html = response.responseText;
-    const doc = new DOMParser().parseFromString(html, "text/html");
-
-    let qrUrl = doc.querySelector("img.auth_qrcode")?.src;
-
-    if (!qrUrl) {
-      const m = html.match(/https:\/\/[^"']*qrcode[^"']*/i);
-      if (m) qrUrl = m[0];
-    }
-
-    if (!qrUrl) {
-      throw new Error("未找到二维码图片地址");
-    }
-
-    // 解析 uuid
-    qrcodeUUID.value = qrUrl.split("/").pop().split("?")[0];
-    qrcodeUrl.value = qrUrl;
-
-    // 更新状态
-    updateStatus("请使用微信扫码登录", "success");
-
-    // 开始轮询扫码状态
-    startScanMonitoring();
-    return true;
-  } catch (err) {
-    updateStatus(`二维码获取失败：${err.message}`, "error");
-    return false;
-  }
-};
-
-/**
- * 开始轮询扫码状态
- */
-const startScanMonitoring = () => {
-  if (isScanning.value) return;
-
-  isScanning.value = true;
-  startTime.value = Date.now();
-
-  scanInterval.value = setInterval(() => {
-    checkScanStatus();
-  }, 1000);
-};
-
-/**
- * 检查扫码状态
- */
-const checkScanStatus = async () => {
-  try {
-    if (!qrcodeUUID.value) return;
-
-    const elapsed = Date.now() - startTime.value;
-    if (elapsed > timeout) {
-      updateStatus("二维码已超时，请重新获取", "error");
-      stopScanMonitoring();
-      resetQRCode();
-      return;
-    }
-
-    // 使用微信官方推荐的扫码状态轮询路径
-    const url = `/api/weixin/connect/l/qrconnect?uuid=${
-      qrcodeUUID.value
-    }&f=url&_=${Date.now()}`;
-
-    const res = await new Promise((resolve) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open("GET", url, true);
-      xhr.timeout = 5000;
-      for (const [name, value] of Object.entries(accountHeaders()))
-        xhr.setRequestHeader(name, value);
-      xhr.setRequestHeader("Accept", "*/*");
-      xhr.onload = () => resolve(xhr);
-      xhr.onerror = () => resolve({ status: 0 });
-      xhr.ontimeout = () => resolve({ status: 0 });
-      xhr.send();
-    });
-
-    if (res.status === 200) {
-      const text = res.responseText;
-
-      // 405 → 扫码确认
-      if (text.includes("window.wx_errcode=405")) {
-        // 提取code
-        const codeMatch = text.match(
-          /wx_redirecturl='[^']*code=([a-zA-Z0-9]+)/,
-        );
-        // 提取nickname
-        const nicknameMatch = text.match(
-          /window\.wx_nickname\s*=\s*['"]([^'"]+)['"]/,
-        );
-
-        if (codeMatch) {
-          const code = codeMatch[1];
-          const nickname = nicknameMatch ? nicknameMatch[1] : "";
-
-          stopScanMonitoring();
-          updateStatus(
-            `扫码成功，正在登录... 用户：${nickname || "未知用户"}`,
-            "success",
-          );
-          await handleScanSuccess(code, nickname);
-          return;
+    const combUser = await scanGame({
+      method,
+      signal,
+      headers: accountHeaders(),
+      onImage(url) {
+        if (!signal.aborted) {
+          qrcodeUrl.value = url;
+          isProcessing.value = false;
         }
-      }
-
-      // 408 → 已过期
-      if (text.includes("window.wx_errcode=408")) {
-        updateStatus("二维码已过期，请重新生成", "error");
-        stopScanMonitoring();
-        resetQRCode();
-        return;
-      }
-    }
-
-    // 每30秒提醒一次
-    const remain = Math.ceil((timeout - elapsed) / 1000);
-    if (remain % 30 === 0) {
-      updateStatus(`请扫码，剩余 ${remain} 秒`, "info");
-    }
-  } catch (err) {}
-};
-
-/**
- * 停止扫码监控
- */
-const stopScanMonitoring = () => {
-  isScanning.value = false;
-  if (scanInterval.value) {
-    clearInterval(scanInterval.value);
-    scanInterval.value = null;
-  }
-};
-
-/**
- * 处理扫码成功
- */
-const handleScanSuccess = async (code: string, nickname = "") => {
-  try {
+      },
+      onStatus(text) {
+        if (!signal.aborted) statusMessage.value = text;
+      },
+    });
+    signal.throwIfAborted();
+    qrcodeUrl.value = null;
     isProcessing.value = true;
-
-    // 获取加密数据
-    const encrypted = await getEncryptedData(code);
-    if (encrypted) {
-      await saveAccount(encrypted.buffer, nickname);
-    }
-  } catch (err: any) {
-    updateStatus(`处理失败：${err.message}`, "error");
-  } finally {
-    isProcessing.value = false;
-  }
-};
-
-/**
- * 请求Hortor登录接口，并用encodePayload加密
- */
-const getEncryptedData = async (code) => {
-  const payload = {
-    gameId: "xyzwapp",
-    code,
-    gameTp: "app",
-    sysInfo:
-      '{"system":"Android","hortorSDKVersion":"4.0.6-cn","model":"22081212C","brand":"Redmi"}',
-    channel: "android",
-    appFrom: "com.tencent.mm",
-    noLogin: "2",
-    distinctId: "DID-a38175b7-14ce-4b36-aa89-3e092ea03ea6",
-    state: "hortor",
-    packageName: "com.hortor.games.xyzw",
-    tp: "app-we",
-    signPrint: "E6:F7:FE:A9:EC:8E:24:D0:4F:2A:32:50:28:78:E1:C5:5E:70:81:13",
-  };
-
-  const rawJson = JSON.stringify(payload);
-
-  // 调用encodePayload加密
-  const encoded = encodePayload(rawJson);
-
-  const loginUrl =
-    `/api/hortor/comb-login-server/api/v1/login` +
-    `?gameId=xyzwapp` +
-    `&timestamp=${Date.now()}&version=android-4.2.1-cn-release` +
-    `&cryptVersion=1.1.0` +
-    `&gameTp=app&system=android` +
-    `&deviceUniqueId=DID-0e782e88-2f3b-4f5b-9020-47f5e5a5a026` +
-    `&packageName=com.hortorgames.xyzw`;
-
-  const res = await new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", loginUrl, true);
-    xhr.timeout = 15000;
-    for (const [name, value] of Object.entries(accountHeaders()))
-      xhr.setRequestHeader(name, value);
-    xhr.setRequestHeader("Accept", "*/*");
-    xhr.setRequestHeader("Content-Type", "text/plain; charset=utf-8");
-    xhr.onload = () => resolve(xhr);
-    xhr.onerror = () => reject(new Error("登录失败"));
-    xhr.ontimeout = () => reject(new Error("登录超时"));
-    xhr.send(encoded);
-  });
-
-  if (res.status !== 200) {
-    throw new Error(`HTTP 状态码：${res.status}`);
-  }
-
-  const json = JSON.parse(res.responseText);
-  if (json.meta?.errCode !== 0) {
-    throw new Error(`登录失败：${json.meta?.errMsg}`);
-  }
-
-  const combUser = json.data?.combUser;
-  if (!combUser) {
-    throw new Error("登录响应结构异常");
-  }
-  currentCombUser.value = combUser;
-
-  const dm = (window as any).__require?.("13");
-  if (!dm?.encMsg || !dm?.lz4XorEncode)
-    throw new Error("游戏加密模块未加载，不能生成 bin");
-
-  const encryptedBuffer = dm.encMsg(
-    {
+    statusMessage.value = "正在读取游戏角色…";
+    const payload = {
       platform: "hortor",
       platformExt: "mix",
       info: combUser,
       serverId: null,
       scene: 0,
       referrerInfo: "",
-    },
-    { decrypt: dm.lz4XorDecode, encrypt: dm.lz4XorEncode },
-  );
-
-  return new Uint8Array(encryptedBuffer);
-};
-
-/**
- * 将登录JSON文本编码成最终payload
- */
-const encodePayload = (text) => {
-  // 注意：这个超长字符串必须和原脚本里的一模一样！
-  const cipherTable =
-    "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";
-
-  const xorShift = 1;
-  const shuffleTimes = 6;
-  const step = 3;
-
-  const mid = codeBase64(text, cipherTable, shuffleTimes, step, xorShift);
-  const final = encodeBase64(mid);
-  return final;
-};
-
-const codeBase64 = (text, cipherTable, shuffleTimes, step, xorShift) => {
-  const base64Text = encodeBase64(text);
-  if (cipherTable) {
-    const shuffled = transCode(cipherTable, shuffleTimes);
-    const key = getCodeKey(shuffled, step);
-    return dealWithString(base64Text, key, xorShift);
-  }
-  return null;
-};
-
-const encodeBase64 = (text) => {
-  if (!text) return null;
-  return btoa(unescape(encodeURIComponent(text)));
-};
-
-const transCode = (str, times) => {
-  if (times <= 0) return str;
-  if (str.length % 2 !== 0) return null;
-
-  const right = rightSide(str);
-  const left = leftSide(str);
-  return transCode(right, times - 1) + transCode(left, times - 1);
-};
-
-const rightSide = (str) => {
-  if (str.length % 2 !== 0) return null;
-  return str.substring(Math.floor(str.length / 2));
-};
-
-const leftSide = (str) => {
-  if (str.length % 2 !== 0) return null;
-  return str.substring(0, Math.floor(str.length / 2));
-};
-
-const getCodeKey = (str, step) => {
-  const chars = str.split("");
-  const result = [];
-  const count = Math.floor(str.length / step);
-  for (let i = 0; i < count; i++) {
-    result.push(chars[i * step]);
-  }
-  return result.join("");
-};
-
-const dealWithString = (src, key, shift) => {
-  if (!src || !key) return null;
-
-  const v = src.split("");
-  const w = key.split("");
-  const out = Array.from({ length: v.length });
-
-  let idx = w.length >> shift;
-  for (let i = 0; i < v.length; i++) {
-    if (idx >= w.length) idx = 0;
-    out[i] = String.fromCharCode(v[i].charCodeAt(0) ^ w[idx].charCodeAt(0));
-    idx++;
-  }
-  return out.join("");
-};
-
-/**
- * 保存账号
- */
-const saveAccount = async (arrBuf: ArrayBuffer) => {
-  const bin = new Uint8Array(arrBuf);
-  originalBinData.value = null;
-
-  try {
-    const listStr = await getServerList(bin.buffer);
-    const parsedList = JSON.parse(listStr);
-    // 转换为数组并排序
-    if (parsedList && typeof parsedList === "object") {
-      serverListData.value = Object.values(parsedList).sort(
-        (a: any, b: any) => b.power - a.power,
-      );
-    } else {
-      serverListData.value = [];
+    };
+    const bin = g_utils.encode(payload, "lx");
+    const list = JSON.parse(await getServerList(bin));
+    signal.throwIfAborted();
+    const roles = Object.values(list ?? {}).filter(
+      (role: any) =>
+        /^[1-9]\d*$/.test(String(role?.roleId)) &&
+        /^[1-9]\d*$/.test(String(role?.serverId)) &&
+        Number.isSafeInteger(Number(role.serverId)),
+    );
+    if (!roles.length)
+      throw new ScanError("该登录渠道未返回可用角色，请核对账号和区服");
+    serverListData.value = roles.sort((a: any, b: any) => b.power - a.power);
+    currentCombUser.value = combUser;
+    originalBinData.value = payload;
+    statusType.value = "success";
+    statusMessage.value = `已找到 ${roles.length} 个角色，请选择要导入的角色`;
+  } catch (error: any) {
+    if (signal.aborted) return;
+    if (error?.status === 401) {
+      disconnect();
+      return;
     }
-    message.success("获取服务器角色列表成功，请选择角色添加");
-  } catch (err) {
-    message.warning("获取服务器角色列表失败");
-    serverListData.value = [];
+    qrcodeUrl.value = null;
+    statusType.value = "error";
+    statusMessage.value =
+      error instanceof ScanError
+        ? error.message
+        : "游戏登录或角色读取失败，请重新扫码";
+  } finally {
+    if (!signal.aborted) isProcessing.value = false;
   }
-  // 尝试解析 bin 文件内容
-  try {
-    const binMsg = g_utils.parse(bin.buffer);
-    let binData = binMsg.getData();
-    if (!binData && (binMsg as any)._raw) {
-      binData = { ...(binMsg as any)._raw };
-    }
-
-    originalBinData.value = binData;
-  } catch {
-    message.error("登录数据解析失败，请重新扫码");
-  }
-};
+}
 
 const handleImport = async () => {
-  if (isImporting.value) return;
+  if (isImporting.value || isAdding.value || !session.value) return;
   if (!roleList.value.length) return message.warning("请先选择要导入的角色");
-  if (enrollIds.value.length && !session.value) return backend?.connect();
   isImporting.value = true;
   failures.value = {};
   let hosted = 0;
@@ -776,6 +521,7 @@ const handleImport = async () => {
       return message.error("角色未保存，未开启托管。请检查数据库连接后重试");
     }
     for (const role of batch) {
+      if (!session.value || !active || active.signal.aborted) return;
       if (!selected.has(role.id)) continue;
       try {
         if (alreadyHosted(role)) throw new Error("已托管，请在计划中更新凭据");
@@ -808,34 +554,6 @@ const handleImport = async () => {
     isImporting.value = false;
   }
 };
-
-/**
- * 更新状态信息
- */
-const updateStatus = (message, type = "info") => {
-  statusMessage.value = message;
-  statusType.value = type;
-};
-
-/**
- * 重置二维码状态
- */
-const resetQRCode = () => {
-  stopScanMonitoring();
-  qrcodeUUID.value = null;
-  qrcodeUrl.value = null;
-  updateStatus("点击获取微信登录二维码", "info");
-};
-
-// 生命周期
-onMounted(() => {
-  // 组件挂载时的初始化逻辑
-});
-
-onUnmounted(() => {
-  // 组件卸载时清理资源
-  stopScanMonitoring();
-});
 </script>
 
 <style scoped lang="scss">
@@ -866,7 +584,6 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  cursor: pointer;
 }
 .role-choice input {
   accent-color: var(--teal);
@@ -892,15 +609,14 @@ onUnmounted(() => {
     font-size: var(--font-size-md);
   }
 
-  .flow-steps {
-    margin: 0;
-    padding-left: var(--spacing-lg);
+  p {
+    margin: 0 0 8px;
+    font-size: 14px;
+    line-height: 1.6;
     color: var(--text-secondary);
-
-    li {
-      margin-bottom: var(--spacing-xs);
-      font-size: var(--font-size-sm);
-    }
+  }
+  p:last-child {
+    margin-bottom: 0;
   }
 }
 
@@ -909,32 +625,7 @@ onUnmounted(() => {
   flex-direction: column;
   align-items: center;
   gap: var(--spacing-md);
-  padding: var(--spacing-xl) 0;
-}
-
-.qr-placeholder {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  width: 200px;
-  height: 200px;
-  border: 2px dashed var(--border-light);
-  border-radius: var(--border-radius-medium);
-  cursor: pointer;
-  transition: all var(--transition-normal);
-  background: var(--bg-tertiary);
-
-  &:hover {
-    border-color: var(--primary-color);
-    background: rgba(102, 126, 234, 0.05);
-  }
-
-  p {
-    margin: var(--spacing-sm) 0 0 0;
-    color: var(--text-tertiary);
-    font-size: var(--font-size-sm);
-  }
+  padding: 0;
 }
 
 .qr-image {
@@ -942,7 +633,7 @@ onUnmounted(() => {
   height: 200px;
   border: 2px solid var(--border-light);
   border-radius: var(--border-radius-medium);
-  cursor: pointer;
+
   transition: all var(--transition-normal);
 
   &:hover {
@@ -992,14 +683,8 @@ onUnmounted(() => {
   }
   .login-flow-info {
     padding: 9px 12px;
-    h3,
-    li:nth-child(-n + 2) {
-      display: none;
-    }
-    .flow-steps {
-      padding-left: 0;
-      margin-bottom: 6px;
-      list-style: none;
+    p {
+      font-size: 13px;
     }
   }
   .qrcode-container {

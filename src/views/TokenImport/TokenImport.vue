@@ -45,10 +45,12 @@
             class="import-method-tabs"
             size="small"
           >
+            <n-radio-button value="wxQrcode"> 微信扫码获取 </n-radio-button>
+            <n-radio-button value="dyWxQrcode"> 抖音版·微信扫 </n-radio-button>
+            <n-radio-button value="dyQrcode"> 抖音 App 扫码 </n-radio-button>
+            <n-radio-button value="mobile"> 手机号验证码 </n-radio-button>
             <n-radio-button value="manual"> 手动输入 </n-radio-button>
             <n-radio-button value="url"> URL获取 </n-radio-button>
-            <n-radio-button value="wxQrcode"> 微信扫码获取 </n-radio-button>
-            <n-radio-button value="mobile"> 手机号验证码 </n-radio-button>
             <n-radio-button value="bin"> BIN多角色获取 </n-radio-button>
             <n-radio-button value="singlebin"> BIN单角色获取 </n-radio-button>
           </n-radio-group>
@@ -89,9 +91,11 @@
             v-if="importMethod === 'url'"
           />
           <WxQrcodeForm
-            @cancel="() => (showImportForm = false)"
-            @ok="() => (showImportForm = false)"
-            v-if="importMethod === 'wxQrcode'"
+            v-if="showImportForm && isQrMethod(importMethod)"
+            :key="importMethod"
+            :method="importMethod"
+            @cancel="showImportForm = false"
+            @ok="showImportForm = false"
           />
           <MobileTokenForm
             @cancel="() => (showImportForm = false)"
@@ -382,42 +386,15 @@
                   <span class="storage-label">存储类型：</span>
                   <n-tag
                     size="small"
-                    :type="
-                      gameToken.importMethod === 'url' ||
-                      gameToken.importMethod === 'bin' ||
-                      gameToken.importMethod === 'wxQrcode' ||
-                      gameToken.importMethod === 'mobile' ||
-                      gameToken.importMethod === 'wxForceLogout' ||
-                      gameToken.upgradedToPermanent
-                        ? 'success'
-                        : 'warning'
-                    "
+                    :type="isPermanentToken(gameToken) ? 'success' : 'warning'"
                   >
-                    {{
-                      gameToken.importMethod === "url" ||
-                      gameToken.importMethod === "bin" ||
-                      gameToken.importMethod === "wxQrcode" ||
-                      gameToken.importMethod === "mobile" ||
-                      gameToken.importMethod === "wxForceLogout" ||
-                      gameToken.upgradedToPermanent
-                        ? "长期有效"
-                        : "临时存储"
-                    }}
+                    {{ isPermanentToken(gameToken) ? "长期有效" : "临时存储" }}
                   </n-tag>
                 </div>
 
                 <!-- 升级选项（仅对临时存储的token显示） -->
                 <div
-                  v-if="
-                    !(
-                      gameToken.importMethod === 'url' ||
-                      gameToken.importMethod === 'bin' ||
-                      gameToken.importMethod === 'wxQrcode' ||
-                      gameToken.importMethod === 'mobile' ||
-                      gameToken.importMethod === 'wxForceLogout' ||
-                      gameToken.upgradedToPermanent
-                    )
-                  "
+                  v-if="!isPermanentToken(gameToken)"
                   class="storage-upgrade"
                 >
                   <n-button
@@ -586,41 +563,14 @@
                 <!-- 存储类型 -->
                 <n-tag
                   size="small"
-                  :type="
-                    gameToken.importMethod === 'url' ||
-                    gameToken.importMethod === 'bin' ||
-                    gameToken.importMethod === 'wxQrcode' ||
-                    gameToken.importMethod === 'mobile' ||
-                    gameToken.importMethod === 'wxForceLogout' ||
-                    gameToken.upgradedToPermanent
-                      ? 'success'
-                      : 'warning'
-                  "
+                  :type="isPermanentToken(gameToken) ? 'success' : 'warning'"
                 >
-                  {{
-                    gameToken.importMethod === "url" ||
-                    gameToken.importMethod === "bin" ||
-                    gameToken.importMethod === "wxQrcode" ||
-                    gameToken.importMethod === "mobile" ||
-                    gameToken.importMethod === "wxForceLogout" ||
-                    gameToken.upgradedToPermanent
-                      ? "长期"
-                      : "临时"
-                  }}
+                  {{ isPermanentToken(gameToken) ? "长期" : "临时" }}
                 </n-tag>
 
                 <!-- 升级选项（仅对临时存储的token显示） -->
                 <n-button
-                  v-if="
-                    !(
-                      gameToken.importMethod === 'url' ||
-                      gameToken.importMethod === 'bin' ||
-                      gameToken.importMethod === 'wxQrcode' ||
-                      gameToken.importMethod === 'mobile' ||
-                      gameToken.importMethod === 'wxForceLogout' ||
-                      gameToken.upgradedToPermanent
-                    )
-                  "
+                  v-if="!isPermanentToken(gameToken)"
                   size="small"
                   type="success"
                   ghost
@@ -785,6 +735,13 @@ import {
   toggleTokenSelection,
 } from "@/utils/gameSelection";
 import { scheduleAuthUserRequest, transformToken } from "@/utils/token";
+import {
+  canRefreshMethod,
+  isDouyinMethod,
+  isPermanentToken,
+  isQrMethod,
+  usesBinRefresh,
+} from "@/utils/tokenImport";
 import {
   generateBinFromCombUser,
   refreshTokenFromCombUser,
@@ -1083,7 +1040,10 @@ const refreshToken = async (token) => {
       });
 
       message.success("Token刷新成功");
-    } else if (token.combUser || token.importMethod === "wxForceLogout") {
+    } else if (
+      (!isDouyinMethod(token.importMethod) && token.combUser) ||
+      token.importMethod === "wxForceLogout"
+    ) {
       if (!token.combUser) {
         throw new Error("该账号未保存 combUser，无法自动刷新");
       }
@@ -1100,33 +1060,33 @@ const refreshToken = async (token) => {
         lastRefreshed: Date.now(),
       });
       message.success("combUser Token刷新成功");
-    } else if (
-      token.importMethod === "wxQrcode" ||
-      token.importMethod === "bin" ||
-      token.importMethod === "mobile"
-    ) {
+    } else if (usesBinRefresh(token.importMethod)) {
       let userToken = await getArrayBuffer(token.id);
       let usedOldKey = false;
-      if (!userToken) {
+      if (!userToken && !isDouyinMethod(token.importMethod)) {
         userToken = await getArrayBuffer(token.name);
         usedOldKey = true;
       }
-      if (userToken) {
-        const newToken = await transformToken(userToken);
-        tokenStore.updateToken(token.id, {
-          token: newToken,
-          lastRefreshed: Date.now(),
-        });
-        if (usedOldKey) {
-          await storeArrayBuffer(token.id, userToken);
-          await deleteArrayBuffer(token.name);
-        }
-        message.success("Token刷新成功");
+      if (!userToken)
+        throw new Error(
+          isQrMethod(token.importMethod)
+            ? "未找到登录凭据，请重新扫码导入"
+            : "未找到登录凭据，请重新导入",
+        );
+      const newToken = await transformToken(userToken);
+      tokenStore.updateToken(token.id, {
+        token: newToken,
+        lastRefreshed: Date.now(),
+      });
+      if (usedOldKey) {
+        await storeArrayBuffer(token.id, userToken);
+        await deleteArrayBuffer(token.name);
       }
+      message.success("Token刷新成功");
     } else {
       dialog.info({
         title: "重新获取Token",
-        content: `Token "${token.name}" 是通过微信扫码登录导入的，没有配置自动刷新地址。
+        content: `Token "${token.name}" 没有可用的自动刷新凭据。
 
 请选择以下操作：
 1. 重新手动导入新的Token
@@ -1164,16 +1124,21 @@ const refreshToken = async (token) => {
     if (tokenStore.getWebSocketStatus(token.id) === "connected") {
       tokenStore.closeWebSocketConnection(token.id);
       setTimeout(() => {
-        tokenStore.createWebSocketConnection(
-          token.id,
-          token.token,
-          token.wsUrl,
+        const updated = tokenStore.gameTokens.find(
+          (item) => item.id === token.id,
         );
+        if (updated)
+          tokenStore.createWebSocketConnection(
+            updated.id,
+            updated.token,
+            updated.wsUrl,
+          );
       }, 500);
     }
+    return true;
   } catch (error) {
-    console.error("刷新Token失败:", error);
     message.error(error.message || "Token刷新失败");
+    return false;
   } finally {
     refreshingTokens.value.delete(token.id);
     // 关闭限流等待提示
@@ -1430,11 +1395,12 @@ const copyToken = async (token) => {
 const downloadTokenBin = async (token) => {
   try {
     let sourceBin;
-    if (token.combUser) {
+    if (!isDouyinMethod(token.importMethod) && token.combUser) {
       sourceBin = generateBinFromCombUser(token.combUser, token.serverId);
     } else {
       sourceBin = await getArrayBuffer(token.id);
-      if (!sourceBin) sourceBin = await getArrayBuffer(token.name);
+      if (!sourceBin && !isDouyinMethod(token.importMethod))
+        sourceBin = await getArrayBuffer(token.name);
       if (!sourceBin) {
         throw new Error("该账号未保存 BIN 登录凭据，无法下载");
       }
@@ -1500,20 +1466,15 @@ const deleteToken = (token) => {
   });
 };
 
-// 批量刷新所有URLToken
+// 批量刷新有自动刷新方式的角色
 const refreshAllTokens = async () => {
   if (!tokenStore.gameTokens.length) {
     message.warning("没有可刷新的Token");
     return;
   }
 
-  const tokensToRefresh = tokenStore.gameTokens.filter(
-    (token) =>
-      token.importMethod === "url" ||
-      token.importMethod === "wxQrcode" ||
-      token.importMethod === "mobile" ||
-      token.importMethod === "wxForceLogout" ||
-      token.importMethod === "bin",
+  const tokensToRefresh = tokenStore.gameTokens.filter((token) =>
+    canRefreshMethod(token.importMethod),
   );
   const manualTokens = tokenStore.gameTokens.filter(
     (token) => token.importMethod === "manual",
@@ -1551,8 +1512,8 @@ const refreshAllTokens = async () => {
             loadingMessage.content = `正在刷新Token (${i + 1}/${tokensToRefresh.length}): ${token.name}`;
 
             // 调用单个刷新函数（限流器会自动处理等待）
-            await refreshToken(token);
-            successCount++;
+            if (await refreshToken(token)) successCount++;
+            else failCount++;
           } catch (error) {
             console.error(`刷新Token "${token.name}" 失败:`, error);
             failCount++;
@@ -2354,9 +2315,26 @@ onUnmounted(() => {
   }
 
   .import-method-tabs {
-    margin-top: var(--spacing-md);
-    display: flex;
-    justify-content: center;
+    display: grid;
+    width: 100%;
+    height: auto;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+    :deep(.n-radio-group__splitor) {
+      display: none;
+    }
+    :deep(.n-radio-button) {
+      padding: 0 2px;
+      border-inline: 1px solid var(--n-button-border-color);
+      border-radius: 5px;
+      text-align: center;
+    }
+    :deep(.n-radio-button--checked) {
+      border-color: var(--n-button-border-color-active);
+    }
+    :deep(.n-radio-button__state-border) {
+      border-radius: inherit;
+    }
   }
 }
 
@@ -2976,28 +2954,13 @@ onUnmounted(() => {
     height: auto;
     margin-bottom: 12px;
   }
+  .card-header .import-method-tabs :deep(.n-radio-button) {
+    font-size: 12px;
+  }
+}
+@media (max-width: 520px) {
   .card-header .import-method-tabs {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    grid-auto-rows: 30px;
-    height: auto;
-    align-items: stretch;
-    gap: 6px;
-    width: 100%;
-    margin-top: 0;
-    :deep(.n-radio-group__splitor) {
-      display: none;
-    }
-    :deep(.n-radio-button) {
-      padding: 0 2px;
-      height: 30px;
-      line-height: 30px;
-      box-shadow: inset 0 0 0 1px var(--border-light);
-      font-size: 12px;
-      text-align: center;
-      border-radius: 5px;
-      justify-content: center;
-    }
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 </style>

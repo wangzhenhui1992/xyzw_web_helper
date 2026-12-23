@@ -198,6 +198,7 @@ import { useRoute, useRouter } from "vue-router";
 import { useRoleOnline } from "@/composables/useRoleOnline";
 import { useTokenStore } from "@/stores/tokenStore";
 import { isNowInLegionWarTime } from "@/utils/clubBattleUtils";
+import { canRefreshMethod } from "@/utils/tokenImport";
 import TokenImport from "@/views/TokenImport/TokenImport.vue";
 
 const route = useRoute();
@@ -300,14 +301,7 @@ watch(
     if (cur.status === "error" && cur.lastError) {
       const err = String(cur.lastError.error || "").toLowerCase();
       if (err.includes("token") && err.includes("expired")) {
-        const importMethod = tokenStore.selectedToken?.importMethod;
-        if (
-          importMethod === "url" ||
-          importMethod === "bin" ||
-          importMethod === "wxQrcode" ||
-          importMethod === "mobile" ||
-          importMethod === "wxForceLogout"
-        ) {
+        if (canRefreshMethod(tokenStore.selectedToken?.importMethod)) {
           message.warning("Token已过期，正在尝试自动刷新...");
           return;
         }

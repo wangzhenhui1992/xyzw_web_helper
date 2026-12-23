@@ -77,6 +77,10 @@ const server = createApp({
   devicesPath: join(dir, "devices.sqlite"),
   access,
   origin,
+  douyin: {
+    clientKey: process.env.XYZW_DOUYIN_CLIENT_KEY,
+    exchangeUrl: process.env.XYZW_DOUYIN_GAME_EXCHANGE,
+  },
   schedulers,
   forceInitialChange: true,
   bootstrap,

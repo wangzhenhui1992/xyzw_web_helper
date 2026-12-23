@@ -22,12 +22,18 @@ export function loginRoute(method, url) {
   return { target, method, headers: { ...proxy.headers } };
 }
 
-export function forwardLogin({ target, method, headers }, data) {
+export function forwardLogin({ target, method, headers }, data, signal) {
   return new Promise((resolve, reject) => {
     if (data) headers["Content-Length"] = data.length;
     const upstream = request(
       target,
-      { method, headers, signal: AbortSignal.timeout(15000) },
+      {
+        method,
+        headers,
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(15000)])
+          : AbortSignal.timeout(15000),
+      },
       (res) => {
         const chunks = [];
         let size = 0;

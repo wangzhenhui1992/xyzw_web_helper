@@ -24,6 +24,11 @@ import {
   transformToken,
 } from "@/utils/token";
 import {
+  isDouyinMethod,
+  isPermanentToken,
+  usesBinRefresh,
+} from "@/utils/tokenImport";
+import {
   refreshTokenFromCombUser,
   roleIndexFromServerId,
 } from "@/utils/wechatForceLogout";
@@ -41,7 +46,14 @@ declare interface TokenData {
   server: string;
   remark?: string; // 备注信息
   importMethod?:
-    "manual" | "bin" | "url" | "wxQrcode" | "mobile" | "wxForceLogout";
+    | "manual"
+    | "bin"
+    | "url"
+    | "wxQrcode"
+    | "dyWxQrcode"
+    | "dyQrcode"
+    | "mobile"
+    | "wxForceLogout";
   sourceUrl?: string; // 当importMethod为url时，存储url链接
   avatar?: string; // 用户头像URL
   upgradedToPermanent?: boolean; // 是否升级为长期有效
@@ -309,7 +321,7 @@ export const useTokenStore = defineStore("tokens", () => {
       isActive: true,
       // URL获取相关信息
       sourceUrl: tokenData.sourceUrl || null, // Token来源URL（用于刷新）
-      importMethod: tokenData.importMethod || "manual", // 导入方式：manual 或 url
+      importMethod: tokenData.importMethod || "manual",
       avatar: tokenData.avatar || "", // 用户头像
       combUser: tokenData.combUser || null,
       serverId: tokenData.serverId ?? null,
@@ -472,7 +484,10 @@ export const useTokenStore = defineStore("tokens", () => {
           wsLogger.info(`从URL获取token成功: ${gameToken.name}`);
           refreshSuccess = true;
         }
-      } else if (gameToken.combUser) {
+      } else if (
+        !isDouyinMethod(gameToken.importMethod) &&
+        gameToken.combUser
+      ) {
         const refreshed = await refreshTokenFromCombUser(
           gameToken.combUser as any,
           {
@@ -492,16 +507,13 @@ export const useTokenStore = defineStore("tokens", () => {
         refreshSuccess = true;
       } else if (gameToken.importMethod === "wxForceLogout") {
         wsLogger.error(`Token刷新失败: 未保存 combUser [${tokenId}]`);
-      } else if (
-        gameToken.importMethod === "bin" ||
-        gameToken.importMethod === "wxQrcode" ||
-        gameToken.importMethod === "mobile"
-      ) {
+      } else if (usesBinRefresh(gameToken.importMethod)) {
         // Bin形式token刷新
         let userToken: ArrayBuffer | null = await getArrayBuffer(tokenId);
         let usedOldKey = false;
 
-        if (!userToken) {
+        // Douyin records have always been keyed by ID. Names can coincide across channels.
+        if (!userToken && !isDouyinMethod(gameToken.importMethod)) {
           const tokenByName = await getArrayBuffer(gameToken.name);
           if (tokenByName) {
             userToken = tokenByName;
@@ -1526,18 +1538,7 @@ export const useTokenStore = defineStore("tokens", () => {
 
     // 找出需要清理的token
     const tokensToRemove = gameTokens.value.filter((token) => {
-      // URL和bin文件导入的token设为长期有效，不会过期
-      // 升级为长期有效的token也不会过期
-      if (
-        token.importMethod === "url" ||
-        token.importMethod === "bin" ||
-        token.importMethod === "wxQrcode" ||
-        token.importMethod === "mobile" ||
-        token.importMethod === "wxForceLogout" ||
-        token.upgradedToPermanent
-      ) {
-        return false;
-      }
+      if (isPermanentToken(token)) return false;
       // 手动导入的token按原逻辑处理（24小时过期）
       const lastUsed = new Date(token.lastUsed || token.createdAt);
       return lastUsed <= oneDayAgo;
@@ -1556,15 +1557,7 @@ export const useTokenStore = defineStore("tokens", () => {
   // 将现有token升级为长期有效
   const upgradeTokenToPermanent = (tokenId: string) => {
     const token = gameTokens.value.find((t) => t.id === tokenId);
-    if (
-      token &&
-      !token.upgradedToPermanent &&
-      token.importMethod !== "url" &&
-      token.importMethod !== "bin" &&
-      token.importMethod !== "wxQrcode" &&
-      token.importMethod !== "mobile" &&
-      token.importMethod !== "wxForceLogout"
-    ) {
+    if (token && !isPermanentToken(token)) {
       updateToken(tokenId, {
         upgradedToPermanent: true,
         upgradedAt: new Date().toISOString(),

@@ -792,10 +792,14 @@ test("模拟微信扫码，确认时保存全部选中角色，仅托管勾选�
       json: { day: gameDay(Date.now()), roles: [], runs: [] },
     });
   });
+  const qrImage = "https://open.weixin.qq.com/connect/qrcode/test-qr-only";
+  await page.route(qrImage, (route) =>
+    route.fulfill({ path: "public/icons/xiaoyugan.png" }),
+  );
   await page.route("**/api/weixin/connect/app/qrconnect?*", (route) =>
     route.fulfill({
       contentType: "text/html",
-      body: '<img class="auth_qrcode" src="/icons/xiaoyugan.png">',
+      body: `<img class="auth_qrcode" src="${qrImage}">`,
     }),
   );
   await page.route("**/api/weixin/connect/l/qrconnect?*", (route) =>
