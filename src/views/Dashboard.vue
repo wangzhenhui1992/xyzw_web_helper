@@ -866,9 +866,9 @@ const tips = {
   4: "共 2 次 · 优先免费招募",
   5: "领取 5 次 · 间隔 5 秒",
   6: "前 3 次免费",
-  7: "每日 3 个 · 可授权仅木质或按品质顺序开箱",
+  7: "日常目标 3 个 · 每天只开一批，按库存开 3–10 个，顺序开箱会跳过不足 3 个的箱种",
   13: "06:00–22:00 · 1 场达标，前 3 场免费",
-  12: "购买 1 次 · 按授权购买配置第 1 件青铜宝箱 ×2 或已核实的首格商品",
+  12: "每天只买一次黑市首格的青铜宝箱 ×2，按折扣最高 400 金砖",
   14: "收获任意 1 个成熟盐罐",
 };
 const goalIcons = {
@@ -1179,8 +1179,12 @@ function confirmRun(list, mode) {
       );
   }
   for (const cost of costs) {
-    const rows = participants(spendTask[cost.id]).filter((r) =>
-      r.plan.spend.includes(cost.id),
+    // Both legacy market permissions now cover the same first-slot product.
+    if (cost.id === "market-first") continue;
+    const rows = participants(spendTask[cost.id]).filter(
+      (r) =>
+        r.plan.spend.includes(cost.id) ||
+        (cost.id === "market" && r.plan.spend.includes("market-first")),
     );
     if (rows.length)
       notice.push(`已授权 · ${cost.name}（${roleNames(rows)}）· ${cost.note}`);

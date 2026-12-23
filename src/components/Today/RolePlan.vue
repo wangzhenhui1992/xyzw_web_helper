@@ -211,8 +211,7 @@
       <section ref="spending" tabindex="-1">
         <h3>道具和金砖 · 每日上限</h3>
         <p class="muted">
-          开箱和黑市各选一种，切换模式仍共用当天额度。黑市没有返回位置时，只有「黑市第
-          1 件」能按游戏配置购买。
+          开箱方式最多选一种，切换方式仍共用当天额度。黑市需单独勾选。日常目标已达标时跳过对应操作。
         </p>
         <div v-for="t of spendOptions" :key="t.id" class="between cost">
           <div>
@@ -338,15 +337,14 @@ const taskGroups = [
     note: "怪异塔和寻宝按各自赛程核对，蟠桃大会赛后领奖。功法探索需先在游戏中开启，当季约每 6 小时收取残卷。领奖不会自动参赛。",
   },
 ];
-const spendOptions = [
-  "recruit",
-  "box",
-  "box-all",
-  "market-first",
-  "market",
-].map((id) => costs.find((t) => t.id === id));
+const spendOptions = ["recruit", "box", "box-all", "market"].map((id) =>
+  costs.find((t) => t.id === id),
+);
 const copyPlan = () => {
   const old = JSON.parse(JSON.stringify(props.row.plan));
+  old.spend = (old.spend ?? []).map((key) =>
+    key === "market-first" ? "market" : key,
+  );
   if (
     !old.weekdays &&
     old.tasks.includes("points") &&
@@ -448,6 +446,9 @@ async function submit(action) {
 .choices,
 .cost {
   margin: 14px 0;
+}
+.between.cost {
+  flex-wrap: nowrap;
 }
 .choices {
   display: grid;

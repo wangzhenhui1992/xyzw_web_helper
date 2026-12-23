@@ -157,7 +157,7 @@ export function useToday() {
         weekView?.updated >= weekStart(now.value) ? weekView : null;
       const busy = row.busy || pending.value.has(id);
       const review = taskReview(
-        { history, view, weekView: freshWeek, locks, busy, plan: row.plan },
+        { history, view, weekView: freshWeek, locks, busy },
         now.value,
       );
       const action = Object.keys(review.actions).length > 0;

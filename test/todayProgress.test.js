@@ -225,7 +225,9 @@ test("旧记录把已领、只读和保护跳过移出待确认，明确未执�
     plan: { ...plan.defaults(), spend: ["market"] },
   });
   assert.deepEqual(Object.keys(row.issues).sort(), ["bottle-auto", "mail"]);
-  assert.deepEqual(Object.keys(row.actions).sort(), ["12", "7", "study"]);
+  assert.deepEqual(Object.keys(row.actions).sort(), ["7", "study"]);
+  assert.equal(row.latest["12"].status, "skipped");
+  assert.doesNotMatch(row.latest["12"].note, /改选/);
   assert.match(row.actions[7].note, /400122/);
   assert.match(row.issues.mail.note, /邮箱/);
   for (const id of ["gift", "collection", "deep-fight", "genie-fight"])
@@ -308,4 +310,23 @@ test("拒绝加入资格与签到预检同时兼容旧批次和活动格，写�
     3000,
   );
   assert.equal(progress([run, previous], data).issues.club.note, "签到待核对");
+});
+
+test("旧首格位置提醒归档，不能用每日积分消除库存或扣款不符的提示", () => {
+  const old = record("all", "partial", {
+    12: outcome(
+      "blocked",
+      "游戏未提供首格位置，未购买。可在托管计划中改选「黑市第 1 件 · 青铜宝箱 ×2」",
+    ),
+  });
+  assert.equal(results.reviewRun(old).status, "done");
+  const discrepancy = {
+    ...outcome("deferred", "消耗回读不符"),
+    verifySpend: true,
+  };
+  const row = progress(
+    [record("all", "partial", { 7: discrepancy, 12: discrepancy }, 0), old],
+    { states: [7, 12].map((condition) => ({ condition, status: "claimed" })) },
+  );
+  assert.deepEqual(Object.keys(row.issues), ["7", "12"]);
 });

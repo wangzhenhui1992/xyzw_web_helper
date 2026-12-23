@@ -21,12 +21,7 @@ import {
   saltCupStatus,
 } from "./contests.js";
 import { peachRewards, summarizeCamp, weeklyPass } from "./cycles.js";
-import {
-  boxSequence,
-  catalogOffer,
-  chestName,
-  firstMarketOffer,
-} from "./dailySpend.js";
+import { boxBatch, catalogOffer, chestName, chestStock } from "./dailySpend.js";
 import { runEvoTower } from "./evoTower.js";
 import { runFreeDaily } from "./freeDaily.js";
 import { runMoreEvents } from "./moreEvents.js";
@@ -47,7 +42,7 @@ import {
   validPlan,
   weeklyIds,
 } from "./plan.js";
-import { marketPosition, missingMailReceipt } from "./results.js";
+import { missingMailReceipt } from "./results.js";
 import { runTower } from "./tower.js";
 import { roleLevels, taskLocks } from "./unlocks.js";
 
@@ -76,6 +71,7 @@ const positiveId = (id) =>
 
 export class TaskError extends Error {}
 class StepDeferred extends TaskError {}
+class StepSkipped extends TaskError {}
 
 // Never persist raw WebSocket errors, server hints or connection URLs in role history.
 export function taskFailure(error) {
@@ -254,13 +250,6 @@ export async function runPlan({
     if (cmd !== "role_getroleinfo" && selected?.get(currentTask) <= now())
       throw new StepDeferred("本轮任务时段已结束");
     guard?.();
-    if (cmd === "item_openbox")
-      opening = {
-        itemId: params.itemId,
-        number: params.number,
-        stock: quantity(role, params.itemId),
-        progress: state(7)?.progress,
-      };
     lastSent = now();
     if (towerStart) {
       lastTowerStart = lastSent;
@@ -317,6 +306,7 @@ export async function runPlan({
   function result(id, status, note, details = {}) {
     results[id] = { status, note };
     if (Number.isSafeInteger(details.code)) results[id].code = details.code;
+    if (details.verifySpend) results[id].verifySpend = true;
     // Both ordinary tower actions update the same column.
     const column =
       id === "tower"
@@ -352,6 +342,8 @@ export async function runPlan({
     try {
       await execute();
     } catch (error) {
+      if (error instanceof StepSkipped)
+        return result(id, "skipped", error.message);
       const latest =
         id === "tower"
           ? view.passes["tower-rewards"]?.tower
@@ -385,12 +377,13 @@ export async function runPlan({
         const same =
           Number.isSafeInteger(stock) &&
           Number.isSafeInteger(progress) &&
-          quantity(role, itemId) === stock &&
+          chestStock(role.items, itemId) === stock &&
           state(7)?.progress === progress;
         return result(
           id,
           same ? "blocked" : "deferred",
-          `${chestName(itemId)} ×${number} · ${note} · ${same ? "库存和任务计数未变" : "库存或计数变化，请在游戏中核对"}，已保留额度，本轮不再开箱`,
+          `${chestName(itemId)} ×${number} · ${note} · ${same ? "库存和任务计数未变" : "库存或计数变化，请在游戏中核对"}，已保留额度，今日不再开箱`,
+          { verifySpend: !same },
         );
       }
       if (
@@ -516,88 +509,71 @@ export async function runPlan({
         if (state(condition).progress <= current.progress) break;
       }
     }
-    if (condition === 7 && plan.spend.includes("box-all")) {
-      const sequence = boxSequence(role.items, before.remaining);
-      if (!sequence) return result(id, "deferred", "宝箱库存待核对，未开箱");
-      if (!sequence.length) return result(id, "skipped", "可用宝箱不足");
-      for (const itemId of sequence) {
-        const current = state(7);
-        if (!current?.remaining) break;
-        const available = quantity(role, itemId);
-        if (!Number.isSafeInteger(available) || available <= 0)
-          return result(id, "deferred", "宝箱库存变化，停止开箱");
-        await send("item_openbox", { itemId, number: 1 }, () => {
-          if (!reserve(started, "box", 1, 3))
-            throw new StepDeferred("今日开箱额度已用完或上次结果待核对");
-        });
-        await read();
-        if (state(7)?.progress !== current.progress + 1)
-          return result(id, "deferred", "开箱未确认，停止后续开箱");
-      }
-      const rest = state(7).remaining;
+    if (condition === 7) {
+      const woodOnly = plan.spend.includes("box");
+      const batch = boxBatch(role.items, woodOnly);
+      if (batch === null)
+        return result(id, "blocked", "宝箱库存数据异常，未开箱");
+      if (!batch)
+        return result(
+          id,
+          "skipped",
+          woodOnly
+            ? "木质宝箱不足 3 个，未开箱"
+            : "各档宝箱均不足 3 个，未开箱",
+        );
+      const { itemId, number, stock } = batch;
+      const label = `${chestName(itemId)} ×${number}`;
+      await send("item_openbox", { itemId, number }, () => {
+        // Reserve the full batch as its own cap. Any existing debit blocks
+        // another batch, even if the second type or quantity is different.
+        if (!reserve(started, "box", number, number))
+          throw new StepSkipped("今日开箱额度已登记，不重复开箱");
+        opening = { ...batch, progress: before.progress };
+      });
+      await read();
+      const left = chestStock(role.items, itemId);
+      const goal = state(7);
+      if (left !== stock - number || goal?.remaining !== 0)
+        return result(
+          id,
+          "deferred",
+          `${label} · 库存扣减或日常进度未确认，今日不再开箱`,
+          { verifySpend: true },
+        );
       return result(
         id,
-        rest ? "deferred" : "completed",
-        rest ? `可用宝箱不足，尚缺 ${rest} 次` : "已核实当日开箱 3 次",
+        "completed",
+        `${label} · 库存 ${stock} → ${left}，开箱日常已达标`,
       );
     }
     if (condition === 12) {
-      const catalog = plan.spend.includes("market-first");
       const shelf = await send("store_goodslist", { storeId: 1 });
-      const offer = catalog
-        ? catalogOffer(shelf, raw, role)
-        : firstMarketOffer(shelf, raw, role);
-      if (offer?.reason) return result(id, "blocked", offer.reason);
-      if (
-        !offer &&
-        !catalog &&
-        shelf?.goodsList?.[1]?.buy_quantity !== undefined &&
-        !Array.isArray(shelf.goodsList)
-      )
-        return result(id, "blocked", marketPosition);
-      if (!offer)
-        return result(
-          id,
-          "blocked",
-          "黑市首格不可买、价格待核实或金砖不足，未购买",
-        );
+      const offer = catalogOffer(shelf, raw, role);
+      if (offer.reason) return result(id, "blocked", offer.reason);
       const balance = role.diamond;
       await send("store_buy", { goodsId: offer.id }, () => {
         if (!reserve(started, "market", 1, 1))
-          throw new StepDeferred("今日黑市购买已尝试，等待确认");
+          throw new StepSkipped("今日黑市购买已尝试，不重复购买");
       });
       await read();
-      if (catalog) {
-        const confirmed =
-          state(12)?.remaining === 0 && balance - role.diamond === offer.price;
-        return confirmed
-          ? result(
-              id,
-              "completed",
-              `黑市购物已达标 · 青铜宝箱 ×2，已核实扣减 ${offer.price} 金砖`,
-            )
-          : result(
-              id,
-              "deferred",
-              "购买回读与预期不符，请核对金砖与购物记录，今日不再购买",
-            );
-      }
-      return state(12)?.remaining === 0
+      const confirmed =
+        state(12)?.remaining === 0 &&
+        Number.isSafeInteger(role.diamond) &&
+        balance - role.diamond === offer.price;
+      return confirmed
         ? result(
             id,
             "completed",
-            `黑市购物已达标 · 提交首格标价 ${offer.price} 金砖`,
+            `黑市首格 · 青铜宝箱 ×2，已核实扣减 ${offer.price} 金砖`,
           )
-        : result(id, "deferred", "购买未确认，今日不再购买");
+        : result(
+            id,
+            "deferred",
+            "购买回读与预期不符，请核对金砖与购物记录，今日不再购买",
+            { verifySpend: true },
+          );
     }
-    if (
-      condition === 7 &&
-      !(await spend("box", before.remaining, "item_openbox", {
-        itemId: 2001,
-        number: before.remaining,
-      }))
-    )
-      return result(id, "skipped", "库存不足或未授权开箱");
     if (condition === 14) await send("bottlehelper_claim");
     if (condition === 13) {
       const inWindow = () => clock(now()) >= "06:00" && clock(now()) < "22:00";

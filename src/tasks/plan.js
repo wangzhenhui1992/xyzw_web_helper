@@ -209,25 +209,21 @@ export const options = [
   ...goals.filter((t) => ![1, 7, 12].includes(t.condition)),
   ...extras,
 ];
+const bronzeMarket = {
+  name: "黑市首格 · 青铜宝箱 ×2",
+  note: "每天最多买一份，按实时折扣最高 400 金砖。售罄不换购，不刷新，不执行采购清单",
+  max: 1,
+};
 export const costs = [
   {
     id: "box-all",
     name: "顺序开箱",
-    note: "木质 → 青铜 → 黄金 → 铂金 → 钻石。按缺口每天最多 3 个，含稀有箱，与木质模式共用额度",
-    max: 3,
+    note: "木质 → 青铜 → 黄金 → 铂金 → 钻石。选首个至少有 3 个的档位，3–9 个全开，10 个及以上开 10 个。每天最多一批，可能使用稀有箱",
+    max: 10,
   },
-  {
-    id: "market-first",
-    name: "黑市第 1 件 · 青铜宝箱 ×2",
-    note: "按游戏配置第 1 项，每天最多买一份，按实时折扣最高 400 金砖。售罄不换购，不刷新，不执行采购清单",
-    max: 1,
-  },
-  {
-    id: "market",
-    name: "黑市首格购买",
-    note: "只买当前首格一次，每天至多 1 次，按售价最高 2500 金砖。不刷新、不换格、不执行清单采购",
-    max: 1,
-  },
+  { id: "market", ...bronzeMarket },
+  // Older saved plans used a separate ID for the same bronze pair.
+  { id: "market-first", ...bronzeMarket },
   {
     id: "recruit",
     name: "招募令",
@@ -238,8 +234,8 @@ export const costs = [
   {
     id: "box",
     name: "木质宝箱",
-    note: "只补每日开箱缺口，每天最多 3 个",
-    max: 3,
+    note: "仅开木质宝箱，少于 3 个跳过，3–9 个全开，10 个及以上开 10 个。与顺序开箱每天共用一批",
+    max: 10,
     item: 2001,
   },
 ];

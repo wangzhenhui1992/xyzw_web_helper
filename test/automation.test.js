@@ -74,8 +74,12 @@ function fixture() {
         daily.complete[5] = (daily.complete[5] || 0) + 1;
       if (cmd === "hero_recruit")
         daily.complete[4] = (daily.complete[4] || 0) + 1;
-      if (cmd === "item_openbox")
-        daily.complete[7] = (daily.complete[7] || 0) + data.number;
+      if (cmd === "item_openbox") {
+        daily.complete[7] = Math.min(3, (daily.complete[7] || 0) + data.number);
+        const chest = role.items[data.itemId];
+        chest[chest.quantity !== undefined ? "quantity" : "count"] -=
+          data.number;
+      }
       if (cmd === "task_claimdailypoint")
         daily.complete[goals[data.taskId - 1].condition] = -1;
       if (cmd === "task_claimdailyreward") daily.dailyReward[1] = true;
@@ -164,7 +168,7 @@ test("竞技场严格遵循北京时间，达到积分目标后只补剩余免�
   await run({ mode: "13", now: () => dayStart * 1000 + 6 * 3600000 });
   assert.equal(count("fight_startareaarena"), 1);
 });
-test("开箱严格补差与授权，库存不足不写，未确认的请求不自动重试", async () => {
+test("木质授权按库存开一批，少于三个不写，未确认的请求不自动重试", async () => {
   const { run, count, role, daily, session } = fixture();
   const plan = { ...defaults(), spend: ["box"] };
   const reserved = [];
@@ -177,6 +181,9 @@ test("开箱严格补差与授权，库存不足不写，未确认的请求不�
   await run({ mode: "7", plan, reserve });
   assert.equal(count("item_openbox"), 0);
   role.items[2001].quantity = 2;
+  await run({ mode: "7", plan, reserve });
+  assert.equal(count("item_openbox"), 0);
+  role.items[2001].quantity = 9;
   const send = session.send;
   session.send = async (cmd, data) => {
     const r = await send(cmd, data);
@@ -184,7 +191,7 @@ test("开箱严格补差与授权，库存不足不写，未确认的请求不�
     return r;
   };
   await assert.rejects(run({ mode: "7", plan, reserve }), /timeout/);
-  assert.deepEqual(reserved, [[gameDay(morning), "box", 2, 3]]);
+  assert.deepEqual(reserved, [[gameDay(morning), "box", 9, 9]]);
   assert.equal(count("item_openbox"), 1);
 });
 test("计划校验只允许白名单、有效时间和单独授权的任务", () => {
@@ -2385,42 +2392,85 @@ test("同批其他任务失败不会重查已跳过的未解锁时段", async (t
   assert.equal(service.status().runs.length, 1);
 });
 
-test("顺序授权只补三次缺口，逐次确认进度且共用原木箱额度", async () => {
-  const f = fixture();
-  f.role.items = {
-    2001: { quantity: 1 },
-    2003: { quantity: 1 },
-    2004: { count: 2 },
-    2005: { quantity: 5 },
-  };
+test("顺序开箱按一档库存批量提交，缺一次也不截成单开，已达标不再提交", async () => {
   const plan = { ...defaults(), tasks: [], spend: ["box-all"] };
-  const reservations = [];
-  const { results } = await f.run({
-    plan,
-    mode: "7",
-    reserve: (...args) => {
-      reservations.push(args);
-      return true;
-    },
-  });
-  assert.equal(results[7].status, "completed");
-  assert.deepEqual(
-    f.calls.filter((c) => c.cmd === "item_openbox").map((c) => c.data.itemId),
-    [2001, 2003, 2004],
-  );
-  assert.deepEqual(
-    reservations,
-    Array.from({ length: 3 }).fill([gameDay(morning), "box", 1, 3]),
-  );
+  for (const [items, itemId, number] of [
+    [
+      { 2001: { quantity: 2 }, 2002: { count: 6 }, 2003: { quantity: 12 } },
+      2002,
+      6,
+    ],
+    [{ 2001: { quantity: 10 } }, 2001, 10],
+    [{ 2001: { quantity: 21 }, 2002: { quantity: 3 } }, 2001, 10],
+    [{ 2003: { quantity: 3 }, 2004: { quantity: 10 } }, 2003, 3],
+    [{ 2004: { quantity: 9 }, 2005: { quantity: 20 } }, 2004, 9],
+    [{ 2005: { quantity: 12 } }, 2005, 10],
+  ]) {
+    const f = fixture();
+    f.daily.complete[7] = 2;
+    f.role.items = items;
+    const debits = [];
+    const run = () =>
+      f.run({
+        plan,
+        mode: "7",
+        reserve: (...args) => {
+          debits.push(args);
+          return true;
+        },
+      });
+    const { results } = await run();
+    assert.equal(results[7].status, "completed");
+    assert.match(results[7].note, new RegExp(`×${number}`));
+    await run();
+    assert.deepEqual(
+      f.calls.filter((c) => c.cmd === "item_openbox").map((c) => c.data),
+      [{ itemId, number }],
+    );
+    assert.deepEqual(debits, [[gameDay(morning), "box", number, number]]);
+  }
   assert.equal(validPlan({ ...plan, spend: ["box", "box-all"] }), false);
-  const g = fixture();
-  g.daily.complete[7] = 2;
-  g.role.items = { 2005: { quantity: 2 } };
-  await g.run({ plan, mode: "7", reserve: () => true });
-  assert.deepEqual(g.calls.find((c) => c.cmd === "item_openbox").data, {
-    itemId: 2005,
-    number: 1,
+});
+test("一批开箱超时后即使换授权、换箱种、增加库存并重启，当日也不重发", async (t) => {
+  const f = backend(t);
+  const send = f.session.send;
+  f.role.items = { 2001: { quantity: 3 } };
+  f.session.send = async (cmd, args) => {
+    if (cmd === "item_openbox") {
+      f.calls.push({ cmd, data: args });
+      throw new Error("timeout");
+    }
+    return send(cmd, args);
+  };
+  await f.service.authorize(credentials);
+  const plan = { ...defaults(), tasks: [], enabled: true, spend: ["box"] };
+  f.service.configure(credentials.id, plan);
+  f.service.enqueue(credentials.id, "7");
+  await idle(f.service);
+  const next = f.restart();
+  next.configure(credentials.id, { ...plan, spend: ["box-all"] });
+  f.role.items = { 2002: { quantity: 20 } };
+  next.enqueue(credentials.id, "7");
+  await idle(next);
+  assert.equal(f.count("item_openbox"), 1);
+  assert.equal(next.status().runs[0].results[7].status, "skipped");
+});
+test("日常已达标但未核实库存扣减时保留异常", async () => {
+  const f = fixture();
+  const send = f.session.send;
+  f.session.send = async (cmd, args) => {
+    const response = await send(cmd, args);
+    if (cmd === "item_openbox") f.role.items[2001].quantity = 100;
+    return response;
+  };
+  const { results } = await f.run({
+    mode: "7",
+    plan: { ...defaults(), spend: ["box-all"] },
+    reserve: () => true,
   });
+  assert.equal(results[7].verifySpend, true);
+  assert.equal(results[7].status, "deferred");
+  assert.equal(f.count("item_openbox"), 1);
 });
 test("木箱授权不自动升级，顺序模式缺货、状态异常或回读不变时不跨档重试", async () => {
   const f = fixture();
@@ -2448,16 +2498,26 @@ test("木箱授权不自动升级，顺序模式缺货、状态异常或回读�
   assert.equal(f.count("item_openbox"), 1);
 });
 
+function bronzeCatalog(f) {
+  f.raw.blackMarketOrder = Array.from({ length: 16 }, (_, i) => i + 1);
+  f.raw.GoodsConf = {
+    1: {
+      id: 1,
+      coin: 3,
+      price: 400,
+      costItemID: 0,
+      limit: 1,
+      merchandise: [{ type: 3, itemId: 2002, value: 2 }],
+    },
+  };
+}
 function marketFixture() {
   const f = fixture();
   f.role.diamond = 600;
-  f.raw.GoodsConf = {
-    3: { id: 3, coin: 3, costItemID: 0, price: 400, limit: 1 },
-    2: { id: 2, coin: 3, costItemID: 0, price: 300, limit: 1 },
-  };
+  bronzeCatalog(f);
   f.shelf = {
     goodsList: [
-      { goodsId: 3, buyCount: 0 },
+      { goodsId: 1, buyCount: 0 },
       { goodsId: 2, buyCount: 0 },
     ],
   };
@@ -2465,7 +2525,10 @@ function marketFixture() {
   f.session.send = async (cmd, args) => {
     const ret = await send(cmd, args);
     if (cmd === "store_goodslist") return f.shelf;
-    if (cmd === "store_buy") f.daily.complete[12] = 1;
+    if (cmd === "store_buy") {
+      f.daily.complete[12] = 1;
+      f.role.diamond -= Math.round(400 * (f.shelf.goodsList[1]?.discount ?? 1));
+    }
     return ret;
   };
   f.shop = () =>
@@ -2476,7 +2539,7 @@ function marketFixture() {
     });
   return f;
 }
-test("黑市首格按货架顺序购买一件，不刷新、不按商品编号排序、不走采购清单", async () => {
+test("黑市首格只购买商品 1 的青铜宝箱两枚装，不刷新、不按商品编号排序、不走采购清单", async () => {
   const f = marketFixture();
   await f.shop();
   await f.shop();
@@ -2484,7 +2547,7 @@ test("黑市首格按货架顺序购买一件，不刷新、不按商品编号�
     f.calls.filter((c) => c.cmd.startsWith("store_")),
     [
       { cmd: "store_goodslist", data: { storeId: 1 } },
-      { cmd: "store_buy", data: { goodsId: 3 } },
+      { cmd: "store_buy", data: { goodsId: 1 } },
     ],
   );
   assert.equal(f.daily.complete[12], -1);
@@ -2524,13 +2587,12 @@ test("黑市购买响应丢失，跨重启不重复花费也不改买第二件",
   const f = backend(t);
   const s = f.service;
   f.role.diamond = 1000;
-  f.raw.GoodsConf = {
-    3: { id: 3, coin: 3, costItemID: 0, price: 400, limit: 1 },
-  };
+  bronzeCatalog(f);
   const send = f.session.send;
   f.session.send = async (cmd, args) => {
     const reply = await send(cmd, args);
-    if (cmd === "store_goodslist") return { goodsList: [3, 2] };
+    if (cmd === "store_goodslist")
+      return { goodsList: [{ goodsId: 1, buyCount: 0 }, { goodsId: 2 }] };
     if (cmd === "store_buy") throw new Error("timeout");
     return reply;
   };
@@ -2664,16 +2726,7 @@ test("同时补做时先加钟、留出挂机冷却并收取，再开始长时�
 
 test("实服黑市商品表须确认配置首件，按浮点折扣核算，只买青铜箱两枚装", async () => {
   const f = marketFixture();
-  const ids = Array.from({ length: 16 }, (_, i) => i + 1);
-  f.raw.blackMarketOrder = ids;
-  f.raw.GoodsConf[1] = {
-    id: 1,
-    coin: 3,
-    price: 400,
-    costItemID: 0,
-    limit: 1,
-    merchandise: [{ type: 3, itemId: 2002, value: 2 }],
-  };
+  const ids = f.raw.blackMarketOrder;
   f.shelf.goodsList = Object.fromEntries(
     ids.map((id) => [id, { buy_quantity: 0, discount: 1 }]),
   );
@@ -2687,8 +2740,6 @@ test("实服黑市商品表须确认配置首件，按浮点折扣核算，只�
         return true;
       },
     });
-  await f.shop();
-  assert.equal(f.count("store_buy"), 0);
   for (const changes of [
     { buy_quantity: 1 },
     { buy_quantity: null },
@@ -2710,13 +2761,13 @@ test("实服黑市商品表须确认配置首件，按浮点折扣核算，只�
   f.session.send = async (cmd, args) => {
     const response = await send(cmd, args);
     if (cmd === "store_buy") {
-      f.role.diamond -= 240;
       first.buy_quantity++;
     }
     return response;
   };
-  const result = await buy();
+  const result = await f.shop();
   assert.equal(result.results["12"].status, "completed");
+  await buy();
   assert.match(result.results["12"].note, /240 金砖/);
   assert.deepEqual(
     f.calls.filter((c) => c.cmd === "store_buy").map((c) => c.data),
@@ -2731,7 +2782,7 @@ test("实服黑市商品表须确认配置首件，按浮点折扣核算，只�
 
 test("400122 安全回读箱种库存和进度，保留额度且不切换下一档", async () => {
   const f = fixture();
-  f.role.items = { 2002: { quantity: 2 }, 2003: { quantity: 5 } };
+  f.role.items = { 2002: { quantity: 4 }, 2003: { quantity: 5 } };
   const send = f.session.send;
   f.session.send = async (cmd, args) => {
     if (cmd === "item_openbox") {
@@ -2841,7 +2892,7 @@ test("开箱拒绝后库存变化仍要核对，保留额度且不换箱", async
   assert.match(outcome.results[7].note, /库存或计数变化/);
   assert.equal(reserved, 1);
 });
-test("黑市缺位置明确未购买，不预扣、不自动改为配置第一件", async () => {
+test("黑市商品表不完整时未购买，不预扣", async () => {
   const f = marketFixture();
   f.shelf.goodsList = { 1: { buy_quantity: 0, discount: 1 } };
   const outcome = await f.run({
@@ -2864,4 +2915,28 @@ test("签到预检缺失时跳过，实际发出签到后无新记录仍需确�
   result = await f.run({ mode: "club" });
   assert.equal(result.results.club.status, "deferred");
   assert.equal(f.count("legion_signin"), 1);
+});
+
+test("历史 market-first 同样只买青铜箱，实扣金额不符不计成功", async () => {
+  const f = marketFixture();
+  f.shelf.goodsList = Object.fromEntries(
+    f.raw.blackMarketOrder.map((id) => [
+      id,
+      { buy_quantity: 0, discount: 0.5 },
+    ]),
+  );
+  const send = f.session.send;
+  f.session.send = async (cmd, args) => {
+    const response = await send(cmd, args);
+    if (cmd === "store_buy") f.role.diamond++;
+    return response;
+  };
+  const { results } = await f.run({
+    mode: "12",
+    plan: { ...defaults(), spend: ["market-first"] },
+    reserve: () => true,
+  });
+  assert.equal(results[12].status, "deferred");
+  assert.equal(results[12].verifySpend, true);
+  assert.equal(f.count("store_buy"), 1);
 });

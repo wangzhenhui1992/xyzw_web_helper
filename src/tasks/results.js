@@ -1,6 +1,6 @@
 import { isSync } from "./plan.js";
 
-export const marketPosition =
+const oldMarketPosition =
   "游戏未提供首格位置，未购买。可在托管计划中改选「黑市第 1 件 · 青铜宝箱 ×2」";
 export const missingMailReceipt = "游戏未返回奖励明细，请在游戏邮箱核对附件";
 export const batchThrottle = "操作过快，稍后再试（200400）";
@@ -30,6 +30,15 @@ export function runSummary(mode, results) {
 export function reviewResult(id, item) {
   if (item.code !== undefined) return item;
   const { status, note } = item;
+  if (
+    id === "12" &&
+    ["blocked", "deferred"].includes(status) &&
+    note === oldMarketPosition
+  )
+    return {
+      status: "skipped",
+      note: "旧版未确认首格位置，未购买。后续按首格青铜宝箱 ×2 核验",
+    };
   if (id === "mail" && status === "sent" && note === "请求已返回，到账待核对")
     return { ...item, note: missingMailReceipt };
   if (
@@ -92,12 +101,7 @@ export function reviewResult(id, item) {
     note.endsWith("（400122） · 库存和任务计数未变，已保留额度，本轮不再开箱")
   )
     return { status: "blocked", note };
-  if (
-    id === "12" &&
-    [marketPosition, "黑市首格不可买、价格待核实或金砖不足，未购买"].includes(
-      note,
-    )
-  )
+  if (id === "12" && note === "黑市首格不可买、价格待核实或金砖不足，未购买")
     return { status: "blocked", note };
   if (id === "study" && note === "题目与当前官方题库不符，停止答题")
     return {

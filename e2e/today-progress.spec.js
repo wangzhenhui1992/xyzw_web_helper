@@ -146,16 +146,15 @@ test("计划逐项展示授权，开箱范围互斥，黑市单独同意，补�
   }
   await expect(spend("box")).toBeChecked();
   await expect(spend("box-all")).not.toBeChecked();
+  await expect(form.getByLabel(/授权消耗黑市/)).toHaveCount(1);
   await expect(spend("market")).not.toBeChecked();
   await spend("box-all").check();
   await expect(spend("box")).not.toBeChecked();
   await spend("box").check();
   await expect(spend("box-all")).not.toBeChecked();
   await spend("box-all").check();
-  await spend("market-first").check();
-  await expect(spend("market")).not.toBeChecked();
   await spend("market").check();
-  await expect(spend("market-first")).not.toBeChecked();
+  await expect(spend("box-all")).toBeChecked();
   await button("保存计划").click();
   await expect(form).toHaveCount(0);
   expect(role.plan.spend).toEqual(["box-all", "market"]);
@@ -163,7 +162,11 @@ test("计划逐项展示授权，开箱范围互斥，黑市单独同意，补�
   await button("补做所选 (1)").click();
   const dialog = page.locator(".n-dialog");
   await expect(dialog).toContainText(/木质.*青铜.*黄金.*铂金.*钻石/);
-  await expect(dialog).toContainText(/黑市.*(?:第一格|第 1 格|首格).*2500/);
+  await expect(
+    dialog.locator("p").filter({ hasText: "顺序开箱" }),
+  ).toContainText(/3.*10/);
+  await expect(dialog).toContainText(/黑市首格.*青铜宝箱 ×2.*400/);
+  await expect(dialog).not.toContainText("2500");
   await expect(dialog).not.toContainText("不使用库存道具");
   await button("取消").click();
   await expect(dialog).toHaveCount(0);
@@ -174,7 +177,7 @@ test("计划逐项展示授权，开箱范围互斥，黑市单独同意，补�
   await expect(dialog).toHaveCount(0);
   for (const [goal, approved, excluded] of [
     ["开箱", /黄金.*钻石/, /黑市/],
-    ["黑市", /首格.*2500/, /钻石/],
+    ["黑市", /首格.*青铜宝箱 ×2.*400/, /钻石/],
   ]) {
     await button(`测试主号 ${goal} —`).click();
     await page.locator(".detail.focus").getByText("重做").click();
@@ -185,6 +188,31 @@ test("计划逐项展示授权，开箱范围互斥，黑市单独同意，补�
     await page.keyboard.press("Escape");
     await expect(page.locator(".n-drawer")).toHaveCount(0);
   }
+});
+
+test("旧黑市第 1 件授权沿用首格商品，补做只提示一次，保存时统一选项", async ({
+  page,
+}) => {
+  const role = {
+    plan: { ...defaults(), enabled: true, spend: ["market-first"] },
+  };
+  await dashboard(page, role);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await page.getByLabel("选择 测试主号").check();
+  await button("补做所选 (1)").click();
+  const market = page.locator(".n-dialog p").filter({ hasText: "黑市首格" });
+  await expect(market).toHaveCount(1);
+  await expect(market).toContainText(/青铜宝箱 ×2.*400/);
+  await button("取消").click();
+  await expect(page.locator(".n-dialog")).toHaveCount(0);
+  await page.locator(".matrix tbody tr").first().locator(".schedule").click();
+  const form = page.locator(".plan");
+  await expect(form.getByLabel(/授权消耗黑市/)).toHaveCount(1);
+  await expect(form.getByLabel("授权消耗黑市首格 · 青铜宝箱 ×2")).toBeChecked();
+  expect(role.plan.spend).toEqual(["market-first"]);
+  await button("保存计划").click();
+  await expect(form).toHaveCount(0);
+  expect(role.plan.spend).toEqual(["market"]);
 });
 
 test("详情分开需处理和待确认，旧礼包不再告警，查看黑市设置不会替玩家改变授权", async ({
@@ -202,8 +230,8 @@ test("详情分开需处理和待确认，旧礼包不再告警，查看黑市�
       note: "部分项目待确认",
       results: {
         12: {
-          status: "deferred",
-          note: "游戏未提供首格位置，未购买。可在托管计划中改选「黑市第 1 件 · 青铜宝箱 ×2」",
+          status: "blocked",
+          note: "黑市折扣无效，未购买",
         },
         mail: { status: "sent", note: "请求已返回，到账待核对" },
         "free-fish": {
@@ -241,8 +269,10 @@ test("详情分开需处理和待确认，旧礼包不再告警，查看黑市�
   await expect(drawer).not.toContainText("200400");
   await button("查看黑市设置").click();
   await expect(drawer.getByText("道具和金砖 · 每日上限")).toBeInViewport();
-  await expect(drawer.getByLabel("授权消耗黑市首格购买")).toBeChecked();
-  await expect(drawer.getByLabel(/授权消耗黑市第 1 件/)).not.toBeChecked();
+  await expect(
+    drawer.getByLabel("授权消耗黑市首格 · 青铜宝箱 ×2"),
+  ).toBeChecked();
+  await expect(drawer).not.toContainText("改选");
   expect(role.plan.spend).toEqual(["market"]);
   await page.keyboard.press("Escape");
   await expect(drawer).toHaveCount(0);

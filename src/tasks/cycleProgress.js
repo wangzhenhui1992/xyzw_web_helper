@@ -8,7 +8,7 @@ import {
   weekStart,
 } from "@/tasks/plan";
 import { canRun } from "@/tasks/unlocks.js";
-import { batchThrottle, marketPosition, reviewResult } from "./results.js";
+import { batchThrottle, reviewResult } from "./results.js";
 export const spendTask = {
   recruit: "4",
   box: "7",
@@ -89,10 +89,7 @@ export function canRunCycle(row, id) {
 
 const unresolved = ["deferred", "sent", "failed"];
 const confirmed = ["completed", "checked"];
-export function taskReview(
-  { history, view, weekView, locks, busy, plan },
-  now,
-) {
+export function taskReview({ history, view, weekView, locks, busy }, now) {
   const latest = {};
   const issues = {};
   const actions = {};
@@ -202,7 +199,8 @@ export function taskReview(
         delete issues[id];
       continue;
     }
-    if (!(view?.updated >= item.at)) continue;
+    // Daily points alone cannot confirm a batch size or the price paid.
+    if (item.verifySpend || !(view?.updated >= item.at)) continue;
     const goal = view.states?.find((g) => String(g.condition) === id);
     if (
       id === "13"
@@ -225,15 +223,6 @@ export function taskReview(
   for (const [id, item] of Object.entries(issues)) {
     if (item.status !== "blocked") continue;
     delete issues[id];
-    if (
-      id === "12" &&
-      item.note === marketPosition &&
-      plan &&
-      !plan.spend.includes("market")
-    ) {
-      if (latest[id] === item) delete latest[id];
-      continue;
-    }
     actions[id] = item;
   }
   return { latest, issues, actions, passes };

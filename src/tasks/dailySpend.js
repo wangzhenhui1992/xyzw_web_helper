@@ -6,153 +6,142 @@ export const chestName = (id) =>
   ] ?? "宝箱";
 const count = (n) => Number.isSafeInteger(n) && n >= 0;
 
-export function boxSequence(items, remaining) {
+// Inventory is sparse. A missing ID is empty, but a malformed entry must
+// not make us spend a rarer chest in its place.
+export function chestStock(items, id) {
+  if (!items || typeof items !== "object" || Array.isArray(items)) return null;
+  if (!Object.hasOwn(items, id)) return 0;
+  const entry = items[id];
+  const n = entry?.quantity ?? entry?.count;
   if (
-    !items ||
-    typeof items !== "object" ||
-    Array.isArray(items) ||
-    !count(remaining) ||
-    remaining > 3
+    !count(n) ||
+    [entry.id, entry.itemId].some((v) => v != null && v !== id) ||
+    (entry.count !== undefined && entry.count !== n) ||
+    (entry.quantity !== undefined && entry.quantity !== n)
   )
     return null;
-  const order = [];
-  for (const id of chests) {
-    if (!Object.hasOwn(items, id)) continue;
-    const entry = items[id];
-    const n = entry?.quantity ?? entry?.count;
-    if (
-      !count(n) ||
-      [entry.id, entry.itemId].some((v) => v != null && v !== id) ||
-      (entry.count != null && entry.count !== n)
-    )
-      return null;
-    for (let i = 0; i < n && order.length < remaining; i++) order.push(id);
-    if (order.length === remaining) break;
-  }
-  return order;
+  return n;
 }
 
-// The live shop returns a product-indexed map, without any screen positions.
-// Use the pinned catalog only with explicit product consent. Treat all
-// server fields as untrusted, including single-precision discount factors.
+export function boxBatch(items, woodOnly) {
+  for (const itemId of chests) {
+    const stock = chestStock(items, itemId);
+    if (stock === null) return null;
+    if (stock >= 3) return { itemId, number: Math.min(stock, 10), stock };
+    if (woodOnly) break;
+  }
+  return undefined;
+}
+
+// Both authorizations refer to the same offer in StoreConf 1. The live
+// response is keyed by product ID, so never infer order from object keys.
+function bronzePair(items) {
+  const pack = items?.[0];
+  return (
+    Array.isArray(items) &&
+    items.length === 1 &&
+    pack?.type === 3 &&
+    pack.itemId === 2002 &&
+    pack.value === 2
+  );
+}
+
+function positionedFirst(list) {
+  if (Array.isArray(list)) {
+    if (list.some((g, i) => g?.position !== undefined && g.position !== i + 1))
+      return null;
+    return list[0];
+  }
+  const entries = Object.values(list);
+  const positions = entries.map((g) => g?.position);
+  if (
+    positions.some((p) => !Number.isSafeInteger(p) || p < 1) ||
+    new Set(positions).size !== entries.length
+  )
+    return null;
+  return entries.find((g) => g.position === 1);
+}
+
 export function catalogOffer(body, config, role) {
-  const order = config.blackMarketOrder;
-  const list = body?.goodsList;
+  const order = config?.blackMarketOrder;
+  const store = body?.store ?? body;
+  const list = store?.goodsList ?? store?.goods ?? store?.list;
   if (
     !Array.isArray(order) ||
     order.length !== 16 ||
-    order[0] !== 1 ||
+    [...order].some((id, i) => id !== i + 1) ||
     !list ||
     typeof list !== "object" ||
-    Array.isArray(list) ||
-    Object.keys(list).length !== order.length ||
-    order.some((id, i) => id !== i + 1 || !Object.hasOwn(list, id)) ||
-    (body.storeId != null && body.storeId !== 1)
+    [body.storeId, store.storeId].some((id) => id !== undefined && id !== 1)
   )
     return { reason: "黑市商品表或配置版本已变化，未购买" };
   const item = config.GoodsConf?.[1];
-  const pack = item?.merchandise?.[0];
-  const offer = list[1];
   if (
     item?.id !== 1 ||
     item.coin !== 3 ||
     item.costItemID !== 0 ||
     item.limit !== 1 ||
     item.price !== 400 ||
-    item.merchandise?.length !== 1 ||
-    pack?.type !== 3 ||
-    pack.itemId !== 2002 ||
-    pack.value !== 2 ||
-    !offer ||
-    Object.keys(offer).some(
-      (key) => !["buy_quantity", "discount"].includes(key),
-    ) ||
-    !count(offer.buy_quantity) ||
-    (body.buyMap?.[1] ?? 0) !== 0
+    !bronzePair(item.merchandise)
   )
-    return { reason: "青铜宝箱规格、价格或可购状态不符，未购买" };
-  if (offer.buy_quantity > 0)
-    return { reason: "黑市第 1 件已售罄，不改买其他商品" };
-  const rate = offer.discount;
+    return { reason: "黑市首格青铜宝箱规格或标价不符，未购买" };
+
+  const indexed =
+    !Array.isArray(list) &&
+    !Object.values(list).some((g) => g?.position !== undefined);
+  const offer = indexed ? list[1] : positionedFirst(list);
+  if (indexed) {
+    // Only accept the complete, audited product map with an explicit
+    // discount and purchase count. An arbitrary unordered map is ambiguous.
+    if (
+      Object.keys(list).length !== order.length ||
+      order.some((id) => !Object.hasOwn(list, id)) ||
+      !count(offer?.buy_quantity) ||
+      Object.keys(offer).some((k) => !["buy_quantity", "discount"].includes(k))
+    )
+      return { reason: "黑市商品表不完整或回执不符，未购买" };
+  } else if (
+    !offer ||
+    (offer.goodsId ?? offer.id) !== 1 ||
+    ["id", "goodsId", "storeId"].some(
+      (k) => offer[k] !== undefined && offer[k] !== 1,
+    ) ||
+    ["coin", "costItemID", "price", "limit"].some(
+      (k) => offer[k] !== undefined && offer[k] !== item[k],
+    ) ||
+    (offer.merchandise !== undefined && !bronzePair(offer.merchandise))
+  )
+    return { reason: "未确认黑市首格为青铜宝箱 ×2，未购买" };
+
+  const counts = [
+    offer.buyCount,
+    offer.buyNum,
+    offer.buy_quantity,
+    store.buyMap?.[1],
+    body.buyMap?.[1],
+  ].filter((n) => n !== undefined);
+  if (!counts.length || !counts.every(count))
+    return { reason: "黑市首格可购次数待核实，未购买" };
+  if (
+    counts.some((n) => n > 0) ||
+    offer.soldOut ||
+    offer.sold ||
+    offer.bought ||
+    offer.isBuy ||
+    [offer.remaining, offer.stock].some((n) => n !== undefined && n !== 1)
+  )
+    return { reason: "黑市首格已售罄，不改买其他商品" };
+
+  // Legacy ordered shelves without an explicit discount use the verified
+  // sticker price. The live product-indexed response must provide a rate.
+  const rate = !indexed && offer.discount === undefined ? 1 : offer.discount;
   if (!Number.isFinite(rate) || rate <= 0 || rate > 1)
     return { reason: "黑市折扣无效，未购买" };
   const tenths = Math.round(rate * 10);
   if (tenths < 1 || Math.abs(rate - tenths / 10) > 1e-6)
     return { reason: "黑市折扣待核实，未购买" };
   const price = (item.price * tenths) / 10;
-  if (!count(role.diamond) || role.diamond < price)
+  if (!count(role?.diamond) || role.diamond < price)
     return { reason: `青铜宝箱 ×2 需 ${price} 金砖，余额不足或未确认` };
   return { id: 1, price };
-}
-
-// goodsId is a product, not a position. Object keys alone cannot tell us
-// which product the player sees first. Never replace a sold-out first slot.
-export function firstMarketOffer(body, config, role) {
-  const store = body?.store ?? body;
-  if (
-    !store ||
-    [body.storeId, store.storeId].some((id) => id != null && id !== 1)
-  )
-    return null;
-  const goods = store.goodsList ?? store.goods ?? store.list;
-  if (!goods || typeof goods !== "object") return null;
-  let first;
-  if (Array.isArray(goods)) {
-    first = goods[0];
-    if (
-      goods.some((g, index) => g?.position != null && g.position !== index + 1)
-    )
-      return null;
-  } else {
-    const entries = Object.values(goods);
-    if (
-      entries.some(
-        (g) => !Number.isSafeInteger(g?.position) || g.position < 1,
-      ) ||
-      new Set(entries.map((g) => g.position)).size !== entries.length
-    )
-      return null;
-    first = entries.find((g) => g.position === 1);
-  }
-  const id = typeof first === "number" ? first : (first?.goodsId ?? first?.id);
-  const item = config.GoodsConf?.[id];
-  if (
-    !Number.isSafeInteger(id) ||
-    id < 1 ||
-    item?.id !== id ||
-    item.coin !== 3 ||
-    item.costItemID !== 0 ||
-    item.limit !== 1 ||
-    !count(item.price) ||
-    item.price < 1 ||
-    item.price > 2500 ||
-    !count(role.diamond) ||
-    role.diamond < item.price
-  )
-    return null;
-  if (
-    (first.storeId != null && first.storeId !== 1) ||
-    (first.id != null && first.id !== id)
-  )
-    return null;
-  if (
-    ["coin", "costItemID", "price", "limit"].some(
-      (k) => first[k] != null && first[k] !== item[k],
-    )
-  )
-    return null;
-  if (
-    first.soldOut ||
-    first.sold ||
-    first.bought ||
-    first.isBuy ||
-    (first.buyCount ?? 0) !== 0 ||
-    (first.buy_quantity ?? 0) !== 0 ||
-    (first.buyNum ?? 0) !== 0 ||
-    (first.remaining ?? 1) !== 1 ||
-    (first.stock ?? 1) !== 1 ||
-    (store.buyMap?.[id] ?? 0) !== 0
-  )
-    return null;
-  return { id, price: item.price };
 }
