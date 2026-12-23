@@ -118,7 +118,7 @@
 
 - `camp-attack` 与 `camp` 分别控制基础挑战和领奖。`events-sync` 复用 `club_getinfo` 读取状态，`events` 不发起挑战。单独执行挑战时，只有托管计划也开启了 `camp` 才在挑战后尝试领奖。
 - `ClubWarScheduleConf` 的起止日均按北京时间包含当天。核对 `ClubWarConstantConf` 的基础次数 10、胜场 3、对战时段 36000～79200 秒，并核对周二到周四。当周一的 `YYMMDD` 与 `club.phase` 一致，`club.members` 包含该角色且 `club.oppoMap[星期].defenders` 已下发才选对手。
-- 个人进度来自 `siege.attackMap[今日 YYMMDD]` 的 `attackCnt` 和 `aSuccessCnt`。缺少整个映射暂缓，有映射但无当日键沿用原工具的首次挑战语义。按 `campSettings` 选择区域、守卫、难度、敌方阵容和己方预设阵容。忽略成员表里的空槽。所选阵容正使用时优先读取非空实时阵容，否则只查同编号预设。预设不可用返回 `blocked`，保留当前次数和编号。托管默认阵容 1，无特权加场，不调用购买接口。
+- 个人进度来自 `siege.attackMap[今日 YYMMDD]` 的 `attackCnt` 和 `aSuccessCnt`。缺少整个映射暂缓，有映射但无当日键沿用原工具的首次挑战语义。按 `campSettings` 选择区域、守卫、难度、敌方阵容和己方预设阵容。忽略成员表里的空槽。所选阵容正使用时优先读取非空实时阵容，否则只查同编号预设。2026-12-23 实服两名角色的 `presetteam_getinfo` 仅返回 `presetTeamInfo.roleId`，`role.battleTeam` 有五人。只对这种归属一致、没有其他预设字段的响应沿用阵容页的默认一队，选择其他编号时不会借用一队。预设不可用返回 `blocked`，保留当前次数和编号。托管默认阵容 1，无特权加场，不调用购买接口。
 - 复用 [campChallenge.js](../../src/utils/campChallenge.js) 的 `club_gettargetteam`、`presetteam_getinfo` 和 `club_attack`。每次发起前复核时间及 `useItem === false`，再查 `club_getinfo`，要求次数增加 1，胜场不变或增加 1。对手变化返回 `13000070` 时仅重新查找一次。结果不明确时停止该项。
 
 ### 逐鹿盐山和盐杯

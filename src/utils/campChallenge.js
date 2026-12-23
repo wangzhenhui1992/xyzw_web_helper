@@ -84,9 +84,21 @@ export async function readCampFormation(request, formation, role) {
   const battleTeam = {};
   // A live slot may have no saved copy. Conversely, an empty live map
   // must not hide a saved copy of the same requested formation.
+  // On roles without saved presets, the server returns only their roleId.
+  // Match TeamFormation's default slot 1 only for this exact same-role reply.
+  const defaultTeam =
+    data?.presetTeamInfo &&
+    Object.keys(root).length === 1 &&
+    root.roleId != null &&
+    String(root.roleId) === String(role.roleId ?? role.id);
+  const active =
+    root?.useTeamId ??
+    presets?.useTeamId ??
+    data?.useTeamId ??
+    (defaultTeam ? 1 : undefined);
   const useLiveTeam =
-    Number(root?.useTeamId ?? presets?.useTeamId ?? data?.useTeamId) ===
-      Number(formation) && Object.keys(role.battleTeam ?? {}).length > 0;
+    Number(active) === Number(formation) &&
+    Object.keys(role.battleTeam ?? {}).length > 0;
   const slots = useLiveTeam ? role.battleTeam : (preset?.teamInfo ?? preset);
   for (const [position, hero] of Object.entries(slots || {})) {
     if (!/^\d+$/.test(position)) continue;

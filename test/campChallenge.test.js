@@ -397,3 +397,43 @@ test("hosted camp refreshes a changed target once for a structured game code, an
     );
   }
 });
+
+test("同一角色只有预设归属信息时，篝火默认一队使用当前阵容，其他编号仍须明确存在", async () => {
+  const f = fixture();
+  f.options.settings.campFormation = 1;
+  f.role.battleTeam = Object.fromEntries(
+    [107, 108, 109, 110, 111].map((heroId, slot) => [slot, { heroId }]),
+  );
+  const info = { presetTeamInfo: { roleId: String(f.role.roleId) } };
+  const send = f.options.send;
+  f.options.send = (cmd, args) =>
+    cmd === "presetteam_getinfo" ? info : send(cmd, args);
+  const result = await hostedCamp(f);
+  assert.equal(result.status, "completed");
+  assert.equal(f.record.attackCnt, 1);
+  const attack = f.calls.find((c) => c.cmd === "club_attack");
+  assert.deepEqual(attack.params.teamSetParams.battleTeam, {
+    0: 107,
+    1: 108,
+    2: 109,
+    3: 110,
+    4: 111,
+  });
+  await assert.rejects(
+    readCampFormation(() => info, 2, f.role),
+    /出战阵容 2/,
+  );
+  for (const reply of [
+    null,
+    {},
+    { presetTeamInfo: {} },
+    { presetTeamInfo: { roleId: 98 } },
+    { presetTeamInfo: { roleId: 99, useTeamId: 2 } },
+    { presetTeamInfo: { roleId: 99, presetTeamInfo: { 2: {} } } },
+  ]) {
+    await assert.rejects(
+      readCampFormation(() => reply, 1, f.role),
+      /出战阵容 1/,
+    );
+  }
+});
