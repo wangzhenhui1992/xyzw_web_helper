@@ -24,7 +24,7 @@ import { peachRewards, summarizeCamp, weeklyPass } from "./cycles.js";
 import { boxBatch, catalogOffer, chestName, chestStock } from "./dailySpend.js";
 import { dreamCleared, dreamMembers } from "./dreamSelection.js";
 import { runEvoTower } from "./evoTower.js";
-import { runFreeDaily } from "./freeDaily.js";
+import { clubBossProgress, collectBottles, runFreeDaily } from "./freeDaily.js";
 import { runMoreEvents } from "./moreEvents.js";
 import {
   allowed,
@@ -43,7 +43,7 @@ import {
   validPlan,
   weeklyIds,
 } from "./plan.js";
-import { missingMailReceipt } from "./results.js";
+import { mailProcessed } from "./results.js";
 import { runTower } from "./tower.js";
 import { roleLevels, taskLocks } from "./unlocks.js";
 
@@ -148,6 +148,7 @@ function snapshot(role, config, raw, now) {
     ...roleLevels(role),
     locks,
     states,
+    clubBoss: locks["club-boss"] ? null : clubBossProgress(role, now),
     arena: locks["13"] ? null : (getDailyArenaState(role)?.progress ?? null),
     daily: locks.points ? null : rewards(false),
     weekly: locks["weekly-points"] ? null : rewards(true),
@@ -315,9 +316,13 @@ export async function runPlan({
         stamp < serverDay + 86400,
     );
   function result(id, status, note, details = {}) {
+    const priorBattles = results[id]?.battles;
     results[id] = { status, note };
     if (Number.isSafeInteger(details.code)) results[id].code = details.code;
     if (details.verifySpend) results[id].verifySpend = true;
+    const battles =
+      id === "club-boss" ? view.clubBoss : (details.battles ?? priorBattles);
+    if (Number.isSafeInteger(battles)) results[id].battles = battles;
     // Both ordinary tower actions update the same column.
     const column =
       id === "tower"
@@ -397,29 +402,14 @@ export async function runPlan({
           { verifySpend: !same },
         );
       }
-      if (
-        (error.gameCode === 200020 &&
-          ["14", "bottle-auto", "gacha"].includes(id)) ||
-        (error.gameCode === 2000150 && id === "14")
-      ) {
-        if (
-          (id === "14" && state(14)?.remaining === 0) ||
-          (id === "gacha" && freeDrawUsed())
-        )
-          return result(id, "completed", "游戏回读确认今日已完成");
-        const stop = role.bottleHelpers?.helperStopTime;
-        const reason =
-          id === "gacha"
-            ? "未确认免费单抽"
-            : Number.isSafeInteger(stop) && stop >= 0 && stop * 1000 <= now()
-              ? "盐罐机器人已停机，未确认收获"
-              : "尚未确认盐罐收获";
-        result(
-          id,
-          "deferred",
-          `${reason}（游戏返回 ${error.gameCode}），本轮不再尝试`,
-        );
-      }
+      if (error.gameCode === 200020 && id === "gacha")
+        return freeDrawUsed()
+          ? result(id, "completed", "游戏回读确认今日已完成")
+          : result(
+              id,
+              "deferred",
+              "未确认免费单抽（游戏返回 200020），本轮不再尝试",
+            );
     } finally {
       currentTask = parent;
     }
@@ -585,7 +575,17 @@ export async function runPlan({
             { verifySpend: true },
           );
     }
-    if (condition === 14) await send("bottlehelper_claim");
+    if (condition === 14) {
+      const outcome = await collectBottles({
+        role,
+        now,
+        config: raw,
+        write: send,
+        readRole: read,
+        dailyOnly: true,
+      });
+      return result(id, outcome.status, outcome.reason);
+    }
     if (condition === 13) {
       const inWindow = () => clock(now()) >= "06:00" && clock(now()) < "22:00";
       if (!inWindow()) return result(id, "skipped", "开放时间 06:00–22:00");
@@ -816,6 +816,10 @@ export async function runPlan({
             assertLive();
             return reserve(started, key, amount, max);
           },
+          onBossProgress: (battles) =>
+            result(id, "running", `本轮已核实咸王挑战 ${battles} 场`, {
+              battles,
+            }),
           onProgress: (tower, note) => result(id, "running", note, { tower }),
         });
         return result(id, outcome.status, outcome.reason, outcome);
@@ -1076,15 +1080,8 @@ export async function runPlan({
       }
       if (Array.isArray(receipt?.reward) && receipt.reward.length > 0)
         return result(id, "completed", "收到奖励回执");
-      result(
-        id,
-        "sent",
-        id !== "mail"
-          ? "请求已返回，到账待核对"
-          : Array.isArray(receipt?.reward)
-            ? "奖励列表为空，请在游戏邮箱核对附件"
-            : missingMailReceipt,
-      );
+      if (id === "mail") return result(id, "checked", mailProcessed);
+      result(id, "sent", "请求已返回，到账待核对");
     });
   }
   await read();

@@ -56,6 +56,9 @@ const validCamp = (settings) =>
     settings.campEnemyLineup,
   );
 
+export const dailyBottleNotice =
+  "日常未达标时自动启动已停机的盐罐机器人，可能影响手动占罐。达标后持续收罐需单独开启。";
+
 // IDs are game completion conditions. The reward command takes a different ID.
 export const goals = [
   [1, "登录", 1, 5, "P01"],
@@ -143,12 +146,12 @@ export const extras = [
     "bottle-auto",
     "盐罐机器人与持续收罐",
     "B05",
-    "已停机时启动自动占罐，可能影响手动占罐。定时收取，不重置运行中计时",
+    "日常达标后也会定时检查、启动和收取。运行中不重置计时，自动占罐可能影响手动占罐",
   ],
   ["daily-boss", "每日咸王", "B17", "按当前阵容挑战，每天最多 3 场"],
   [
     "club-boss",
-    "俱乐部首领",
+    "俱乐部BOSS",
     "C02",
     "每天只打前两次免费挑战，不换阵或购买次数",
   ],

@@ -18,6 +18,8 @@ export const spendTask = {
   "market-first": "12",
 };
 const shortNames = {
+  "daily-boss": "每日咸王",
+  "club-boss": "俱乐部BOSS",
   "weekly-points": "周活跃",
   "deep-sea": "深海",
   "pass-weekly": "通行证",
@@ -50,7 +52,8 @@ const towers = {
     energy: "怪异鱼干",
   },
 };
-export const dailyColumns = trackingIds.filter((id) => id === "tower-rewards");
+const bossTargets = { "daily-boss": 3, "club-boss": 2 };
+export const dailyColumns = [...Object.keys(bossTargets), "tower-rewards"];
 export const weekColumns = [
   "weekly-points",
   "deep-sea",
@@ -74,6 +77,7 @@ export const cycleColumns = [
     ...(readOnly[id] ?? extras.find((t) => t.id === actionId)),
     id,
     actionId,
+    ...(bossTargets[id] && { boss: true }),
     ...(id === "dream" && { name: "咸王梦境" }),
     ...(tower && { tower, name: tower.name }),
   };
@@ -88,6 +92,26 @@ export function canRunCycle(row, id) {
 
 const unresolved = ["deferred", "sent", "failed"];
 const confirmed = ["completed", "checked"];
+// Today's older runs have no structured count. Only use their explicit
+// confirmations, never a reservation or an exhausted assistant budget.
+function bossBattles(id, item, previous) {
+  if (id === "daily-boss") {
+    const count =
+      item.battles ??
+      Number(
+        item.status === "completed" &&
+          item.note?.match(/^已核实本轮咸王挑战 ([1-3]) 场$/)?.[1],
+      );
+    return (previous ?? 0) + (Number.isInteger(count) && count > 0 ? count : 0);
+  }
+  if (Number.isInteger(item.battles)) return item.battles;
+  if (
+    (item.status === "completed" &&
+      item.note === "军团首领免费次数已确认 2/2") ||
+    (item.status === "skipped" && item.note === "军团首领免费次数已用完")
+  )
+    return 2;
+}
 export function taskReview({ history, view, weekView, locks, busy }, now) {
   const latest = {};
   const issues = {};
@@ -113,15 +137,23 @@ export function taskReview({ history, view, weekView, locks, busy }, now) {
     for (const [id, result] of entries) {
       const item =
         result.status === "running" && run !== live
-          ? interrupted(run)
+          ? { ...result, ...interrupted(run) }
           : reviewResult(id, result);
+      const previous = latest[id];
       latest[id] = { ...item, at: run.start };
+      if (bossTargets[id])
+        latest[id].battles = bossBattles(id, item, previous?.battles);
       if (unresolved.includes(item.status)) {
         issues[id] = latest[id];
         affected = true;
       } else if (item.status === "blocked") {
         // A failed preflight cannot resolve an earlier uncertain purchase.
-        if (!issues[id] || issues[id].status === "blocked")
+        // Camp formation checks run after reading today's personal attack count.
+        if (
+          id === "camp-attack" ||
+          !issues[id] ||
+          issues[id].status === "blocked"
+        )
           issues[id] = latest[id];
         affected = true;
       } else if (confirmed.includes(item.status)) delete issues[id];
@@ -207,6 +239,7 @@ export function taskReview({ history, view, weekView, locks, busy }, now) {
         : ["claimed", "claimable"].includes(goal?.status) ||
           (id === "points" && view.daily?.unclaimed?.length === 0) ||
           (id === "weekly-points" && view.weekly?.unclaimed?.length === 0) ||
+          (id === "club-boss" && view.clubBoss === 2) ||
           (id === "deep-sea" && view.deepSea?.claimed) ||
           (id === "dream-team" && view.dreamTeam?.cleared) ||
           id === "sync"
@@ -228,6 +261,27 @@ export function taskReview({ history, view, weekView, locks, busy }, now) {
   return { latest, issues, actions, passes };
 }
 
+function bossState(row, id, enabled) {
+  const item = row.latest[id];
+  const daily = id === "daily-boss";
+  const count = daily ? item?.battles : (row.view?.clubBoss ?? item?.battles);
+  if (item?.status === "running") return { label: "执行中", tone: "info" };
+  if (!enabled && !count) return { label: "未启用" };
+  if (!count && item?.status === "skipped")
+    return { label: "已跳过", note: item.note };
+  if (count == null && !daily)
+    return item ? { label: "已检查", note: item.note } : { label: "待同步" };
+  const target = bossTargets[id];
+  const short = `${count ?? 0}/${target}`;
+  return {
+    label: `${daily ? "助手已核实" : "免费挑战"} ${short} 场`,
+    short,
+    tone: count === target ? "good" : count ? "info" : "",
+    note: item?.note,
+    battles: count,
+    full: count === target,
+  };
+}
 function state(row, id, now) {
   const view = weekColumns.includes(id) ? row.weekView : row.view;
   if (id === "dream") {
@@ -276,7 +330,10 @@ function state(row, id, now) {
       ? { label: "已扫荡", tone: "good" }
       : { label: "免费 1 次", tone: "warn" };
   }
-  const item = row.passes[id];
+  const item =
+    row.passes[id]?.status === "running"
+      ? row.passes[id]
+      : (row.actions?.[id] ?? row.passes[id]);
   if (
     id === "salt-cup" &&
     ((!item && cycleWindow("C18", now).order === 2) ||
@@ -293,6 +350,7 @@ function state(row, id, now) {
     };
   const fields = {
     running: ["执行中", "info"],
+    blocked: ["需处理", "warn"],
     claimable: ["可领取", "warn"],
     completed: ["已核实", "good"],
     deferred: ["待核实", "bad"],
@@ -300,7 +358,7 @@ function state(row, id, now) {
     checked: ["已检查", "info"],
   };
   const [label, tone] = fields[item.status] ?? ["待核实", ""];
-  return { label, tone, note: item.note };
+  return { label, tone, note: item.note, blocked: item.status === "blocked" };
 }
 
 const captions = {
@@ -331,8 +389,9 @@ export function cycleCell(row, column, now) {
       note: reason,
       tip: [column.name, "未解锁", reason].join(" · "),
     };
-  const value = state(row, id, now);
-  const item = row.passes[id];
+  const enabled = canRunCycle(row, actionId);
+  const value = column.boss ? bossState(row, id, enabled) : state(row, id, now);
+  const item = column.boss ? row.latest[id] : row.passes[id];
   let short = value.short ?? captions[value.label] ?? value.label;
   if (item) {
     if (
@@ -345,10 +404,9 @@ export function cycleCell(row, column, now) {
       short = `${item.missions.filter((m) => m.claimed).length}/${
         item.missions.length
       }`;
-    if (id === "camp-attack" || id === "apex-guess")
+    if (!value.blocked && (id === "camp-attack" || id === "apex-guess"))
       short = item.note?.match(/(?:挑战|已猜)\s*(\d+\/\d+)/)?.[1] ?? short;
   }
-  const enabled = canRunCycle(row, actionId);
   const tower = column.tower && item?.tower;
   if (tower) {
     short = `${tower.cleared}层`;
@@ -365,10 +423,13 @@ export function cycleCell(row, column, now) {
       .filter(Boolean)
       .join(" · ");
   } else if (issue && item?.status !== "running") {
+    value.note =
+      column.boss && value.short
+        ? `${value.label} · ${issue.note}`
+        : issue.note;
     value.label = "待核实";
     value.tone = "bad";
-    value.note = issue.note;
-    if (!tower) short = "待核";
+    if (!tower && !value.battles) short = "待核";
   }
   const tip = [
     column.name,

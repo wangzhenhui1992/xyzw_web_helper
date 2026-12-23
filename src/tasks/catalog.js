@@ -2,7 +2,13 @@ import actions from "../../docs/reference/game-catalog/actions.csv?raw";
 import tiers from "../../docs/reference/game-catalog/rewards.csv?raw";
 import { apexScheduleMap, apexStageNames } from "../utils/apexStageMap.js";
 import { campWindow, guessWindows } from "./contestTimes.js";
-import { costs, gameTime, options, weekStart } from "./plan.js";
+import {
+  costs,
+  dailyBottleNotice,
+  gameTime,
+  options,
+  weekStart,
+} from "./plan.js";
 import { unlockRequirement } from "./unlocks.js";
 import windows from "./windows.json";
 
@@ -103,7 +109,7 @@ const limits = {
   P01: "按计划补做免费及已授权项目。登录随连接完成。黑市、开箱和额外招募需单独授权。",
   B03: "每日目标为收取 5 次，另可启用持续收取收益。",
   B04: "只补可用的免费助力槽位，不购买时长或快速挂机。",
-  B05: "默认只收已成熟盐罐。另行授权后可启动盐罐机器人并持续收罐，不重置计时。",
+  B05: dailyBottleNotice,
   B07: "优先免费招募。单独授权后，每天最多再使用 1 枚招募令。",
   B08: `单独授权，可选仅木质或按顺序开箱。${costs.find((t) => t.id === "box-all").note}。`,
   B35: "单独授权后每天只买一次黑市首格的青铜宝箱 ×2，按实时折扣最高 400 金砖。售罄或商品信息不符时跳过，不刷新货架。",

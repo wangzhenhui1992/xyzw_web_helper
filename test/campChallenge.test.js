@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { campAttacks } from "../src/tasks/contests.js";
 import {
   readCampFormation,
   runCampChallenge,
@@ -300,4 +301,99 @@ test("an unconfirmed task claim never advances to the next reward in that chain"
   );
   assert.deepEqual(claims, [6]);
   assert.equal(calls.filter(({ cmd }) => cmd === "club_getinfo").length, 2);
+});
+
+test("camp reads only the selected preset, including empty live maps and flat team slots", async () => {
+  const role = { battleTeam: {}, lordWeaponId: 5 };
+  const selected = {
+    0: { heroId: 107 },
+    2: { id: 102 },
+    weapon: { weaponId: 9 },
+    petUId: "selected",
+  };
+  const request = async () => ({
+    presetTeamInfo: {
+      useTeamId: 1,
+      presetTeamInfo: {
+        1: selected,
+        2: { teamInfo: { 0: { heroId: 120 } } },
+      },
+    },
+  });
+  assert.deepEqual(await readCampFormation(request, 1, role), {
+    battleTeam: { 0: 107, 2: 102 },
+    lordWeaponId: 9,
+    petUId: "selected",
+  });
+  await assert.rejects(readCampFormation(request, 3, role), /出战阵容 3/);
+});
+
+function hostedCamp(f) {
+  return campAttacks({
+    ...f.options,
+    role: f.role,
+    config: {
+      ClubWarScheduleConf: {
+        1: { startDate: "2026/12/11", endDate: "2027/01/07" },
+      },
+      ClubWarConstantConf: {
+        challengeNum: 10,
+        SuccessfulChallengeNum: 3,
+        matchDayBattleTime: [36000, 79200],
+      },
+    },
+    read: f.options.send,
+    write: async (cmd, params, guard) => {
+      guard();
+      assert.equal(cmd, "club_attack");
+      assert.equal(params.useItem, false);
+      return f.options.send(cmd, params);
+    },
+  });
+}
+
+test("hosted camp skips vacant member slots while still checking participation", async () => {
+  const f = fixture();
+  f.info.club.members[1] = null;
+  const result = await hostedCamp(f);
+  assert.equal(result.status, "completed");
+  assert.equal(f.record.attackCnt, 1);
+  delete f.info.club.members[22];
+  assert.equal((await hostedCamp(f)).status, "skipped");
+  assert.equal(f.record.attackCnt, 1);
+});
+
+test("hosted camp names the unavailable preset and preserves progress without sending an attack", async () => {
+  const f = fixture();
+  f.options.settings.campFormation = 1;
+  const result = await hostedCamp(f);
+  assert.equal(result.status, "blocked");
+  assert.match(result.reason, /出战阵容 1/);
+  assert.match(result.reason, /挑战 0\/10/);
+  assert.equal(f.calls.filter((c) => c.cmd === "club_attack").length, 0);
+  assert.equal(f.calls.filter((c) => c.cmd === "club_getinfo").length, 1);
+});
+
+test("hosted camp refreshes a changed target once for a structured game code, and propagates transient faults", async () => {
+  for (const gameCode of [13000070, 200400]) {
+    const f = fixture();
+    const send = f.options.send;
+    let attempts = 0;
+    const error = Object.assign(new Error("游戏拒绝请求，请重新核对状态"), {
+      gameCode,
+    });
+    f.options.send = async (cmd, params) => {
+      if (cmd === "club_attack") {
+        attempts++;
+        throw error;
+      }
+      return send(cmd, params);
+    };
+    await assert.rejects(hostedCamp(f), (e) => e === error);
+    assert.equal(attempts, gameCode === 13000070 ? 2 : 1);
+    assert.equal(
+      f.calls.filter((c) => c.cmd === "club_getinfo").length,
+      attempts,
+    );
+  }
 });

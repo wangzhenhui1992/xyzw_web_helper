@@ -729,3 +729,28 @@ test("梦境最后一层胜利时核实通关标记，游戏已通关回执也�
     assert.equal(calls.length, 1);
   }
 });
+
+test("每日咸王无奖励时按有效战报确认参战，缺失或冲突时只保留已核实场数", async () => {
+  for (const last of [
+    {},
+    { sponsor: { ext: { curHP: -1 } } },
+    { accept: { ext: { curHP: "0" } } },
+  ]) {
+    const { ctx, calls, run } = fixture();
+    ctx.effect = () => ({
+      battleData: {
+        options: { bossId: 9902 },
+        version: 55,
+        result: [
+          { sponsor: { ext: { curHP: 0 } } },
+          { accept: { ext: { curHP: 142 } } },
+          last,
+        ][calls.length - 1],
+      },
+    });
+    const outcome = await run("daily-boss");
+    assert.equal(outcome.status, "deferred");
+    assert.equal(outcome.battles, 2);
+    assert.match(outcome.reason, /缺少战斗结果/);
+  }
+});

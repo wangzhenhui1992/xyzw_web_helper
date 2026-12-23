@@ -839,7 +839,14 @@ import {
   spendTask,
   weekColumns,
 } from "@/tasks/cycleProgress";
-import { clock, costs, extraOptIns, extras, goals } from "@/tasks/plan";
+import {
+  clock,
+  costs,
+  dailyBottleNotice,
+  extraOptIns,
+  extras,
+  goals,
+} from "@/tasks/plan";
 const { rows, runs, now, unreachable, run, stop, authorize, refresh, connect } =
   useToday();
 const store = useTokenStore();
@@ -869,7 +876,7 @@ const tips = {
   7: "日常目标 3 个 · 每天只开一批，按库存开 3–10 个，顺序开箱会跳过不足 3 个的箱种",
   13: "06:00–22:00 · 1 场达标，前 3 场免费",
   12: "每天只买一次黑市首格的青铜宝箱 ×2，按折扣最高 400 金砖",
-  14: "收获任意 1 个成熟盐罐",
+  14: `收获任意 1 个成熟盐罐。${dailyBottleNotice}`,
 };
 const goalIcons = {
   1: LogInOutline,
@@ -1163,6 +1170,11 @@ function confirmRun(list, mode) {
   if (mode === "all")
     notice.push("按各角色的计划补做和领奖，仅核对的项目不会代为完成。");
   if (mode === "13") notice.push("竞技场按当天免费 3 场补差。");
+  if (
+    mode === "14" ||
+    (mode === "all" && chosen.some((r) => canRunCycle(r, "14")))
+  )
+    notice.push(dailyBottleNotice);
   const challenges = {
     tower: towerRoundNotice,
     "camp-attack":

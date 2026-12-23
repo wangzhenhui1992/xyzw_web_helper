@@ -2,7 +2,7 @@ import { isSync } from "./plan.js";
 
 const oldMarketPosition =
   "游戏未提供首格位置，未购买。可在托管计划中改选「黑市第 1 件 · 青铜宝箱 ×2」";
-export const missingMailReceipt = "游戏未返回奖励明细，请在游戏邮箱核对附件";
+export const mailProcessed = "邮件领取请求已处理，未返回奖励明细";
 export const batchThrottle = "操作过快，稍后再试（200400）";
 
 export function runSummary(mode, results) {
@@ -39,8 +39,16 @@ export function reviewResult(id, item) {
       status: "skipped",
       note: "旧版未确认首格位置，未购买。后续按首格青铜宝箱 ×2 核验",
     };
-  if (id === "mail" && status === "sent" && note === "请求已返回，到账待核对")
-    return { ...item, note: missingMailReceipt };
+  if (
+    id === "mail" &&
+    status === "sent" &&
+    [
+      "请求已返回，到账待核对",
+      "游戏未返回奖励明细，请在游戏邮箱核对附件",
+      "奖励列表为空，请在游戏邮箱核对附件",
+    ].includes(note)
+  )
+    return { ...item, status: "checked", note: mailProcessed };
   if (
     id === "gift" &&
     ((status === "deferred" && note === "游戏拒绝请求（1000020）") ||

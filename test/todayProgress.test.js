@@ -226,12 +226,12 @@ test("旧记录把已领、只读和保护跳过移出待确认，明确未执�
   const row = progress(history, {
     plan: { ...plan.defaults(), spend: ["market"] },
   });
-  assert.deepEqual(Object.keys(row.issues).sort(), ["bottle-auto", "mail"]);
+  assert.deepEqual(Object.keys(row.issues).sort(), ["bottle-auto"]);
   assert.deepEqual(Object.keys(row.actions).sort(), ["7", "study"]);
   assert.equal(row.latest["12"].status, "skipped");
   assert.doesNotMatch(row.latest["12"].note, /改选/);
   assert.match(row.actions[7].note, /400122/);
-  assert.match(row.issues.mail.note, /邮箱/);
+  assert.equal(row.latest.mail.status, "checked");
   for (const id of ["gift", "collection", "deep-fight", "genie-fight"])
     assert.equal(row.latest[id].status, "checked");
   assert.equal(row.latest["free-fish"].status, "skipped");
@@ -372,4 +372,148 @@ test("梦境只有同角色新快照确认通关才解除层数待核对", () =>
   const cell = cycleCell(row, column, now);
   assert.equal(cell.short, "已通关");
   assert.match(cell.note, /已通关.*吕布/);
+});
+
+test("咸王与俱乐部 BOSS 在日常区域独立展示，未开启和未解锁可区分", () => {
+  const ids = cycleColumns.map((c) => c.id);
+  for (const id of ["daily-boss", "club-boss"]) {
+    assert.ok(
+      ids.includes(id) && ids.indexOf(id) < ids.indexOf("weekly-points"),
+    );
+    assert.equal(ids.filter((key) => key === id).length, 1);
+    const column = cycleColumns.find((c) => c.id === id);
+    const row = progress([]);
+    assert.equal(cycleCell(row, column, now).short, "未启用");
+    row.plan.tasks.push(id);
+    assert.equal(cycleCell(row, column, now).enabled, true);
+    row.locks[id] = "主线需到第 201 关";
+    const locked = cycleCell(row, column, now);
+    assert.equal(locked.short, "未解锁");
+    assert.equal(locked.enabled, false);
+    assert.match(locked.tip, /201/);
+  }
+});
+
+test("咸王只累计当日确认的场数，遇到未知回执时保留进度，不能将已用额度视为完成", () => {
+  const id = "daily-boss";
+  const column = cycleColumns.find((c) => c.id === id);
+  const enabled = { plan: { ...plan.defaults(), tasks: [id] } };
+  const history = [
+    record(
+      id,
+      "done",
+      { [id]: outcome("skipped", "今日咸王挑战额度已用完或未获授权") },
+      1,
+    ),
+    record(
+      id,
+      "partial",
+      { [id]: { ...outcome("deferred", "战斗回执未确认"), battles: 1 } },
+      2,
+    ),
+    record(
+      "all",
+      "done",
+      { [id]: outcome("completed", "已核实本轮咸王挑战 1 场") },
+      3,
+    ),
+  ];
+  const cell = cycleCell(progress(history, enabled), column, now);
+  assert.equal(cell.short, "2/3");
+  assert.equal(cell.tone, "bad");
+  assert.match(cell.tip, /2\/3.*战斗回执未确认/);
+  const complete = cycleCell(
+    progress(
+      [
+        record(
+          id,
+          "done",
+          { [id]: { ...outcome("completed"), battles: 2 } },
+          1,
+        ),
+        history[2],
+      ],
+      enabled,
+    ),
+    column,
+    now,
+  );
+  assert.equal(complete.short, "3/3");
+  assert.equal(complete.tone, "good");
+});
+
+test("俱乐部 BOSS 以当日回读的免费场数为准，历史场数不会累加", () => {
+  const id = "club-boss";
+  const column = cycleColumns.find((c) => c.id === id);
+  const enabled = { plan: { ...plan.defaults(), tasks: [id] } };
+  const history = [
+    record(id, "partial", { [id]: { ...outcome("deferred"), battles: 1 } }),
+  ];
+  const partial = progress(history, { ...enabled, clubBoss: 1 });
+  assert.equal(cycleCell(partial, column, now).short, "1/2");
+  const finished = progress(history, { ...enabled, clubBoss: 2 });
+  assert.equal(finished.issues[id], undefined);
+  assert.equal(cycleCell(finished, column, now).short, "2/2");
+  const historical = progress(
+    [
+      record("all", "done", {
+        [id]: outcome("completed", "军团首领免费次数已确认 2/2"),
+      }),
+    ],
+    enabled,
+  );
+  assert.equal(cycleCell(historical, column, now).short, "2/2");
+  const skipped = progress(
+    [record("all", "done", { [id]: outcome("skipped", "未确认俱乐部资格") })],
+    { ...enabled, clubBoss: null },
+  );
+  assert.equal(cycleCell(skipped, column, now).short, "已跳过");
+});
+
+test("篝火阵容未解锁显示需处理及具体原因，单纯重查可挑战不会抹掉提示", () => {
+  const id = "camp-attack";
+  const column = cycleColumns.find((c) => c.id === id);
+  const note =
+    "挑战 1/10 · 出战阵容 2 为空或未解锁，请检查游戏阵容或修改托管计划";
+  const history = [
+    record("all", "partial", { [id]: outcome("blocked", note) }),
+    record(
+      id,
+      "failed",
+      { [id]: outcome("deferred", "任务未能完成，请同步进度后查看执行记录") },
+      2000,
+    ),
+  ];
+  for (const item of [
+    outcome("blocked", note),
+    outcome("available", "挑战 1/10"),
+  ]) {
+    const row = progress(history, { passes: { [id]: { ...item, at: now } } });
+    const cell = cycleCell(row, column, now);
+    assert.equal(cell.short, "需处理");
+    assert.equal(cell.tone, "warn");
+    assert.equal(cell.note, note);
+    assert.match(cell.tip, /出战阵容 2 为空或未解锁/);
+  }
+});
+
+test("历史邮件正常响应无需再核对，真实超时和业务拒绝仍保留", () => {
+  for (const note of [
+    "请求已返回，到账待核对",
+    "游戏未返回奖励明细，请在游戏邮箱核对附件",
+    "奖励列表为空，请在游戏邮箱核对附件",
+  ]) {
+    const run = record("mail", "partial", { mail: outcome("sent", note) });
+    assert.deepEqual(Object.keys(progress([run]).issues), []);
+    assert.equal(results.reviewRun(run).status, "done");
+  }
+  for (const item of [
+    outcome("deferred", "游戏回执超时"),
+    outcome("sent", "其他回执"),
+    { ...outcome("deferred", "游戏拒绝请求"), code: 1000020 },
+  ]) {
+    const run = record("mail", "partial", { mail: item });
+    assert.equal(progress([run]).issues.mail.note, item.note);
+    assert.equal(results.reviewRun(run).status, "partial");
+  }
 });

@@ -54,24 +54,21 @@
         <button
           class="btn"
           :disabled="blocked"
-          @click="
-            emit(
-              'sync',
-              [row],
-              column.tower
-                ? 'overview-sync'
-                : weekly
-                  ? 'weekly-sync'
-                  : 'events-sync',
-            )
-          "
+          @click="emit('sync', [row], syncMode)"
         >
-          {{ column.tower ? "同步进度" : weekly ? "同步周任务" : "同步活动" }}
+          {{
+            column.boss || column.tower
+              ? "同步进度"
+              : weekly
+                ? "同步周任务"
+                : "同步活动"
+          }}
         </button>
         <template v-if="!column.readOnly && !cell.locked">
           <button
             v-if="
               cell.enabled &&
+              !cell.full &&
               !(
                 column.id === 'dream' &&
                 (row.view?.dream === '今天未开放' ||
@@ -90,6 +87,18 @@
             @click="emit('plan')"
           >
             {{ column.tower ? "设置领奖" : "未启用 · 设置" }}
+          </button>
+          <button
+            v-if="
+              column.id === 'camp-attack' &&
+              cell.blocked &&
+              cell.enabled &&
+              row.managed
+            "
+            class="btn"
+            @click="emit('plan')"
+          >
+            设置营地阵容
           </button>
           <template
             v-if="column.tower?.challenge && !challengeLock && row.managed"
@@ -172,7 +181,7 @@
         </div>
       </div>
     </section>
-    <section v-else-if="!cell.locked && !column.tower">
+    <section v-else-if="!cell.locked && !column.tower && !column.boss">
       <h3>活动赛程</h3>
       <div class="schedule">
         <div v-for="slot in agenda" :key="slot.code">
@@ -189,7 +198,7 @@
         </div>
       </div>
     </section>
-    <section v-if="!cell.locked && !column.tower">
+    <section v-if="!cell.locked && !column.tower && !column.boss">
       <h3>
         {{ weekly ? "周常手动核对" : "轮换活动核对" }} ·
         {{ markedCount(row.id) }}/{{ checklist.length }}
@@ -228,6 +237,11 @@ const props = defineProps({
 const emit = defineEmits(["run", "sync", "plan", "play", "stop", "catalog"]);
 const evoNotice = extras.find((t) => t.id === "evo-fight")?.note;
 const weekly = computed(() => props.column.weekly);
+const syncMode = computed(() => {
+  if (props.column.boss) return "sync";
+  if (props.column.tower) return "overview-sync";
+  return weekly.value ? "weekly-sync" : "events-sync";
+});
 const cell = computed(() => cycleCell(props.row, props.column, props.now));
 const challengeLock = computed(
   () => props.row.locks[props.column.tower?.challenge],
@@ -243,6 +257,8 @@ const blocked = computed(
 const action = computed(
   () =>
     ({
+      "daily-boss": "挑战咸王",
+      "club-boss": "挑战俱乐部BOSS",
       "tower-rewards": "领取章节奖励",
       "evo-tower-rewards": "领取章节奖励",
       "legacy-hangup": "收残卷",
@@ -255,6 +271,14 @@ const action = computed(
 const stamp = computed(() => {
   const { id } = props.column;
   const { view, weekView, passes } = props.row;
+  if (props.column.boss) {
+    const at =
+      props.row.issues[id]?.at ??
+      (id === "club-boss" && view?.clubBoss != null
+        ? view.updated
+        : props.row.latest[id]?.at);
+    return at ? shortTime(at) : "";
+  }
   if (id === "dream") return view?.dream != null ? shortTime(view.updated) : "";
   if (id === "weekly-points")
     return weekView?.weekly ? shortTime(weekView.updated) : "";

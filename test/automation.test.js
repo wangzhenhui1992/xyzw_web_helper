@@ -2626,7 +2626,7 @@ test("到期日常尚未解锁也会核对已达标的活跃奖励", async () =>
 });
 test("盐罐与扭蛋返回 200020 时回读确认，未确认的收获不计作成功", async () => {
   const f = fixture();
-  f.role.bottleHelpers = { helperStopTime: 0 };
+  f.role.bottleHelpers = { helperStopTime: morning / 1000 + 600 };
   const send = f.session.send;
   f.session.send = async (cmd, args) => {
     const response = await send(cmd, args);
@@ -2638,7 +2638,7 @@ test("盐罐与扭蛋返回 200020 时回读确认，未确认的收获不计作
   };
   const salt = await f.run({ mode: "14" });
   assert.equal(salt.results["14"].status, "deferred");
-  assert.match(salt.results["14"].note, /停机/);
+  assert.match(salt.results["14"].note, /200020/);
   f.raw.GachaConstant = { gachaFreeNum: 1, gachaFreeDay: [2, 4, 6] };
   f.daily.dailyTime += 86400;
   const tue = { mode: "gacha", now: () => morning + 86400000 };
@@ -2857,10 +2857,10 @@ test("已领只认对应礼包的领取命令，列表或其他命令返回相�
     assert.ok(f.count("role_getroleinfo") >= 2);
   }
 });
-test("邮件空奖励或缺少明细不算已领，只有明确奖励回执才确认", async () => {
+test("邮件正常返回即结束核对，空奖励或缺少明细不再报警", async () => {
   for (const [receipt, status] of [
-    [{}, "sent"],
-    [{ reward: [] }, "sent"],
+    [{}, "checked"],
+    [{ reward: [] }, "checked"],
     [{ reward: [{ itemId: 2001, value: 1 }] }, "completed"],
   ]) {
     const f = fixture();
@@ -2869,7 +2869,7 @@ test("邮件空奖励或缺少明细不算已领，只有明确奖励回执才�
       cmd === "mail_claimallattachment" ? receipt : send(cmd, args);
     const item = (await f.run({ mode: "mail" })).results.mail;
     assert.equal(item.status, status);
-    if (status === "sent") assert.match(item.note, /游戏邮箱/);
+    if (status === "checked") assert.doesNotMatch(item.note, /核对|到账|已领/);
   }
 });
 test("开箱拒绝后库存变化仍要核对，保留额度且不换箱", async () => {
@@ -3011,4 +3011,125 @@ test("托管梦境只在授权和解锁后选将，跨周保留阵容，概览�
   assert.equal(cleared.view.dreamTeam.cleared, true);
   assert.equal(count("fight_startdungeon"), 2);
   assert.equal(count("dungeon_buymerchant"), 0);
+});
+
+function setupBottles(stop) {
+  const f = fixture();
+  f.raw.ConstantConf.bottlehelper_worktime = 8;
+  f.role.bottleHelpers = { helperStopTime: stop };
+  const send = f.session.send;
+  f.session.send = async (cmd, args) => {
+    const response = await send(cmd, args);
+    if (cmd === "bottlehelper_start")
+      f.role.bottleHelpers.helperStopTime = morning / 1000 + 28800;
+    if (cmd === "bottlehelper_claim") {
+      f.daily.complete[14] = 1;
+      return { reward: [{ value: 1 }] };
+    }
+    return response;
+  };
+  return f;
+}
+
+test("只开日常盐罐也会启动已停机的机器人，先回读再收取，已有进度和运行中不重启", async () => {
+  for (const stop of [0, morning / 1000, morning / 1000 + 60]) {
+    const f = setupBottles(stop);
+    const result = await f.run({ mode: "14", hosted: true });
+    assert.equal(result.results["14"].status, "completed");
+    const start = stop <= morning / 1000;
+    assert.equal(f.count("bottlehelper_start"), Number(start));
+    if (start) {
+      const index = f.calls.findIndex((t) => t.cmd === "bottlehelper_start");
+      assert.deepEqual(f.calls[index].data, { bottleType: -1 });
+      assert.equal(f.calls[index + 1].cmd, "role_getroleinfo");
+      assert.equal(f.calls[index + 2].cmd, "bottlehelper_claim");
+    }
+    f.role.bottleHelpers.helperStopTime = 0;
+    await f.run({ mode: "14", hosted: true });
+    assert.equal(f.count("bottlehelper_start"), Number(start));
+    assert.equal(f.count("bottlehelper_claim"), 1);
+  }
+});
+test("日常盐罐在未解锁、未开启、仅同步或启动未确认时不收，双开只执行一轮", async () => {
+  const f = setupBottles(0);
+  await f.run({ mode: "sync", hosted: true });
+  await f.run({
+    mode: "all",
+    hosted: true,
+    plan: { ...defaults(), tasks: ["2"] },
+  });
+  f.role.levelId = 50;
+  await f.run({ mode: "14", hosted: true });
+  assert.equal(f.count("bottlehelper_start"), 0);
+  assert.equal(f.count("bottlehelper_claim"), 0);
+  f.role.levelId = 51;
+  const plan = { ...defaults(true), tasks: ["14", "bottle-auto", "points"] };
+  await f.run({
+    plan,
+    scheduled: true,
+    slots: plan.tasks.map((id) => ({ id, until: morning + 60000 })),
+  });
+  assert.equal(f.count("bottlehelper_start"), 1);
+  assert.equal(f.count("bottlehelper_claim"), 1);
+  assert.equal(f.daily.complete[14], -1);
+  const g = fixture();
+  g.raw.ConstantConf.bottlehelper_worktime = 8;
+  g.role.bottleHelpers = { helperStopTime: 0 };
+  const result = await g.run({ mode: "14", hosted: true });
+  assert.equal(result.results["14"].status, "deferred");
+  assert.equal(g.count("bottlehelper_start"), 1);
+  assert.equal(g.count("bottlehelper_claim"), 0);
+});
+
+test("两项 BOSS 只展示已确认的场数，俱乐部手动挑战可同步，跨日计数归零", async () => {
+  const f = fixture();
+  const key = "legion:boss";
+  const plan = { ...defaults(true), tasks: ["daily-boss", "club-boss"] };
+  f.role.legionId = 123;
+  f.raw.ConstantConf.LegionBossEndTime = 84600;
+  f.raw.LegionBossCostConf = { 2: { fightId: 2, fightCost: 0 } };
+  f.raw.BossLoopConfig = { 1: { id: 1, monsters: [9905] } };
+  f.role.statistics[key] = 1;
+  f.role.statisticsTime[key] = dayStart + 100;
+  const options = { plan, hosted: true, reserve: () => true };
+  assert.equal((await f.run({ ...options, mode: "sync" })).view.clubBoss, 1);
+  const send = f.session.send;
+  f.session.send = async (cmd, args) => {
+    const data = await send(cmd, args);
+    if (cmd === "fight_startboss" && f.count(cmd) === 1)
+      return { isWin: false };
+    if (cmd === "fight_startlegionboss") f.role.statistics[key]++;
+    return data;
+  };
+  const result = await f.run(options);
+  assert.equal(result.results["daily-boss"].status, "deferred");
+  assert.equal(result.results["daily-boss"].battles, 1);
+  assert.equal(result.results["club-boss"].battles, 2);
+  assert.equal(result.view.clubBoss, 2);
+  f.role.statisticsTime[key] = dayStart - 1;
+  assert.equal((await f.run({ ...options, mode: "sync" })).view.clubBoss, 0);
+  f.role.legionId = 0;
+  assert.equal((await f.run({ ...options, mode: "sync" })).view.clubBoss, null);
+});
+
+test("机器人刚启动时收取被拒会保留日常缺口，下一轮不重启，回读收获后才达标", async () => {
+  const f = setupBottles(0);
+  const send = f.session.send;
+  let rejected = false;
+  f.session.send = async (cmd, args) => {
+    if (!rejected && cmd === "bottlehelper_claim") {
+      rejected = true;
+      throw Object.assign(new Error("private"), { gameCode: 2000150 });
+    }
+    return send(cmd, args);
+  };
+  const params = { mode: "14", hosted: true };
+  const first = await f.run(params);
+  assert.equal(first.results["14"].status, "checked");
+  assert.match(first.results["14"].note, /已启动.*2000150/);
+  assert.equal(first.view.states.find((s) => s.condition === 14).remaining, 1);
+  const second = await f.run(params);
+  assert.equal(second.results["14"].status, "completed");
+  assert.equal(f.count("bottlehelper_start"), 1);
+  assert.equal(f.count("bottlehelper_stop"), 0);
 });

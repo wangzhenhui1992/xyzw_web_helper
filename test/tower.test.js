@@ -120,6 +120,66 @@ test("确认扣费的连败继续打同层，连续使用超过十条鱼干直�
   });
 });
 
+test("普通塔按战后层数和鱼干确认胜负，剩余血量为正或缺少战报也能连败再战", async () => {
+  const { role, run, calls } = fixture();
+  role.tower = { id: 4, energy: 4, reward: {} };
+  const reports = [
+    {
+      battleData: { result: { isWin: false, sponsor: { ext: { curHP: 42 } } } },
+    },
+    { battleData: { result: {} } },
+    {},
+    { battleData: { result: { sponsor: { ext: { curHP: -7 } } } } },
+  ];
+  let fights = 0;
+  const steps = [];
+  const result = await run({
+    write: async (cmd) => {
+      assert.equal(cmd, "fight_starttower");
+      assert.ok(role.tower.energy > 0);
+      role.tower.energy--;
+      if (fights === 2) role.tower.id++;
+      return reports[fights++];
+    },
+    onProgress: (tower) => steps.push([tower.cleared, tower.energy]),
+  });
+  assert.equal(fights, 4);
+  assert.equal(calls.length, 4);
+  assert.deepEqual(steps, [
+    [4, 3],
+    [4, 2],
+    [5, 1],
+    [5, 0],
+  ]);
+  assert.equal(result.status, "completed");
+  assert.match(result.reason, /挑战 4 场，通过 1 层.*小鱼干已用完/);
+});
+
+test("普通塔战后首次读到旧余额时只再查一次，确认扣减才继续，不重放战斗", async () => {
+  for (const delayed of [true, false]) {
+    const { role, run } = fixture();
+    role.tower = { id: 4, energy: 2, reward: {} };
+    let fights = 0;
+    let reads = 0;
+    const result = await run({
+      write: async (cmd) => {
+        assert.equal(cmd, "fight_starttower");
+        assert.ok(++fights <= 2);
+        if (fights === 2) role.tower.energy--;
+      },
+      readRole: async () => {
+        assert.ok(++reads <= 3);
+        if (reads === 2 && delayed) role.tower.energy--;
+        return structuredClone(role);
+      },
+    });
+    assert.equal(fights, delayed ? 2 : 1);
+    assert.equal(reads, delayed ? 3 : 2);
+    assert.equal(result.status, delayed ? "completed" : "deferred");
+    assert.equal(result.tower.energy, delayed ? 0 : 2);
+  }
+});
+
 test("通关补给无论战后还是领奖后到账均使用，连胜转连败也用到零", async () => {
   for (const atBattle of [true, false]) {
     const { role, run } = fixture();
@@ -264,23 +324,22 @@ test("普通塔未开启、无鱼干、状态或配置不可信时禁止战斗",
   assert.deepEqual(calls, []);
 });
 
-test("普通塔失败或战斗回读无法证实只前进一层时，停止且不补发战斗或领奖", async () => {
-  for (const [hp, id, status] of [
-    [0, 9, "deferred"],
-    [10, 9, "deferred"],
-    [10, 11, "deferred"],
-    [0, 10, "deferred"],
-    [undefined, 10, "deferred"],
+test("普通塔层数倒退、跳层或过层未扣鱼干时，停止且不补发战斗或领奖", async () => {
+  for (const [id, energy] of [
+    [8, 0],
+    [11, 0],
+    [10, 1],
   ]) {
     const { role, run, calls } = fixture();
     const result = await run({
       write: async (cmd) => {
         calls.push([cmd]);
         role.tower.id = id;
-        return { battleData: { result: { sponsor: { ext: { curHP: hp } } } } };
+        role.tower.energy = energy;
+        return { battleData: { result: { sponsor: { ext: { curHP: 10 } } } } };
       },
     });
-    assert.equal(result.status, status);
+    assert.equal(result.status, "deferred");
     assert.deepEqual(calls, [["fight_starttower"], ["read"]]);
   }
 });

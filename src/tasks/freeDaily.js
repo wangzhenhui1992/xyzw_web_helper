@@ -60,13 +60,20 @@ function newBottleCredit(before, role) {
   return before === 0 && (after === -1 || positive(after));
 }
 
-async function bottles({ role, now, config, write, readRole }) {
+export async function collectBottles({
+  role,
+  now,
+  config,
+  write,
+  readRole,
+  dailyOnly = false,
+}) {
   const stop = role.bottleHelpers?.helperStopTime;
   if (!count(stop)) return deferred("盐罐机器人停机时间待核对");
   // 2000150 has no published meaning. Verify the specific operation without
   // assuming an empty warehouse or treating an old daily credit as a harvest.
   async function rejected(error, operation, before) {
-    if (error?.gameCode !== 2000150) throw error;
+    if (![2000150, 200020].includes(error?.gameCode)) throw error;
     const latest = await readRole();
     const until = latest.bottleHelpers?.helperStopTime;
     const state = !count(until)
@@ -74,9 +81,17 @@ async function bottles({ role, now, config, write, readRole }) {
       : until * 1000 > now()
         ? "机器人运行中"
         : "机器人已停机";
-    const note = `${operation}被拒（2000150）· ${state}`;
+    const note = `${operation}被拒（${error.gameCode}）· ${state}`;
     if (newBottleCredit(before, latest))
       return checked(`${note}，回读确认今日收罐日常已达标`);
+    if (
+      dailyOnly &&
+      started &&
+      operation === "收罐" &&
+      count(until) &&
+      until * 1000 > now()
+    )
+      return checked(`已启动机器人，${note}，下轮再查日常`);
     return deferred(`${note}，本轮不再尝试`);
   }
   const started = stop * 1000 <= now();
@@ -102,6 +117,18 @@ async function bottles({ role, now, config, write, readRole }) {
     return rejected(error, "收罐", before);
   }
   const latest = await readRole();
+  if (dailyOnly && !newBottleCredit(before, latest)) {
+    const until = latest.bottleHelpers?.helperStopTime;
+    if (
+      count(until) &&
+      until * 1000 > now() &&
+      (started || Array.isArray(response?.reward))
+    )
+      return checked(
+        `${started ? "已启动盐罐机器人" : "盐罐机器人运行中"}，日常未达标，下轮再查`,
+      );
+    return deferred("未确认盐罐日常进度，请检查机器人状态");
+  }
   if (reward(response) || newBottleCredit(before, latest))
     return completed(started ? "已启动机器人并收取盐罐" : "已收取盐罐");
   if (Array.isArray(response?.reward))
@@ -113,9 +140,32 @@ async function bottles({ role, now, config, write, readRole }) {
   );
 }
 
+function bossReceiptIssue(result, bossId, battleVersion) {
+  const battle = result?.battleData;
+  const target = battle?.options?.bossId;
+  if (target !== undefined && target !== bossId) return "咸王目标不符";
+  if (battle?.version !== undefined && battle.version !== battleVersion)
+    return "咸王战斗版本不符";
+  // We are counting battles, not inferring a win or a damage reward.
+  const report = battle?.result;
+  if (typeof (result?.isWin ?? report?.isWin) === "boolean" || reward(result))
+    return;
+  const hp = [report?.sponsor?.ext?.curHP, report?.accept?.ext?.curHP];
+  if (!hp.some((value) => Number.isFinite(value) && value >= 0))
+    return "咸王缺少战斗结果";
+}
+
 // The game allows unlimited daily boss challenges. Limit this assistant to
 // the legacy daily target and reserve each attempt before a possible lost ack.
-async function boss({ config, now, battleVersion, reserve, write, readRole }) {
+async function boss({
+  config,
+  now,
+  battleVersion,
+  reserve,
+  write,
+  readRole,
+  onBossProgress,
+}) {
   const weekday = gameWeekday(now());
   const entry = config.BossLoopConfig?.[weekday];
   const bossId = entry?.monsters?.[0];
@@ -130,19 +180,17 @@ async function boss({ config, now, battleVersion, reserve, write, readRole }) {
   while (battles < 3 && reserve?.("daily-boss", 1, 3)) {
     const result = await write("fight_startboss", { bossId, battleVersion });
     await readRole();
-    const battle = result?.battleData;
-    const target = battle?.options?.bossId;
-    if (
-      (target !== undefined && target !== bossId) ||
-      (battle?.version !== undefined && battle.version !== battleVersion) ||
-      (typeof (result?.isWin ?? battle?.result?.isWin) !== "boolean" &&
-        !reward(result))
-    )
-      return deferred("咸王战斗回执未确认，停止追加挑战");
+    const reason = bossReceiptIssue(result, bossId, battleVersion);
+    if (reason)
+      return {
+        ...deferred(`本轮已核实 ${battles} 场 · ${reason}，停止追加挑战`),
+        battles,
+      };
     battles++;
+    onBossProgress?.(battles);
   }
   return battles
-    ? completed(`已核实本轮咸王挑战 ${battles} 场`)
+    ? { ...completed(`已核实本轮咸王挑战 ${battles} 场`), battles }
     : skipped("今日咸王挑战额度已用完或未获授权");
 }
 
@@ -158,6 +206,12 @@ function clubUses(role, now) {
   if (!count(stamp) || !count(uses) || stamp * 1000 > now || (!stamp && uses))
     return null;
   return stamp < role.dailyTask.dailyTime ? 0 : uses;
+}
+
+export function clubBossProgress(role, now) {
+  if (!/^[1-9]\d*$/.test(String(role.legionId))) return null;
+  const used = clubUses(role, now);
+  return used === null ? null : Math.min(used, 2);
 }
 
 async function clubBoss(ctx) {
@@ -517,7 +571,7 @@ export async function runFreeDaily(id, ctx) {
       case "hangup-income":
         return await income(ctx);
       case "bottle-auto":
-        return await bottles(ctx);
+        return await collectBottles(ctx);
       case "daily-boss":
         return await boss(ctx);
       case "club-boss":

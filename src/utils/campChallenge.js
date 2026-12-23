@@ -70,24 +70,31 @@ async function findTarget(candidates, lineup, request) {
   }
 }
 
+export class CampFormationError extends Error {
+  taskBusinessError = true;
+}
+
 export async function readCampFormation(request, formation, role) {
   role ??= (await request("role_getroleinfo", {}, 15000))?.role;
   if (!role) throw new Error("未获取到出战角色信息");
   const data = await request("presetteam_getinfo");
-  const root = data?.presetTeamInfo;
-  const preset = (root?.presetTeamInfo || root)?.[formation];
+  const root = data?.presetTeamInfo ?? data;
+  const presets = root?.presetTeamInfo ?? root;
+  const preset = presets?.[formation];
   const battleTeam = {};
+  // A live slot may have no saved copy. Conversely, an empty live map
+  // must not hide a saved copy of the same requested formation.
   const useLiveTeam =
-    Number(root?.useTeamId) === Number(formation) && role.battleTeam != null;
-  const slots = useLiveTeam ? role.battleTeam : preset?.teamInfo;
+    Number(root?.useTeamId ?? presets?.useTeamId ?? data?.useTeamId) ===
+      Number(formation) && Object.keys(role.battleTeam ?? {}).length > 0;
+  const slots = useLiveTeam ? role.battleTeam : (preset?.teamInfo ?? preset);
   for (const [position, hero] of Object.entries(slots || {})) {
+    if (!/^\d+$/.test(position)) continue;
     const id = Number(hero?.heroId ?? hero?.id);
-    if (id > 0) battleTeam[position] = id;
+    if (Number.isSafeInteger(id) && id > 0) battleTeam[position] = id;
   }
   if (!Object.keys(battleTeam).length) {
-    const error = new Error(`出战阵容 ${formation} 为空或未解锁`);
-    error.taskBusinessError = true;
-    throw error;
+    throw new CampFormationError(`出战阵容 ${formation} 为空或未解锁`);
   }
   return {
     battleTeam,
@@ -237,7 +244,7 @@ export async function runCampChallenge({
           if (
             !roleId ||
             !Object.values(club.members || {}).some(
-              (member) => String(member.roleId) === String(roleId),
+              (member) => String(member?.roleId) === String(roleId),
             )
           ) {
             log("当前角色未参加本期篝火对战", "info");
@@ -296,8 +303,11 @@ export async function runCampChallenge({
           });
         } catch (error) {
           // Another player changed this defender. Re-read before choosing a target.
-          if (!/\b13000070\b/.test(error.message) || targetRefreshes >= 1)
-            throw error;
+          const changed =
+            error.gameCode == null
+              ? /\b13000070\b/.test(error.message)
+              : error.gameCode === 13000070;
+          if (!changed || targetRefreshes >= 1) throw error;
           targetRefreshes++;
           info = await readCamp();
           continue;
@@ -318,16 +328,14 @@ export async function runCampChallenge({
         info = await readCamp();
       }
     } catch (error) {
-      if (!isTaskBusinessError(error) || shouldStop()) throw error;
+      if (challengeOnly || !isTaskBusinessError(error) || shouldStop())
+        throw error;
       attackError = error;
       log(`篝火挑战中断：${error.message}`, "error");
       info = await readCamp();
     }
   }
-  if (challengeOnly) {
-    if (attackError) throw attackError;
-    return result;
-  }
+  if (challengeOnly) return result;
   let rewardError;
   try {
     await claimRewards(

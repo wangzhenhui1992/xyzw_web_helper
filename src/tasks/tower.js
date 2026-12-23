@@ -150,16 +150,22 @@ export async function runTower({
         return defer("轮转期间塔进度或鱼干发生变化，已停止");
     }
     const before = state;
-    const battle = await write("fight_starttower", { battleVersion });
-    const hp = battle?.battleData?.result?.sponsor?.ext?.curHP;
+    await write("fight_starttower", { battleVersion });
     state = progress(await readRole(), rules, now);
+    // The first read may still show the pre-fight balance. Refresh once
+    // without replaying the fight. A surviving team does not prove a clear.
     if (
-      !state ||
-      !Number.isFinite(hp) ||
-      hp < 0 ||
-      state.tower.cleared !== before.tower.cleared + Number(hp > 0)
+      state?.tower.cleared === before.tower.cleared &&
+      state.tower.energy === before.tower.energy &&
+      state.claimed === before.claimed
     )
-      return defer("本层战斗结果待确认，已停止");
+      state = progress(await readRole(), rules, now);
+    if (!state) return defer("战后塔层、鱼干或领奖记录待核对，已停止");
+    const advanced = state.tower.cleared - before.tower.cleared;
+    if (advanced !== 0 && advanced !== 1)
+      return defer(
+        `塔层异常变化（${before.tower.cleared} → ${state.tower.cleared}），已停止`,
+      );
     if (state.chapter === before.chapter && before.claimed && !state.claimed)
       return defer("历史章奖记录变化，请重新同步");
 
@@ -167,9 +173,12 @@ export async function runTower({
     // reward, never both. Continue from the observed balance in either case.
     const net = state.tower.energy - before.tower.energy;
     supplied = state.chapter === before.chapter + 1 && net === 9;
-    if (net !== -1 && !supplied) return defer("小鱼干消耗待确认，已停止");
+    if (net !== -1 && !supplied)
+      return defer(
+        `小鱼干消耗待确认（${before.tower.energy} → ${state.tower.energy}），已停止`,
+      );
     fights++;
-    if (hp > 0) wins++;
+    wins += advanced;
     report();
   }
 }

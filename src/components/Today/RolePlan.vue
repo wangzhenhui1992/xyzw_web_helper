@@ -84,9 +84,14 @@
                     ? "（最多 3 场）"
                     : ""
               }}
-              <small v-if="hostedFreeIds.includes(t.id)" class="scope-note">{{
-                t.note
+              <small v-if="t.id === '14'" class="scope-note">{{
+                dailyBottleNotice
               }}</small>
+              <small
+                v-else-if="hostedFreeIds.includes(t.id)"
+                class="scope-note"
+                >{{ t.note }}</small
+              >
               <small v-if="row.locks[t.id]" class="lock-note"
                 >未解锁 · {{ row.locks[t.id] }}</small
               >
@@ -282,6 +287,7 @@ import { spendTask } from "@/tasks/cycleProgress";
 import {
   allowed,
   costs,
+  dailyBottleNotice,
   defaults,
   eventIds,
   extraOptIns,

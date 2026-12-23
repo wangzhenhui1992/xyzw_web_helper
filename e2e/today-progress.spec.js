@@ -262,8 +262,8 @@ test("详情分开需处理和待确认，旧礼包不再告警，查看黑市�
   const drawer = page.locator(".n-drawer");
   await page.getByLabel("筛选角色").selectOption("需处理");
   await button("详情").click();
-  await expect(drawer.locator(".issues p")).toHaveCount(1);
-  await expect(drawer.locator(".issues")).toContainText("游戏邮箱");
+  await expect(drawer.locator(".issues p")).toHaveCount(0);
+  await expect(drawer).not.toContainText("游戏邮箱");
   await expect(drawer.locator(".review-actions p")).toHaveCount(1);
   await expect(drawer.locator(".review-actions")).toContainText("未购买");
   await expect(drawer).not.toContainText("200400");
@@ -278,9 +278,8 @@ test("详情分开需处理和待确认，旧礼包不再告警，查看黑市�
   await expect(drawer).toHaveCount(0);
   await button("执行记录").click();
   const logs = page.locator(".log");
-  await expect(logs.first().locator("summary")).toContainText(
-    "1 项需处理 · 1 项待确认",
-  );
+  await expect(logs.first().locator("summary")).toContainText("1 项需处理");
+  await expect(logs.first().locator("summary")).not.toContainText("待确认");
   await expect(logs.nth(1)).toContainText("200400");
   await expect(logs.last().locator("summary")).toContainText("本轮核对结束");
   await logs.last().locator("summary").click();
@@ -289,4 +288,86 @@ test("详情分开需处理和待确认，旧礼包不再告警，查看黑市�
   await page.reload();
   await page.getByLabel("筛选角色").selectOption("需处理");
   await expect(page.locator(".matrix tbody tr")).toHaveCount(0);
+});
+
+test("日常两项 BOSS 在同一行展示，可查看场次和单独挑战，篝火可定位到阵容设置", async ({
+  page,
+}) => {
+  const camp = {
+    status: "blocked",
+    note: "挑战 1/10 · 出战阵容 2 为空或未解锁，请检查游戏阵容或修改托管计划",
+    at: now - 1000,
+  };
+  const role = {
+    plan: {
+      ...defaults(true),
+      enabled: true,
+      tasks: ["14", "daily-boss", "club-boss", "camp-attack"],
+    },
+    view: {
+      day,
+      updated: now,
+      states: [],
+      clubBoss: 2,
+      passes: { "camp-attack": camp },
+    },
+    upcoming: { "daily-boss": now + 60000 },
+  };
+  const runs = [
+    {
+      start: now - 1000,
+      mode: "all",
+      status: "partial",
+      results: {
+        "daily-boss": {
+          status: "deferred",
+          battles: 1,
+          note: "战斗回执未确认",
+        },
+        "camp-attack": camp,
+      },
+    },
+  ];
+  await dashboard(page, role, runs);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const drawer = page.locator(".n-drawer");
+  const close = async () => {
+    await page.keyboard.press("Escape");
+    await expect(drawer).toHaveCount(0);
+  };
+  const row = page.locator(".matrix tbody tr").first();
+  for (const name of ["每日咸王", "俱乐部BOSS"]) {
+    await expect(button(name)).toBeVisible();
+    await expect(
+      row.getByRole("button", { name: `测试主号 ${name}` }),
+    ).toHaveCount(1);
+  }
+  await expect(button("测试主号 每日咸王")).toHaveText("1/3");
+  await expect(button("测试主号 俱乐部BOSS")).toHaveText("2/2");
+  await button("测试主号 每日咸王").click();
+  await expect(drawer).toContainText(/已核实 1\/3 场.*战斗回执未确认/);
+  await expect(drawer).toContainText("15:01");
+  await expect(drawer).not.toContainText("活动赛程");
+  await expect(button("同步进度").and(drawer.locator("button"))).toBeVisible();
+  await button("挑战咸王").click();
+  await expect(page.locator(".n-dialog")).toContainText("每天最多 3 场");
+  await button("取消").click();
+  await expect(page.locator(".n-dialog")).toHaveCount(0);
+  await close();
+  await button("测试主号 俱乐部BOSS").click();
+  await expect(drawer).toContainText("免费挑战 2/2 场");
+  await expect(button("挑战俱乐部BOSS")).toHaveCount(0);
+  await close();
+  await expect(button("测试主号 篝火营地挑战")).toHaveText("需处理");
+  await button("测试主号 篝火营地挑战").click();
+  await expect(drawer).toContainText("出战阵容 2 为空或未解锁");
+  await button("设置营地阵容").click();
+  await expect(
+    drawer.getByRole("checkbox", { name: "篝火营地挑战" }),
+  ).toBeChecked();
+  await expect(
+    drawer.locator("label").filter({
+      has: page.getByRole("checkbox", { name: "盐罐", exact: true }),
+    }),
+  ).toContainText(/自动启动.*持续收罐需单独开启/);
 });

@@ -1,5 +1,9 @@
 import { pickSupportedTeam, teamKey } from "../utils/apexPicks.js";
-import { getBattleDay, runCampChallenge } from "../utils/campChallenge.js";
+import {
+  CampFormationError,
+  getBattleDay,
+  runCampChallenge,
+} from "../utils/campChallenge.js";
 import {
   campSeasons,
   campWindow,
@@ -123,6 +127,12 @@ export async function campAttacks({
       },
     });
   } catch (error) {
+    if (error instanceof CampFormationError)
+      return outcome(
+        "blocked",
+        `${state.reason} · ${error.message}，请检查游戏阵容或修改托管计划`,
+        slot.end,
+      );
     if (!(error instanceof Closed)) throw error;
     if (pendingAttack || !state || now() >= slot.end)
       return pending("营地场次变化或挑战次数未确认");
