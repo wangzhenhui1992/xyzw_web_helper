@@ -1,4 +1,10 @@
-import { isDungeonOpen, merchantConfig } from "@/utils/dreamConstants";
+import { ensureDreamTeam } from "@/tasks/dreamSelection.js";
+import {
+  dreamSession,
+  isDungeonOpen,
+  merchantConfig,
+} from "@/utils/dreamConstants";
+import { runWithDailyTaskLock } from "../dailyTaskState.js";
 import { connectTask } from "./connectTask.js";
 
 /**
@@ -183,77 +189,83 @@ export function createTasksDungeon(deps) {
    * 一键梦境
    */
   const batchmengjing = async () => {
-    if (selectedTokens.value.length === 0) return;
+    const ids = [...new Set(selectedTokens.value)];
+    if (!ids.length || isRunning.value) return;
     isRunning.value = true;
     shouldStop.value = false;
 
-    selectedTokens.value.forEach((id) => {
-      tokenStatus.value[id] = "waiting";
-    });
-
-    const taskPromises = selectedTokens.value.map(async (tokenId) => {
-      if (shouldStop.value) return;
+    const select = async (tokenId) => {
+      const name = tokens.value.find((t) => t.id === tokenId)?.name ?? tokenId;
+      const log = (text, type) =>
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${name} · 梦境选将 · ${text}`,
+          type,
+        });
+      let ownsSlot = false;
+      let session;
       tokenStatus.value[tokenId] = "running";
-      const token = tokens.value.find((t) => t.id === tokenId);
       try {
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `=== 开始咸王梦境: ${token.name} ===`,
-          type: "info",
-        });
-        if (!(await connectTask(deps, tokenId, "dream"))) return;
-        if (shouldStop.value) return;
-        const mjbattleTeam = { 0: 107 };
-        const dayOfWeek = new Date().getDay();
-        if (
-          dayOfWeek === 0 ||
-          dayOfWeek === 1 ||
-          dayOfWeek === 3 ||
-          dayOfWeek === 4
-        ) {
-          await tokenStore.sendMessageWithPromise(
-            tokenId,
-            "dungeon_selecthero",
-            { battleTeam: mjbattleTeam },
-            5000,
+        await runWithDailyTaskLock(tokenId, async () => {
+          const role = await connectTask(deps, tokenId, "dream", {
+            onSlotChange(owned) {
+              ownsSlot = owned;
+            },
+          });
+          if (!role) return;
+          session = dreamSession(tokenStore, tokenId, () => !shouldStop.value);
+          session.check();
+          const result = await ensureDreamTeam({
+            role,
+            now: session.now,
+            write: session.write,
+            readRole: session.reread,
+          });
+          session.check();
+          const pending = result.status === "deferred";
+          const selected = result.status === "selected";
+          tokenStatus.value[tokenId] = selected
+            ? "completed"
+            : pending
+              ? "pending"
+              : "skipped";
+          log(
+            result.reason,
+            selected ? "success" : pending ? "warning" : "info",
           );
-          await new Promise((r) => setTimeout(r, 500));
-          tokenStatus.value[tokenId] = "completed";
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `=== ${token.name} 咸王梦境已完成 ===`,
-            type: "success",
-          });
-        } else {
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `=== ${token.name} 当前未在开放时间 ===`,
-            type: "error",
-          });
-        }
+        });
       } catch (error) {
-        console.error(error);
-        tokenStatus.value[tokenId] = "failed";
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `${token.name} 咸王梦境失败: ${error.message || "未知错误"}`,
-          type: "error",
-        });
+        tokenStatus.value[tokenId] = error.interrupted ? "stopped" : "failed";
+        log(
+          error.message || "选将失败",
+          error.interrupted ? "warning" : "error",
+        );
       } finally {
-        tokenStore.closeWebSocketConnection(tokenId);
-        releaseConnectionSlot();
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `${token.name} 连接已关闭  (队列: ${connectionQueue.active}/${batchSettings.maxActive})`,
-          type: "info",
-        });
+        if (ownsSlot) {
+          try {
+            if (!session || session.sameConnection())
+              tokenStore.closeWebSocketConnection(tokenId);
+          } finally {
+            releaseConnectionSlot();
+          }
+        }
       }
-    });
+    };
 
-    await Promise.all(taskPromises);
-    isRunning.value = false;
-    currentRunningTokenId.value = null;
-    message.success("批量梦境结束");
+    try {
+      await Promise.all(ids.map(select));
+      if (shouldStop.value) message.info("批量梦境选将已停止");
+      else if (
+        ids.some((id) =>
+          ["pending", "failed", "stopped"].includes(tokenStatus.value[id]),
+        )
+      )
+        message.warning("部分角色选将未确认，请查看日志");
+      else message.success("批量梦境选将结束");
+    } finally {
+      isRunning.value = false;
+      currentRunningTokenId.value = null;
+    }
   };
 
   /**

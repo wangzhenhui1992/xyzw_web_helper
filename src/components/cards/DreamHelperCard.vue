@@ -30,8 +30,14 @@
 
         <!-- 战斗模块 -->
         <div v-if="activeTab === 'battle'" class="tab-content">
-          <div class="team-info" v-if="teamHeroes.length > 0">
-            <div class="team-title">当前队伍</div>
+          <div class="team-info">
+            <div class="team-title">
+              {{
+                teamLocked
+                  ? "本期已选阵容"
+                  : "等级最高的 5 名咸将，同级优先红淬更多的。选定后本期无法更换。"
+              }}
+            </div>
             <div class="team-list">
               <div class="hero-item" v-for="hero in teamHeroes" :key="hero.id">
                 <div
@@ -41,6 +47,7 @@
                   {{ hero.name }}
                 </div>
                 <a-button
+                  v-if="teamLocked"
                   type="primary"
                   size="small"
                   :class="{ 'stop-btn': continuousBattles[hero.id] }"
@@ -52,10 +59,18 @@
             </div>
           </div>
           <div class="team-actions">
-            <a-button type="primary" size="small" @click="getDefaultTeam"
+            <a-button
+              type="primary"
+              size="small"
+              :disabled="isLoading"
+              @click="getDreamTeam(false)"
               >获取队伍</a-button
             >
-            <a-button type="primary" size="small" @click="selectDreamTeam"
+            <a-button
+              type="primary"
+              size="small"
+              :disabled="isLoading || teamLocked"
+              @click="getDreamTeam(true)"
               >选择阵容</a-button
             >
             <a-button type="primary" size="small" @click="stopAllBattles"
@@ -111,7 +126,7 @@
     <template #action>
       <a-button
         type="primary"
-        :disabled="isRunning"
+        :disabled="isRunning || isLoading"
         secondary
         size="small"
         block
@@ -125,13 +140,17 @@
 
 <script setup>
 import { useMessage } from "naive-ui";
-import { computed, ref } from "vue";
+import { computed, onScopeDispose, ref, watch } from "vue";
 import { useTokenStore } from "@/stores/tokenStore";
+import { dreamPreview, ensureDreamTeam } from "@/tasks/dreamSelection.js";
+import { runWithDailyTaskLock } from "@/utils/dailyTaskState.js";
 import {
+  dreamSession,
   goldItemsConfig,
   isDungeonOpen,
   merchantConfig,
 } from "@/utils/dreamConstants";
+import { HERO_DICT as heroData } from "@/utils/HeroList.js";
 import MyCard from "../Common/MyCard.vue";
 
 const tokenStore = useTokenStore();
@@ -145,7 +164,7 @@ const iconPath = computed(
 const isRunning = ref(false);
 const activeTab = ref("battle");
 const isLoading = ref(false);
-const hasDefaultInfo = ref(false);
+const teamLocked = ref(false);
 const teamHeroes = ref([]);
 const continuousBattles = ref({});
 
@@ -155,29 +174,19 @@ const levelId = ref(0);
 
 const merchantDataLoaded = ref(false);
 
-// 英雄数据映射
-const heroData = {
-  101: { name: "司马懿", type: "魏国" },
-  102: { name: "郭嘉", type: "魏国" },
-  103: { name: "关羽", type: "蜀国" },
-  104: { name: "诸葛亮", type: "蜀国" },
-  105: { name: "周瑜", type: "吴国" },
-  106: { name: "太史慈", type: "吴国" },
-  107: { name: "吕布", type: "群雄" },
-  108: { name: "华佗", type: "群雄" },
-  109: { name: "甄姬", type: "魏国" },
-  110: { name: "黄月英", type: "蜀国" },
-  111: { name: "孙策", type: "吴国" },
-  112: { name: "贾诩", type: "群雄" },
-  113: { name: "曹仁", type: "魏国" },
-  114: { name: "姜维", type: "蜀国" },
-  115: { name: "孙坚", type: "吴国" },
-  116: { name: "公孙瓒", type: "群雄" },
-  117: { name: "典韦", type: "魏国" },
-  118: { name: "赵云", type: "蜀国" },
-  119: { name: "大乔", type: "吴国" },
-  120: { name: "张角", type: "群雄" },
-};
+let revision = 0;
+function resetRole() {
+  revision++;
+  isLoading.value = false;
+  teamHeroes.value = [];
+  teamLocked.value = false;
+  continuousBattles.value = {};
+  merchantData.value = { 1: [], 2: [], 3: [] };
+  merchantDataLoaded.value = false;
+  levelId.value = 0;
+}
+watch(() => tokenStore.selectedToken?.id, resetRole, { flush: "sync" });
+onScopeDispose(resetRole);
 
 // 延迟函数
 function delay(seconds) {
@@ -195,139 +204,47 @@ function getTypeColor(type) {
   return colorMap[type] || "#8b5cf6";
 }
 
-// 提取默认队伍信息
-function extractDefaultInfoFromResponse(response) {
-  try {
-    if (!response || !response.presetTeamInfo.presetTeamInfo) {
-      return false;
-    }
-
-    const useTeamId = response.presetTeamInfo.useTeamId.toString();
-    const battleTeam =
-      response.presetTeamInfo.presetTeamInfo[useTeamId].teamInfo;
-    teamHeroes.value = [];
-
-    for (let i = 0; i < 5; i++) {
-      const heroKey = i.toString();
-      if (battleTeam[heroKey]) {
-        const heroInfo = battleTeam[heroKey];
-        const heroId = heroInfo.heroId || heroInfo;
-        if (heroId !== 0 && heroData[heroId]) {
-          teamHeroes.value.push({
-            id: heroId,
-            name: heroData[heroId].name,
-            type: heroData[heroId].type,
-            position: i,
-          });
-        }
-      }
-    }
-
-    hasDefaultInfo.value = true;
-    return true;
-  } catch (error) {
-    console.error("提取默认信息出错:", error);
-    return false;
-  }
-}
-
-// 获取默认队伍信息
-async function getDefaultTeam() {
-  if (!isDungeonOpen()) {
-    message.warning("当前不是梦境开放时间（周三/周四/周日/周一）");
+// Preview never locks a roster. An explicit selection always ranks a fresh read.
+async function getDreamTeam(select) {
+  if (isLoading.value) return;
+  const tokenId = tokenStore.selectedToken?.id;
+  if (!tokenId) {
+    message.warning("请先选择角色");
     return;
   }
-
-  if (!tokenStore.selectedToken) {
-    message.warning("请先选择Token");
-    return;
-  }
-
+  const snapshot = revision;
+  const session = dreamSession(
+    tokenStore,
+    tokenId,
+    () => revision === snapshot,
+  );
   isLoading.value = true;
-  const tokenId = tokenStore.selectedToken.id;
-
   try {
-    const roleInfo = await tokenStore.sendMessageWithPromise(
-      tokenId,
-      "presetteam_getinfo",
-      {},
-      15000,
-    );
-
-    if (roleInfo) {
-      const extracted = extractDefaultInfoFromResponse(roleInfo);
-      if (extracted) {
-        message.success("队伍信息获取成功");
-      } else {
-        message.error("无法提取队伍数据");
-      }
-    }
+    const result = await runWithDailyTaskLock(tokenId, async () => {
+      const role = await session.readRole();
+      if (!select) return dreamPreview(role, session.now());
+      return ensureDreamTeam({
+        role,
+        now: session.now,
+        write: session.write,
+        readRole: session.reread,
+      });
+    });
+    session.check();
+    teamLocked.value = result.status !== "ready" && result.ids.length > 0;
+    teamHeroes.value = result.ids.map((id) => ({
+      id,
+      name: heroData[id]?.name ?? `咸将 ${id}`,
+      type: heroData[id]?.type,
+    }));
+    if (result.status === "selected") message.success(result.reason);
+    else if (result.status === "deferred") message.warning(result.reason);
+    else message.info(result.reason);
   } catch (error) {
-    message.error(`获取默认队伍信息出错: ${error.message}`);
+    if (revision !== snapshot) return;
+    message.error(error.message || "梦境阵容读取失败");
   } finally {
-    isLoading.value = false;
-  }
-}
-
-// 选择梦境阵容
-async function selectDreamTeam() {
-  if (!isDungeonOpen()) {
-    message.warning("当前不是梦境开放时间（周三/周四/周日/周一）");
-    return;
-  }
-
-  if (!tokenStore.selectedToken) {
-    message.warning("请先选择Token");
-    return;
-  }
-
-  if (!hasDefaultInfo.value) {
-    const success = await getDefaultTeam();
-    if (!success) {
-      message.warning("请先获取默认队伍");
-      return;
-    }
-  }
-
-  isLoading.value = true;
-  const tokenId = tokenStore.selectedToken.id;
-
-  try {
-    // 构造战斗队伍数据
-    const battleTeam = {};
-    let hasHero = false;
-
-    for (let i = 0; i < 5; i++) {
-      const hero = teamHeroes.value.find((h) => h.position === i);
-      if (hero) {
-        battleTeam[i.toString()] = hero.id;
-        hasHero = true;
-      } else {
-        battleTeam[i.toString()] = 0;
-      }
-    }
-
-    if (!hasHero) {
-      message.warning("队伍中没有英雄");
-      return;
-    }
-
-    const response = await tokenStore.sendMessageWithPromise(
-      tokenId,
-      "dungeon_selecthero",
-      {
-        battleTeam,
-      },
-      15000,
-    );
-
-    if (response) {
-      message.success("梦境阵容选择成功");
-    }
-  } catch (error) {
-    message.error(`选择梦境阵容出错: ${error.message}`);
-  } finally {
-    isLoading.value = false;
+    if (revision === snapshot) isLoading.value = false;
   }
 }
 
@@ -454,41 +371,6 @@ function isGoldItem(merchantId, index) {
   return (
     goldItemsConfig[merchantId] && goldItemsConfig[merchantId].includes(index)
   );
-}
-
-// 获取角色信息（包含商品列表）
-async function getRoleInfo() {
-  if (!tokenStore.selectedToken) {
-    return;
-  }
-
-  const tokenId = tokenStore.selectedToken.id;
-
-  try {
-    const response = await tokenStore.sendMessageWithPromise(
-      tokenId,
-      "role_getroleinfo",
-      {},
-      15000,
-    );
-
-    if (response && response && response.role) {
-      // 获取商品列表
-      if (response.role.dungeon && response.role.dungeon.merchant) {
-        merchantData.value = response.role.dungeon.merchant;
-      }
-
-      // 获取关卡ID
-      if (response.role.levelId) {
-        levelId.value = response.role.levelId;
-      }
-
-      return { merchantData: merchantData.value, levelId: levelId.value };
-    }
-  } catch (error) {
-    console.error("获取角色信息失败:", error);
-    throw error;
-  }
 }
 
 // 购买商品
@@ -619,59 +501,49 @@ async function buyAllGoldFishItems() {
   isRunning.value = false;
 }
 
-// 获取商品列表（包含自动获取阵容）
+// The shop is a read-only entry point until the user explicitly buys.
 async function refreshMerchantList() {
   if (!isDungeonOpen()) {
     message.warning("当前不是梦境开放时间（周三/周四/周日/周一）");
     return;
   }
-
-  if (!tokenStore.selectedToken) {
-    message.warning("请先选择Token");
+  const tokenId = tokenStore.selectedToken?.id;
+  if (!tokenId) {
+    message.warning("请先选择角色");
     return;
   }
-
+  const snapshot = revision;
+  const session = dreamSession(
+    tokenStore,
+    tokenId,
+    () => revision === snapshot,
+  );
   try {
-    message.info("开始自动获取商品列表流程...");
-
-    // 第一步：获取默认队伍信息
-    await getDefaultTeam();
-
-    // 第二步：选择梦境阵容
-    await selectDreamTeam();
-
-    // 第三步：获取商品列表
-    await getRoleInfo();
-    merchantDataLoaded.value = true;
-
-    message.success("商品列表获取完成");
+    const role = await session.readRole();
+    session.check();
+    const merchant =
+      dreamPreview(role, session.now()).status === "existing"
+        ? role.dungeon.merchant
+        : null;
+    merchantData.value = { 1: [], 2: [], 3: [], ...merchant };
+    merchantDataLoaded.value = !!merchant;
+    levelId.value = merchant ? (role.levelId ?? 0) : 0;
+    if (merchant) message.success("商品列表获取完成");
+    else message.info("本期暂无梦境商品");
   } catch (error) {
-    message.error(`获取商品列表失败: ${error.message}`);
+    if (revision === snapshot)
+      message.error(`获取商品列表失败 · ${error.message}`);
   }
 }
 
 // 启动梦境助手
 const startDreamHelper = async () => {
-  if (!tokenStore.selectedToken) {
-    message.warning("请先选择Token");
-    return;
-  }
-  if (!isDungeonOpen()) {
-    message.warning("当前不是梦境开放时间（周三/周四/周日/周一）");
-    return;
-  }
-
   isRunning.value = true;
-  message.info("梦境助手运行中");
-
-  // 这里可以根据需要实现自动运行逻辑
-  // 例如：自动获取队伍 -> 选择阵容 -> 开始连续战斗 -> 购买商品
-
-  // 暂时先简单实现，获取队伍信息
-  await getDefaultTeam();
-
-  isRunning.value = false;
-  message.success("梦境助手运行完毕");
+  try {
+    await getDreamTeam(false);
+  } finally {
+    isRunning.value = false;
+  }
 };
 </script>
 

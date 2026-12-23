@@ -22,6 +22,7 @@ import {
 } from "./contests.js";
 import { peachRewards, summarizeCamp, weeklyPass } from "./cycles.js";
 import { boxBatch, catalogOffer, chestName, chestStock } from "./dailySpend.js";
+import { dreamMembers } from "./dreamSelection.js";
 import { runEvoTower } from "./evoTower.js";
 import { runFreeDaily } from "./freeDaily.js";
 import { runMoreEvents } from "./moreEvents.js";
@@ -117,6 +118,9 @@ export function getIdentity(role) {
 function snapshot(role, config, raw, now) {
   const daily = role.dailyTask;
   const locks = taskLocks(role, raw);
+  const dream = locks.dream
+    ? null
+    : dreamSelectionSkipReason(role, config, now);
   const states = locks.points ? [] : getDailyTaskStates(role, config);
   const rewards = (weekly) => {
     const tiers = weekly ? config.weeklyRewards : config.dailyRewards;
@@ -148,7 +152,13 @@ function snapshot(role, config, raw, now) {
     daily: locks.points ? null : rewards(false),
     weekly: locks["weekly-points"] ? null : rewards(true),
     deepSea: locks["deep-sea"] ? null : getDeepSeaState(role, now),
-    dream: locks.dream ? null : dreamSelectionSkipReason(role, config, now),
+    dream,
+    ...(dream === "本期已选将" && {
+      dreamTeam: {
+        ids: dreamMembers(role.dungeon).map((m) => m.heroId),
+        floor: role.dungeon.id ?? role.dungeon.levelId,
+      },
+    }),
     passes: {},
   };
 }

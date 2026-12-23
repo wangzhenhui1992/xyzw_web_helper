@@ -2940,3 +2940,71 @@ test("历史 market-first 同样只买青铜箱，实扣金额不符不计成功
   assert.equal(results[12].verifySpend, true);
   assert.equal(f.count("store_buy"), 1);
 });
+
+test("托管梦境只在授权和解锁后选将，跨周保留阵容，概览与领奖只读梦境", async () => {
+  const { raw, session, run, role, count } = fixture();
+  Object.assign(raw.ConstantConf, { dreamTime: 172800, dreamUnlock: [3, 7] });
+  role.dungeon = { beginTime: 0 };
+  role.heroes = Object.fromEntries(
+    [101, 102, 103, 104, 105, 106].map((heroId) => [
+      heroId,
+      { heroId, level: heroId },
+    ]),
+  );
+  const plan = {
+    ...defaults(true),
+    enabled: true,
+    tasks: ["dream-team", "points"],
+  };
+  const send = session.send;
+  session.send = async (cmd, data) => {
+    if (cmd === "dungeon_selecthero") {
+      assert.deepEqual(data.battleTeam, {
+        0: 106,
+        1: 105,
+        2: 104,
+        3: 103,
+        4: 102,
+      });
+      role.dungeon = {
+        beginTime: dayStart - 86400,
+        id: 21,
+        battleTeam: Object.fromEntries(
+          Object.entries(data.battleTeam).map(([slot, heroId]) => [
+            slot,
+            { heroId, hp: 5 },
+          ]),
+        ),
+      };
+    }
+    const result = await send(cmd, data);
+    return cmd === "fight_startdungeon" ? { isWin: false } : result;
+  };
+  for (const mode of ["sync", "weekly-sync", "overview-sync", "rewards"]) {
+    const { view } = await run({ plan, mode, hosted: true });
+    assert.equal(view.dream, "");
+    assert.equal(view.dreamTeam, undefined);
+  }
+  const scheduled = {
+    scheduled: true,
+    plan,
+    slots: [{ id: "dream-team", until: morning + 100000 }],
+  };
+  await run({ ...scheduled, plan: { ...plan, tasks: ["points"] } });
+  role.levelId = 1000;
+  await run(scheduled);
+  assert.equal(count("dungeon_selecthero"), 0);
+  assert.equal(count("fight_startdungeon"), 0);
+  role.levelId = 1001;
+  const { view } = await run(scheduled);
+  assert.equal(view.dream, "本期已选将");
+  assert.deepEqual(view.dreamTeam, {
+    ids: [106, 105, 104, 103, 102],
+    floor: 21,
+  });
+  role.heroes[101].level = 8000;
+  await run({ plan, hosted: true, mode: "dream-team" });
+  assert.equal(count("dungeon_selecthero"), 1);
+  assert.equal(count("fight_startdungeon"), 2);
+  assert.equal(count("dungeon_buymerchant"), 0);
+});

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import * as plan from "../src/tasks/plan.js";
 import * as results from "../src/tasks/results.js";
 import * as unlocks from "../src/tasks/unlocks.js";
+import * as heroes from "../src/utils/HeroList.js";
 import { loadModule } from "./helpers/loadModule.js";
 
 const { taskReview, cycleColumns, cycleCell, canRunCycle } = await loadModule(
@@ -10,6 +11,7 @@ const { taskReview, cycleColumns, cycleCell, canRunCycle } = await loadModule(
   {
     "@/tasks/catalog": { cycleWindow: () => ({}) },
     "@/tasks/plan": plan,
+    "@/utils/HeroList.js": heroes,
     "./results.js": results,
     "@/tasks/unlocks.js": unlocks,
   },
@@ -329,4 +331,25 @@ test("旧首格位置提醒归档，不能用每日积分消除库存或扣款�
     { states: [7, 12].map((condition) => ({ condition, status: "claimed" })) },
   );
   assert.deepEqual(Object.keys(row.issues), ["7", "12"]);
+});
+
+test("梦境列使用独立推进权限，展示已选人数、阵容和层数", () => {
+  const column = cycleColumns.find((c) => c.id === "dream");
+  assert.equal(column.readOnly, false);
+  assert.equal(column.actionId, "dream-team");
+  const row = progress([], {
+    dream: "",
+    plan: { ...plan.defaults(), tasks: ["dream-team"] },
+  });
+  assert.equal(cycleCell(row, column, now).label, "待选将");
+  row.view.dream = "本期已选将";
+  row.view.dreamTeam = { ids: [107, 108, 109, 110, 111], floor: 9 };
+  const selected = cycleCell(row, column, now);
+  assert.equal(selected.enabled, true);
+  assert.match(
+    selected.tip,
+    /已选 5 人.*第 9 层.*吕布、华佗、甄姬、黄月英、孙策/,
+  );
+  row.plan.tasks = [];
+  assert.equal(cycleCell(row, column, now).enabled, false);
 });

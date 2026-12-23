@@ -14,11 +14,13 @@
       {{ fullTime(row) }}
     </p>
     <p
-      v-if="row.schedule && !column.readOnly && allowed(row.plan, column.id)"
+      v-if="
+        row.schedule && !column.readOnly && allowed(row.plan, column.actionId)
+      "
       class="muted"
     >
       {{ column.tower ? "领奖 · 下次检查" : "下次检查" }} · 北京时间
-      {{ row.schedule.byTask[column.id] || "待官方赛程或后台排程" }}
+      {{ row.schedule.byTask[column.actionId] || "待官方赛程或后台排程" }}
     </p>
     <p
       v-if="
@@ -68,14 +70,21 @@
         </button>
         <template v-if="!column.readOnly && !cell.locked">
           <button
-            v-if="cell.enabled"
+            v-if="
+              cell.enabled &&
+              !(column.id === 'dream' && row.view?.dream === '今天未开放')
+            "
             class="btn primary"
             :disabled="blocked"
-            @click="emit('run', [row], column.id)"
+            @click="emit('run', [row], column.actionId)"
           >
             {{ action }}
           </button>
-          <button v-else class="btn primary" @click="emit('plan')">
+          <button
+            v-else-if="!cell.enabled"
+            class="btn primary"
+            @click="emit('plan')"
+          >
             {{ column.tower ? "设置领奖" : "未启用 · 设置" }}
           </button>
           <template
@@ -236,6 +245,7 @@ const action = computed(
       "camp-attack": "挑战营地",
       "apex-guess": "盐山竞猜",
       "deep-sea": "免费扫荡",
+      dream: props.row.view?.dream === "本期已选将" ? "推进一轮" : "选将并推进",
     })[props.column.id] ?? "核对并补领",
 );
 const stamp = computed(() => {

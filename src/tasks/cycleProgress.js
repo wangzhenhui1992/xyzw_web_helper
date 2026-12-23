@@ -8,6 +8,7 @@ import {
   weekStart,
 } from "@/tasks/plan";
 import { canRun } from "@/tasks/unlocks.js";
+import { HERO_DICT } from "@/utils/HeroList.js";
 import { batchThrottle, reviewResult } from "./results.js";
 export const spendTask = {
   recruit: "4",
@@ -33,11 +34,6 @@ const shortNames = {
   "salt-cup": "盐杯",
 };
 const readOnly = {
-  dream: {
-    name: "咸王梦境",
-    code: "B24",
-    note: "周三、周日开放，每期 48 小时。请先在游戏中选将，再单独授权托管用已选阵容推关。",
-  },
   "salt-cup": {
     name: "盐杯竞猜",
     code: "C18",
@@ -70,12 +66,15 @@ export const cycleColumns = [
   ...eventColumns,
 ].map((id) => {
   const tower = towers[id];
+  const actionId = id === "dream" ? "dream-team" : id;
   return {
-    id,
     short: shortNames[id],
     weekly: weekColumns.includes(id),
     readOnly: !!readOnly[id],
-    ...(readOnly[id] ?? extras.find((t) => t.id === id)),
+    ...(readOnly[id] ?? extras.find((t) => t.id === actionId)),
+    id,
+    actionId,
+    ...(id === "dream" && { name: "咸王梦境" }),
     ...(tower && { tower, name: tower.name }),
   };
 });
@@ -232,6 +231,26 @@ function state(row, id, now) {
   const view = weekColumns.includes(id) ? row.weekView : row.view;
   if (id === "dream") {
     const hero = row.view?.dream;
+    const team = row.view?.dreamTeam;
+    if (hero === "本期已选将" && team?.ids?.length) {
+      const floor =
+        team.floor > 200
+          ? "已通关"
+          : team.floor > 0
+            ? `第 ${team.floor} 层`
+            : "";
+      return {
+        label: `已选 ${team.ids.length} 人`,
+        short: `已选${team.ids.length}人`,
+        tone: "good",
+        note: [
+          floor,
+          team.ids.map((id) => HERO_DICT[id]?.name ?? `#${id}`).join("、"),
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      };
+    }
     return {
       label: hero === "" ? "待选将" : hero || "待同步",
       tone: hero === "本期已选将" ? "good" : "",
@@ -299,8 +318,8 @@ const captions = {
   可挑战: "可战",
 };
 export function cycleCell(row, column, now) {
-  const { id } = column;
-  const reason = row.locks?.[id];
+  const { id, actionId = id } = column;
+  const reason = row.locks?.[id] || row.locks?.[actionId];
   if (reason)
     return {
       locked: true,
@@ -328,7 +347,7 @@ export function cycleCell(row, column, now) {
     if (id === "camp-attack" || id === "apex-guess")
       short = item.note?.match(/(?:挑战|已猜)\s*(\d+\/\d+)/)?.[1] ?? short;
   }
-  const enabled = canRunCycle(row, id);
+  const enabled = canRunCycle(row, actionId);
   const tower = column.tower && item?.tower;
   if (tower) {
     short = `${tower.cleared}层`;
@@ -337,8 +356,10 @@ export function cycleCell(row, column, now) {
       value.label = "可领取";
     }
   }
-  const issue = row.issues[id] || row.issues[column.tower?.challenge];
-  if (issue && (value.tone === "warn" || value.available)) {
+  const issue = row.issues[actionId] || row.issues[column.tower?.challenge];
+  if (issue && id === "dream" && value.tone === "good") {
+    value.note = [value.note, issue.note].filter(Boolean).join(" · ");
+  } else if (issue && (value.tone === "warn" || value.available)) {
     value.note = [value.note, `上次操作待确认 · ${issue.note}`]
       .filter(Boolean)
       .join(" · ");
@@ -368,7 +389,7 @@ export function cycleCell(row, column, now) {
         ? "只读核对"
         : !enabled
           ? "未启用 · 设置"
-          : participation.includes(id)
+          : participation.includes(actionId)
             ? row.managed
               ? "已启用"
               : "手动执行"

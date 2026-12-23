@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runFreeDaily } from "../src/tasks/freeDaily.js";
+import { dreamSelectionSkipReason } from "../src/utils/dailyTaskState.js";
 
 const day = Date.parse("2026-12-23T00:00:00+08:00") / 1000; // 周三
 const fish = "artifact:normal:lottery:time";
@@ -9,6 +10,7 @@ function fixture() {
   const now = day + 3600;
   const role = {
     roleId: 88,
+    levelId: 1001,
     dailyTask: { dailyTime: day, complete: {} },
     legionId: 123,
     statistics: {},
@@ -418,7 +420,7 @@ test("大冲关任一题答案冲突或选项变化时整场不答，不依赖�
   }
 });
 
-test("梦境只使用本期已选将，不买商品不代锁阵，首败停止", async () => {
+test("梦境不足五人不锁阵，保留本期已有单将，首败停止", async () => {
   const { ctx, role, calls, run } = fixture();
   role.dungeon.beginTime = day - 86400;
   await run("dream-team");
@@ -429,6 +431,97 @@ test("梦境只使用本期已选将，不买商品不代锁阵，首败停止",
   assert.deepEqual(calls, [
     ["fight_startdungeon", { heroId: 107, battleVersion: 55 }],
   ]);
+});
+
+function dreamFixture() {
+  const f = fixture();
+  f.role.heroes = Object.fromEntries(
+    [101, 102, 103, 104, 105, 106].map((heroId) => [
+      heroId,
+      { heroId, level: heroId },
+    ]),
+  );
+  f.role.dungeon = {
+    beginTime: day - 86400,
+    battleTeam: { 0: { heroId: 107, hp: 50 } },
+    id: 14,
+  };
+  f.ctx.effect = (cmd, { battleTeam }) => {
+    if (cmd === "dungeon_selecthero") {
+      f.role.dungeon = {
+        beginTime: day,
+        id: 1,
+        battleTeam: Object.fromEntries(
+          Object.entries(battleTeam).map(([k, heroId]) => [
+            k,
+            { heroId, hp: 55 },
+          ]),
+        ),
+      };
+    } else return { isWin: false };
+  };
+  return f;
+}
+
+test("新一期梦境只提交排名前五，回读一致才开战，重做不重新选将", async () => {
+  const { run, calls, role } = dreamFixture();
+  assert.equal((await run("dream-team")).status, "completed");
+  assert.deepEqual(calls, [
+    [
+      "dungeon_selecthero",
+      { battleTeam: { 0: 106, 1: 105, 2: 104, 3: 103, 4: 102 } },
+    ],
+    ["fight_startdungeon", { heroId: 106, battleVersion: 55 }],
+  ]);
+  role.dungeon.battleTeam[0].hp = 0;
+  await run("dream-team");
+  assert.deepEqual(calls.slice(2), [
+    ["fight_startdungeon", { heroId: 105, battleVersion: 55 }],
+  ]);
+  for (const hero of Object.values(role.dungeon.battleTeam)) hero.hp = 0;
+  assert.equal((await run("dream-team")).status, "skipped");
+  assert.equal(calls.length, 3);
+});
+
+test("梦境选将回读缺位、错人或跨期时不战斗也不重试", async () => {
+  for (const change of [
+    (d) => delete d.battleTeam[4],
+    (d) => (d.battleTeam[0].heroId = 107),
+    (d) => (d.beginTime = day - 86400),
+  ]) {
+    const { ctx, role, run, calls } = dreamFixture();
+    const effect = ctx.effect;
+    ctx.effect = (...args) => {
+      effect(...args);
+      change(role.dungeon);
+    };
+    assert.equal((await run("dream-team")).status, "deferred");
+    assert.equal(calls.length, 1);
+  }
+});
+
+test("梦境已选冲突只回读，不覆盖他处提交的不同阵容", async () => {
+  const { ctx, role, run, calls } = dreamFixture();
+  ctx.effect = () => {
+    role.dungeon.beginTime = day;
+    throw Object.assign(new Error("本期已选将"), { gameCode: 2600040 });
+  };
+  assert.equal((await run("dream-team")).status, "skipped");
+  assert.equal(calls.length, 1);
+});
+
+test("梦境选将后按实服 id 逐层核实，当轮最多 8 层", async () => {
+  const { ctx, role, run, calls } = dreamFixture();
+  const effect = ctx.effect;
+  ctx.effect = (cmd, p) => {
+    if (cmd === "dungeon_selecthero") return effect(cmd, p);
+    role.dungeon.id++;
+    return { isWin: true };
+  };
+  assert.match((await run("dream-team")).reason, /8 层/);
+  assert.equal(calls.length, 9);
+  assert.match((await run("dream-team")).reason, /2 层/);
+  assert.equal(calls.length, 11);
 });
 
 test("挑战次数未能可靠区分时不发起灯神战斗或替换为扫荡", async () => {
@@ -550,4 +643,51 @@ test("答题回包与本轮日期不符时立即停止", async () => {
   });
   assert.equal((await run("study")).status, "deferred");
   assert.equal(calls.length, 1);
+});
+
+test("梦境拒绝未解锁、过期、跨号及血量不明的阵容", async () => {
+  for (const setup of [
+    (role) => (role.levelId = 1000),
+    (role) => (role.isNewBee = true),
+    (role) => (role.dungeon.beginTime = day + 86400),
+    (role) => delete role.roleId,
+    (role) => (role.dailyTask.dailyTime = day - 86400),
+  ]) {
+    const { role, calls, run } = dreamFixture();
+    setup(role);
+    await run("dream-team");
+    assert.equal(calls.length, 0);
+  }
+  for (const change of [
+    (role) => (role.roleId = 89),
+    (role) => delete role.dungeon.battleTeam[0].hp,
+    (role) => (role.dungeon.battleTeam[0].heroId = 105),
+  ]) {
+    const { ctx, role, calls, run } = dreamFixture();
+    ctx.readRole = async () => {
+      change(role);
+      return role;
+    };
+    assert.equal((await run("dream-team")).status, "deferred");
+    assert.equal(calls.length, 1);
+  }
+});
+
+test("梦境未开放日无需入场数据，开放日必须有当日服务器时钟", () => {
+  const config = { dreamTime: 172800, dreamUnlock: [3, 7] };
+  assert.equal(
+    dreamSelectionSkipReason(
+      { dailyTask: { dailyTime: day - 86400 } },
+      config,
+      undefined,
+    ),
+    "今天未开放",
+  );
+  const role = { dailyTask: { dailyTime: day }, dungeon: { beginTime: 0 } };
+  assert.equal(dreamSelectionSkipReason(role, config, undefined), null);
+  assert.equal(
+    dreamSelectionSkipReason(role, config, (day + 86400) * 1000),
+    null,
+  );
+  assert.equal(dreamSelectionSkipReason(role, config, day * 1000), "");
 });

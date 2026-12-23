@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import * as dreamSelection from "../src/tasks/dreamSelection.js";
 import { taskLocks } from "../src/tasks/unlocks.js";
 import * as stateHelpers from "../src/utils/dailyTaskState.js";
+import { dreamSession } from "../src/utils/dreamConstants.js";
 import { loadAutoGuess } from "./helpers/apexAutoGuess.js";
 import { loadModule } from "./helpers/loadModule.js";
 
 const accountSettings = new Map();
 const runnerDependencies = {
   "@/tasks/unlocks.js": { taskLocks },
+  "@/tasks/dreamSelection.js": dreamSelection,
+  "@/utils/dreamConstants": { dreamSession },
   "@/utils/campChallenge.js": {
     CAMP_DEFAULTS: { campEnable: false },
     runCampChallenge: async ({ send, settings, tokenId, shouldStop, log }) => {
@@ -121,8 +125,13 @@ function fixture(progress = {}) {
     items: { 1021: { quantity: 9 } },
     dungeon: { beginTime: 1700000000 },
   };
+  const client = {
+    get serverTime() {
+      return role.dailyTask.dailyTime * 1000;
+    },
+  };
   const store = {
-    getWebSocketClient: () => ({ serverTime: role.dailyTask.dailyTime * 1000 }),
+    getWebSocketClient: () => client,
     gameTokens: [{ id: "account-a", name: "Test account" }],
     getWebSocketStatus: () => (connected ? "connected" : "disconnected"),
     async sendGetRoleInfo() {
@@ -964,6 +973,78 @@ test("free gacha checks the configured weekday and the latest free-use stamp", a
   }
 });
 
+function dreamFixture() {
+  const f = fixture();
+  f.role.roleId = 813;
+  f.role.dailyTask.dailyTime = Date.parse("2023-11-15T00:00:00+08:00") / 1000;
+  f.role.dungeon.beginTime = 0;
+  f.role.heroes = {
+    101: { level: 100 },
+    102: { level: 200 },
+    103: { level: 200, equipment: { 1: { quenches: [{ colorId: 6 }] } } },
+    104: { level: 300 },
+    105: { level: 400 },
+    106: { level: 500 },
+  };
+  return f;
+}
+
+function confirmSelection(role, team) {
+  role.dungeon = {
+    beginTime: role.dailyTask.dailyTime,
+    id: 1,
+    battleTeam: Object.fromEntries(
+      Object.entries(team).map(([key, heroId]) => [key, { heroId, hp: 100 }]),
+    ),
+  };
+}
+
+test("梦境按当前角色等级和红淬选满五人，回读成功后不再提交", async () => {
+  const f = dreamFixture();
+  const send = f.store.sendMessageWithPromise;
+  f.store.sendMessageWithPromise = async (id, cmd, params) => {
+    const response = await send(id, cmd, params);
+    if (cmd === "dungeon_selecthero")
+      confirmSelection(f.role, params.battleTeam);
+    return response;
+  };
+  for (let i = 0; i < 2; i++) {
+    const result = await f.runner().run("account-a", {}, settings);
+    assert.equal(result.incomplete, 0);
+  }
+  const selections = f.calls.filter((c) => c.cmd === "dungeon_selecthero");
+  assert.equal(selections.length, 1);
+  assert.deepEqual(structuredClone(selections[0].params.battleTeam), {
+    0: 106,
+    1: 105,
+    2: 104,
+    3: 103,
+    4: 102,
+  });
+  assert.equal(
+    f.calls[f.calls.indexOf(selections[0]) + 1].cmd,
+    "role_getroleinfo",
+  );
+  assert.ok(!f.calls.some(({ cmd }) => cmd === "fight_startdungeon"));
+});
+
+test("梦境不足五人不提交，回读未确认时不记选将完成", async () => {
+  for (const missing of [true, false]) {
+    const f = dreamFixture();
+    if (missing) {
+      delete f.role.heroes[101];
+      delete f.role.heroes[102];
+    }
+    const result = await f.runner().run("account-a", {}, settings);
+    assert.equal(
+      f.calls.filter((c) => c.cmd === "dungeon_selecthero").length,
+      missing ? 0 : 1,
+    );
+    assert.equal(result.deferred, 1);
+    assert.equal(result.incomplete, 1);
+  }
+});
+
 test("dream selects once per open period, including the Sunday to Monday window", async () => {
   for (const [day, begin, expected] of [
     ["2026-12-07", "2026-12-06", 0],
@@ -971,7 +1052,7 @@ test("dream selects once per open period, including the Sunday to Monday window"
     ["2026-12-08", "2026-12-03", 0],
     ["2026-12-07", null, 0],
   ]) {
-    const f = fixture();
+    const f = dreamFixture();
     f.role.dailyTask.dailyTime = Date.parse(`${day}T00:00:00+08:00`) / 1000;
     f.role.dungeon.beginTime =
       begin && Date.parse(`${begin}T12:00:00+08:00`) / 1000;
@@ -985,12 +1066,13 @@ test("dream selects once per open period, including the Sunday to Monday window"
 });
 
 test("dream reports a server-confirmed selection race as skipped", async () => {
-  const f = fixture();
-  f.role.dungeon.beginTime = 0;
+  const f = dreamFixture();
   const send = f.store.sendMessageWithPromise;
   f.store.sendMessageWithPromise = async (...args) => {
-    if (args[1] === "dungeon_selecthero")
+    if (args[1] === "dungeon_selecthero") {
+      confirmSelection(f.role, { 0: 107 });
       throw new Error("服务器错误: 2600040 - 未知错误");
+    }
     return send(...args);
   };
   const logs = [];

@@ -319,30 +319,36 @@ export function clubSignInStatus(role) {
 }
 
 export function dreamSelectionSkipReason(role, config, serverTime) {
+  const day = role?.dailyTask?.dailyTime;
   const days = config.dreamTime / 86400;
   if (
+    !Number.isSafeInteger(day) ||
+    day <= 0 ||
     !validWeekdays(config.dreamUnlock) ||
+    !config.dreamUnlock.length ||
     !Number.isSafeInteger(config.dreamTime) ||
     !Number.isInteger(days) ||
     days < 1 ||
     days > 7
   )
     return null;
-  const weekday = serverWeekday(role.dailyTask.dailyTime);
-  if (!config.dreamUnlock.some((start) => (weekday - start + 7) % 7 < days))
-    return "今天未开放";
+  const weekday = serverWeekday(day);
+  const offset = Math.min(
+    ...config.dreamUnlock.map((start) => (weekday - start + 7) % 7),
+  );
+  if (offset >= days) return "今天未开放";
   const begin = role.dungeon?.beginTime;
   if (
+    !Number.isFinite(serverTime) ||
+    serverTime < day * 1000 ||
+    serverTime >= (day + 86400) * 1000 ||
     !Number.isSafeInteger(begin) ||
     begin < 0 ||
-    !Number.isFinite(serverTime) ||
-    serverTime <= 0 ||
     begin * 1000 > serverTime
   )
     return null;
-  return serverTime - begin * 1000 < config.dreamTime * 1000
-    ? "本期已选将"
-    : "";
+  // An entry late on Monday belongs to Sunday's period, even on Wednesday morning.
+  return begin >= day - offset * 86400 ? "本期已选将" : "";
 }
 
 /**

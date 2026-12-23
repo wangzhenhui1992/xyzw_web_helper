@@ -1,6 +1,6 @@
 # 周期奖励协议与状态
 
-本页记录[后台托管](../guides/automation.md)和[独立周期任务](../guides/periodic-tasks.md)使用的命令、状态字段和验证边界。新增协议的开发流程见[游戏功能开发指导](../development/feature-protocol-dev-guide.md)。本轮以仓库代码、本地配置快照与合成回执核对，没有向真实账号发送游戏命令。
+本页记录[后台托管](../guides/automation.md)和[独立周期任务](../guides/periodic-tasks.md)使用的命令、状态字段和验证边界。新增协议的开发流程见[游戏功能开发指导](../development/feature-protocol-dev-guide.md)。除注明实服核对的部分，其余规则依据仓库代码、本地配置快照与合成回执核对。
 
 ## 统一进度与领奖校验
 
@@ -54,11 +54,19 @@
 | 挂机和盐罐 | 免费加钟后核对可用助力槽减少，持续收取要求 `hangUp.lastTime` 推进。自动占罐另授权，仅在 `bottleHelpers.helperStopTime` 已到时启动。收取按奖励回执或当日首次收罐进度确认。 |
 | 咸王、俱乐部首领 | 每日咸王按 `BossLoopConfig` 选目标，检查战果或奖励，每日最多尝试 3 场。俱乐部首领需在 23:30 前核对会籍、`legion:boss` 当日计数和免费成本，只补前两次，每次回读计数加 1。 |
 | 免费捕获 | `newFree: true` 单独不足以排除耗竿。仅在本日尚无普通捕获记录、普通竿 `1011` 库存明确为 0 时开始，最多 3 次。逐次核对时间、库存、同一期 `myMonthInfo[2].num` 增加 1。 |
-| 大冲关、梦境 | 大冲关只尝试当日首场，逐题匹配当期题库，按本周最佳成绩增量领取新档并检查奖励。梦境要求本期已选阵容，按战斗结果和 `dungeon.levelId` 回读，每轮最多推进 8 层，遇整十层或战败停止。 |
+| 大冲关、梦境 | 大冲关只尝试当日首场，逐题匹配当期题库，按本周最佳成绩增量领取新档并检查奖励。梦境[按需选将并核对阵容](#咸王梦境选将与推进)，每轮最多推进 8 层，打过整十层或战败即停。 |
 
 具体判断见[开箱与黑市](../../src/tasks/dailySpend.js)和[免费日常](../../src/tasks/freeDaily.js)。四阵营和深海灯神的挑战项只核对通关层数与免费扫荡记录。扫荡记录无法证明剩余挑战次数，不会据此发起战斗。
 
 黑市首格对应商品 1 的依据是玩家确认的游戏画面和已核实的商店配置。实服无位置回执按商品编号索引，校验 1 至 16 的完整商品表和 `goodsList[1]` 的 `buy_quantity`、`discount`，不依赖对象键的遍历顺序。折扣允许一至十折，兼容单精度误差。旧式货架的数组首项或唯一位置 1 必须与商品 1 一致，无折扣字段时使用已核实的标价。规格冲突、售罄或价格异常时不刷新、不改买其他商品。
+
+### 咸王梦境选将与推进
+
+托管按角色的 `dream-team` 授权执行。先核对 `ModuleConf[10031]` 的解锁条件，再按 `ConstantConf.dreamUnlock` 和 `dreamTime` 计算本期起止时间。周日到周一是同一期。检查 `role.dungeon.beginTime`，确认本期未选才提交，已有选择时保留原阵容。
+
+1. [武将排序](../../src/tasks/dreamHeroes.js)按 `role.heroes[heroId].level` 降序，同级按红淬数降序，再按武将 ID 升序。对每件 `equipment` 分别统计 `quenches` 与 `quenches2` 中 `colorId = 6` 的词条数，取较大值再逐件相加。红淬数口径见客户端配置 `71fa9` 的 `LanguageConf.languageConfOnline.C_QuenchNum_HelpTips1`。等级优先和同分顺序是助手的选将规则。
+2. [选将](../../src/tasks/dreamSelection.js)取五名不同的武将，按顺序将武将 ID 填入槽位 0 至 4，发送 `dungeon_selecthero { battleTeam }`。不足五名不提交。通过 `role_getroleinfo` 回读同一角色、同一游戏日的本期阵容。五个槽位与提交顺序逐一相符才继续。若返回 `2600040` 且回读已有本期阵容，则保留该阵容，本轮不再选将或战斗。无法核实时暂停。
+3. 实服角色数据中的 `dungeon.battleTeam` 以槽位为键，槽位记录含 `heroId` 和 `hp`。按顺序跳过 `hp = 0` 的武将，用仍存活的武将发送 `fight_startdungeon { heroId, battleVersion }`。每战回读同一期角色状态，胜利后检查 `dungeon.id` 是否加 1，兼容旧字段 `dungeon.levelId`。战败或层数未按预期变化则停止本轮。
 
 ### 托管结果与历史兼容
 

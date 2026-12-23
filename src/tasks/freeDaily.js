@@ -1,5 +1,6 @@
 import { getHangUpState } from "../utils/dailyTaskState.js";
 import { getDeepSeaState } from "../utils/periodicResourceTasks.js";
+import { dreamMembers, ensureDreamTeam } from "./dreamSelection.js";
 import { clock, gameDay, gameWeekday, weekStart } from "./plan.js";
 
 const completed = (reason) => ({ status: "completed", reason });
@@ -390,36 +391,40 @@ async function dream({ role, config, now, battleVersion, write, readRole }) {
     !positive(battleVersion)
   )
     return deferred("梦境时段或战斗版本待核对");
-  const offset = Math.min(
-    ...c.dreamUnlock.map((d) => (gameWeekday(now()) - d + 7) % 7),
-  );
-  if (offset >= 2) return skipped("梦境未开放");
-  const start = role.dailyTask.dailyTime - offset * 86400;
-  const begin = role.dungeon?.beginTime;
-  if (!count(begin) || begin * 1000 > now())
-    return deferred("本期梦境进度待核对");
-  if (begin < start) return skipped("本期请先在游戏中选将，托管不会代为锁定");
-  // Use only heroes explicitly present in this period's locked team. No
-  // selection, merchant purchases, healing items or preset switches.
+  const team = await ensureDreamTeam({ role, config: c, now, write, readRole });
+  if (team.status === "skipped") return skipped(team.reason);
+  if (team.status === "deferred") return deferred(team.reason);
+  role = team.role;
+  const begin = role.dungeon.beginTime;
+  const prefix = team.status === "selected" ? "已核实选将 5 名 · " : "";
   let won = 0;
   while (won < 8) {
-    const { battleTeam, levelId } = role.dungeon;
-    if (!positive(levelId) || !record(battleTeam))
-      return deferred("本期梦境层数或已选阵容待核对");
+    const levelId = role.dungeon.id ?? role.dungeon.levelId;
+    if (!positive(levelId)) return deferred(`${prefix}本期梦境层数待核对`);
     if (levelId > 200) return skipped("梦境已通关");
-    const heroId = Object.values(battleTeam).find(positive);
-    if (!heroId) return deferred("本期未确认可出战的梦境咸将");
+    const members = dreamMembers(role.dungeon);
+    if (
+      members.length !== team.ids.length ||
+      members.some(
+        ({ heroId, hp, legacy }, i) =>
+          heroId !== team.ids[i] || (!legacy && !count(hp)),
+      )
+    )
+      return deferred(`${prefix}本期梦境阵容或剩余血量待核对`);
+    const heroId = members.find((m) => m.legacy || m.hp > 0)?.heroId;
+    if (!heroId) return skipped("本期梦境咸将均已阵亡");
     const battle = await write("fight_startdungeon", { heroId, battleVersion });
     role = await readRole();
     if (role.dungeon?.beginTime !== begin || typeof battle?.isWin !== "boolean")
-      return deferred("梦境战斗结果待核对");
-    if (!battle.isWin) return completed(`梦境已推进 ${won} 层，战败后停止`);
-    if (role.dungeon.levelId !== levelId + 1)
-      return deferred("梦境层数未按预期增加");
+      return deferred(`${prefix}梦境战斗结果待核对`);
+    if (!battle.isWin)
+      return completed(`${prefix}梦境已推进 ${won} 层，战败后停止`);
+    if ((role.dungeon.id ?? role.dungeon.levelId) !== levelId + 1)
+      return deferred(`${prefix}梦境层数未按预期增加`);
     won++;
     if (levelId === 200 || levelId % 10 === 0) break;
   }
-  return completed(`本轮梦境已推进 ${won} 层`);
+  return completed(`${prefix}本轮梦境已推进 ${won} 层`);
 }
 
 function genie({ role, config, now }, deep) {

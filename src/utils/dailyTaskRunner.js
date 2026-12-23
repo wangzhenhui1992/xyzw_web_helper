@@ -1,4 +1,5 @@
 import { appStorage } from "@/persistence/store";
+import { ensureDreamTeam } from "@/tasks/dreamSelection.js";
 import { taskLocks } from "@/tasks/unlocks.js";
 import { runApexAutoCheer } from "@/utils/apexAutoCheer";
 import { runApexAutoGuess } from "@/utils/apexAutoGuess";
@@ -16,6 +17,7 @@ import {
   loadDailyTaskConfig,
   runWithDailyTaskLock,
 } from "@/utils/dailyTaskState";
+import { dreamSession } from "@/utils/dreamConstants";
 
 const taskLabels = {
   1: "登录游戏",
@@ -1012,7 +1014,7 @@ export class DailyTaskRunner {
 
     // 咸王梦境
     taskList.push({
-      name: "咸王梦境",
+      name: "咸王梦境选将",
       lockId: "dream",
       skipReason: (role) =>
         dreamSelectionSkipReason(
@@ -1021,15 +1023,32 @@ export class DailyTaskRunner {
           this.tokenStore.getWebSocketClient?.(tokenId)?.serverTime,
         ),
       execute: async () => {
-        try {
-          await this.executeGameCommand(tokenId, "dungeon_selecthero", {
-            battleTeam: { 0: 107 },
-          });
-        } catch (error) {
-          if (!/^服务器错误:\s*2600040\b/.test(error.message)) throw error;
-          this.log("跳过 咸王梦境：服务器确认本期已选将");
-          return skipped;
-        }
+        const { check, now } = dreamSession(
+          this.tokenStore,
+          tokenId,
+          () => !this.callbacks?.shouldStop?.(),
+        );
+        const result = await ensureDreamTeam({
+          role: this.roleData,
+          config: this.taskConfig,
+          now,
+          write: (cmd, params) => {
+            check();
+            return this.executeGameCommand(tokenId, cmd, params);
+          },
+          readRole: async () => {
+            await this.sleep(1000);
+            check();
+            return this.refreshServerRole(tokenId);
+          },
+        });
+        check();
+        this.log(
+          result.reason,
+          result.status === "deferred" ? "warning" : "info",
+        );
+        if (result.status === "deferred") return false;
+        if (result.status !== "selected") return skipped;
       },
     });
 
