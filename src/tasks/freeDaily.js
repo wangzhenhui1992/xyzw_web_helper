@@ -1,9 +1,13 @@
 import { getHangUpState } from "../utils/dailyTaskState.js";
 import { getDeepSeaState } from "../utils/periodicResourceTasks.js";
+import { outcomeOf } from "./battleReceipt.js";
 import {
+  canRecheckDream,
   dreamCleared,
   dreamMembers,
+  dreamProof,
   ensureDreamTeam,
+  verifyDream,
 } from "./dreamSelection.js";
 import { genieUses, runGenieChallenge } from "./genieChallenge.js";
 import { clock, gameDay, gameWeekday, weekStart } from "./plan.js";
@@ -396,24 +400,31 @@ async function freeFish({ config, now, write, read, readRole, reserve }) {
 
 // The official StudyConf supplies two Chinese wordings for some true/false
 // questions (e.g. 231 and 238). Neither the ID nor a substring alone suffices.
-function matchesQuestion(q, entry) {
-  const text = typeof q?.question === "string" && q.question.trim();
-  return (
-    positive(q?.id) &&
-    entry?.id === q.id &&
-    text &&
-    [entry.question, entry.chinese].some(
+function questionMismatch(q, entry) {
+  if (!positive(q?.id) || entry?.id !== q.id) return "题号缺失或不符";
+  const text = typeof q.question === "string" && q.question.trim();
+  if (
+    !text ||
+    ![entry.question, entry.chinese].some(
       (value) => typeof value === "string" && value.trim() === text,
-    ) &&
-    [q, entry].every(
-      (item) =>
-        (item.questionType === undefined || item.questionType === 1) &&
-        (item.optionA === undefined || item.optionA === "") &&
-        (item.optionB === undefined || item.optionB === ""),
-    ) &&
-    [1, 2].includes(entry.correctOption) &&
-    (q.correctOption === undefined || q.correctOption === entry.correctOption)
-  );
+    )
+  )
+    return "题文不符";
+  for (const item of [q, entry]) {
+    if (item.questionType !== undefined && item.questionType !== 1)
+      return "题型不符";
+    if (
+      (item.optionA !== undefined && item.optionA !== "") ||
+      (item.optionB !== undefined && item.optionB !== "")
+    )
+      return "选项不符";
+  }
+  if (
+    ![1, 2].includes(entry.correctOption) ||
+    (q.correctOption !== undefined && q.correctOption !== entry.correctOption)
+  )
+    return "答案标记不符";
+  return null;
 }
 
 async function study({ now, config, write, readRole, reserve }) {
@@ -481,11 +492,18 @@ async function study({ now, config, write, readRole, reserve }) {
   const answers = [];
   for (const [index, q] of list.entries()) {
     const entry = config.StudyConf[q?.id];
-    if (!matchesQuestion(q, entry))
+    const mismatch = questionMismatch(q, entry);
+    if (mismatch) {
+      const version = config.periodicConfigVersion;
+      const revision =
+        typeof version === "string" && /^[\w-]{1,64}$/.test(version)
+          ? version
+          : "未知";
       return {
         status: "blocked",
-        reason: `第 ${index + 1} 题${positive(q?.id) ? `（题号 ${q.id}）` : ""}与官方题库不符，未提交答案，今日不重开`,
+        reason: `第 ${index + 1} 题${positive(q?.id) ? `（题号 ${q.id}）` : ""}与官方题库不符，${mismatch}（配置 ${revision}），未提交答案，今日不重开`,
       };
+    }
     answers.push({ id, questionId: [q.id], option: [entry.correctOption] });
   }
   for (const answer of answers) await write("study_answer", answer, guard);
@@ -508,7 +526,22 @@ async function study({ now, config, write, readRole, reserve }) {
   return completed(`本周已答对 ${after.maxCorrectNum} 题，新增奖励已确认`);
 }
 
-async function dream({ role, config, now, battleVersion, write, readRole }) {
+async function dream(ctx) {
+  const { config, now, battleVersion, write, readRole, pending, markPending } =
+    ctx;
+  let role = ctx.role;
+  const identity = role.roleId ?? role.id;
+  if (
+    !/^[1-9]\d{0,19}$/.test(String(identity)) ||
+    (ctx.roleId !== undefined && String(identity) !== String(ctx.roleId))
+  )
+    return deferred("梦境角色身份待核对");
+  if (pending) {
+    const prior = verifyDream(pending, role, now());
+    if (prior.status === "deferred") return prior;
+    markPending?.(null);
+    if (prior.status === "checked") return prior;
+  }
   const c = config.ConstantConf;
   if (
     c?.dreamTime !== 172800 ||
@@ -522,7 +555,6 @@ async function dream({ role, config, now, battleVersion, write, readRole }) {
   if (team.status === "skipped") return skipped(team.reason);
   if (team.status === "deferred") return deferred(team.reason);
   role = team.role;
-  const begin = role.dungeon.beginTime;
   const prefix = team.status === "selected" ? "已核实选将 5 名 · " : "";
   if (dreamCleared(role.dungeon))
     return prefix ? completed(`${prefix}梦境已通关`) : checked("梦境已通关");
@@ -540,27 +572,47 @@ async function dream({ role, config, now, battleVersion, write, readRole }) {
       )
     )
       return deferred(`${prefix}本期梦境阵容或剩余血量待核对`);
-    const heroId = members.find((m) => m.legacy || m.hp > 0)?.heroId;
-    if (!heroId) return skipped("本期梦境咸将均已阵亡");
-    let battle;
+    const fighter = members.find((m) => m.legacy || m.hp > 0);
+    if (!fighter) return skipped("本期梦境咸将均已阵亡");
+    const proof = dreamProof(role, members, fighter, c);
+    if (!proof.until) return deferred("梦境开放时间待核对");
+    let receipt;
     try {
-      battle = await write("fight_startdungeon", { heroId, battleVersion });
+      const battle = await write(
+        "fight_startdungeon",
+        { heroId: fighter.heroId, battleVersion },
+        () => {
+          if (now() >= proof.until) throw new WindowClosed();
+          markPending?.(proof);
+        },
+      );
+      receipt = { ...proof, outcome: outcomeOf(battle, battleVersion) };
     } catch (error) {
       if (error?.gameCode !== 2600050) throw error;
-      const latest = (await readRole()).dungeon;
-      return latest?.beginTime === begin && dreamCleared(latest)
-        ? checked(`${prefix}梦境已通关`)
-        : deferred(`${prefix}梦境通关状态待核对`);
+      receipt = { ...proof, outcome: "closed" };
     }
+    markPending?.(receipt);
     role = await readRole();
-    if (role.dungeon?.beginTime !== begin || typeof battle?.isWin !== "boolean")
-      return deferred(`${prefix}梦境战斗结果待核对`);
-    if (!battle.isWin)
+    let verdict = verifyDream(receipt, role, now());
+    // A role snapshot can lag behind the fight response. Retry only the
+    // read, never the attack, and never move past a conflicting receipt.
+    if (canRecheckDream(receipt, role) && now() < proof.until) {
+      await ctx.sleep?.(650);
+      role = await readRole();
+      verdict = verifyDream(receipt, role, now());
+    }
+    if (verdict.status === "deferred") return deferred(prefix + verdict.reason);
+    markPending?.(null);
+    if (
+      verdict.status === "expired" ||
+      receipt.outcome === "missing" ||
+      receipt.outcome === "closed"
+    )
+      return checked(prefix + verdict.reason);
+    if (receipt.outcome === "lost")
       return completed(`${prefix}梦境已推进 ${won} 层，战败后停止`);
     if (levelId === 200 && dreamCleared(role.dungeon))
       return completed(`${prefix}本轮推进 ${won + 1} 层，梦境已通关`);
-    if ((role.dungeon.id ?? role.dungeon.levelId) !== levelId + 1)
-      return deferred(`${prefix}梦境层数未按预期增加`);
     won++;
     if (levelId === 200 || levelId % 10 === 0) break;
   }

@@ -1,4 +1,5 @@
 import { HERO_DICT } from "../utils/HeroList.js";
+import { outcomeOf, receiptIssues } from "./battleReceipt.js";
 import { gameDay, inWeek, weekStart } from "./plan.js";
 
 const factions = ["魏国", "蜀国", "吴国", "群雄"];
@@ -11,12 +12,7 @@ export function genieUses(role, deep, now) {
   const key = deep ? "pearl:genie:battle" : "genie:battle";
   const { statistics, statisticsTime } = role;
   if (!record(statistics) || !record(statisticsTime)) return null;
-  if (
-    deep &&
-    role.dailyTask?.weekTime !== undefined &&
-    !inWeek(role.dailyTask.weekTime, now)
-  )
-    return null;
+  if (deep && !inWeek(role.dailyTask?.weekTime, now)) return null;
   if (!Object.hasOwn(statistics, key) && !Object.hasOwn(statisticsTime, key))
     return Object.keys(statistics).length && Object.keys(statisticsTime).length
       ? 0
@@ -81,6 +77,132 @@ function openFloor(role, id, cleared) {
   });
 }
 
+const genieName = (id) => (id === 5 ? "深海灯神" : `${factions[id - 1]}灯神`);
+const deferred = (reason) => ({ status: "deferred", reason });
+
+function periodIssue(role, roleId, deep, now) {
+  const day = role?.dailyTask?.dailyTime;
+  const actual = role?.roleId ?? role?.id;
+  if (
+    (typeof actual !== "string" && !Number.isSafeInteger(actual)) ||
+    !/^[1-9]\d{0,19}$/.test(roleId) ||
+    String(actual) !== roleId
+  )
+    return "灯神角色身份不符";
+  if (
+    !count(day) ||
+    !day ||
+    day * 1000 > now ||
+    gameDay(day * 1000) !== gameDay(now)
+  )
+    return "灯神当日进度尚未同步";
+  if (deep && !inWeek(role.dailyTask.weekTime, now))
+    return "深海灯神本周进度尚未同步";
+  if (!count(role.levelId)) return "灯神解锁条件待核对";
+}
+
+function readProgress(role, deep, now) {
+  const used = genieUses(role, deep, now);
+  if (used === null) return { reason: "灯神挑战次数或统计时间异常" };
+  if (!record(role.genie)) return { reason: "灯神通关记录缺失" };
+  const floors = {};
+  for (const i of deep ? [5] : [1, 2, 3, 4]) {
+    const index = Object.hasOwn(role.genie, i) ? role.genie[i] : -1;
+    if (!Number.isInteger(index) || index < -1 || index >= (deep ? 10 : 17))
+      return { reason: `${genieName(i)}通关层数异常` };
+    floors[i] = index + 1;
+  }
+  return { role, used, floors };
+}
+
+// Only expose progress that passed the same validation as a battle read.
+export function genieReview(role, now) {
+  const review = { at: now, floors: {} };
+  for (const id of ["genie-auto", "deep-auto"]) {
+    const state = readProgress(role, id === "deep-auto", now);
+    if (state.reason) continue;
+    review[id] = state.used;
+    review.floors[id] = Object.values(state.floors);
+  }
+  return review;
+}
+
+// A later read may verify the count and floor after a lost reply. It cannot
+// authorise another fight in that run or override an inconsistent battle report.
+function compare(proof, state, immediate = false) {
+  const { genieId, used, floors, outcome } = proof;
+  const name = genieName(genieId);
+  const stop = (why, retry = false) => ({
+    ...deferred(`${name}${why}，已停止`),
+    retry,
+  });
+  if (Object.hasOwn(receiptIssues, outcome))
+    return stop(receiptIssues[outcome]);
+  if (immediate && outcome === "missing")
+    return stop("战报缺少胜负，请核实进度");
+  if (state.reason) return deferred(state.reason);
+  const delta = state.used - used;
+  if (delta < 0 || delta > 1)
+    return stop(`挑战次数应为 ${used + 1}/10，实际 ${state.used}/10`);
+  for (const i of Object.keys(state.floors)) {
+    if (Number(i) !== genieId && floors[i] !== state.floors[i])
+      return stop(`挑战期间${genieName(Number(i))}层数也发生了变化`);
+  }
+  const gained = state.floors[genieId] - floors[genieId];
+  if (gained < 0 || gained > 1) return stop("通关层数变化异常");
+  if (outcome === "lost" && gained) return stop("战报为战败，通关层数却增加");
+  if (!delta) return stop(`挑战次数仍为 ${used}/10`, true);
+  if (outcome === "won" && !gained)
+    return stop(`战报为胜利，通关记录仍为 ${floors[genieId]} 层`, true);
+  const unconfirmed = outcome === "missing" || outcome === "pending";
+  return {
+    status: "checked",
+    reason: `${name}已核实挑战 ${state.used}/10，已通关 ${state.floors[genieId]} 层${unconfirmed ? "，无法确认该场胜负" : ""}`,
+  };
+}
+
+export function verifyGenie(proof, role, now) {
+  const deep = proof?.task === "deep-auto";
+  const ids = deep ? [5] : [1, 2, 3, 4];
+  const max = deep ? 10 : 17;
+  if (
+    !count(now) ||
+    typeof proof?.roleId !== "string" ||
+    (!deep && proof?.task !== "genie-auto") ||
+    !count(proof.day) ||
+    proof.day < 1e9 ||
+    proof.day * 1000 > now ||
+    !count(proof.used) ||
+    proof.used >= 10 ||
+    !ids.includes(proof.genieId) ||
+    !record(proof.floors) ||
+    ids.some((i) => !count(proof.floors[i]) || proof.floors[i] > max) ||
+    proof.floors[proof.genieId] >= max ||
+    typeof proof.outcome !== "string" ||
+    (!["pending", "missing", "won", "lost"].includes(proof.outcome) &&
+      !Object.hasOwn(receiptIssues, proof.outcome))
+  )
+    return deferred("灯神战前记录不完整，无法核实");
+  const issue = periodIssue(role, proof.roleId, deep, now);
+  if (issue) return deferred(issue);
+  if (role.levelId < (deep ? 6001 : 3001)) return deferred("灯神挑战尚未解锁");
+  const period = deep ? weekStart : gameDay;
+  if (period(proof.day * 1000) !== period(now))
+    return {
+      status: "expired",
+      reason: deep
+        ? "深海灯神已进入新一周，上周结果未确认"
+        : "灯神已进入新一天，昨日结果未确认",
+    };
+  if (
+    role.dailyTask.dailyTime < proof.day ||
+    (!deep && role.dailyTask.dailyTime !== proof.day)
+  )
+    return deferred("灯神战前日期与本次记录不符");
+  const { status, reason } = compare(proof, readProgress(role, deep, now));
+  return { status, reason };
+}
+
 export async function runGenieChallenge(id, ctx, reservedAttempt) {
   if (ctx.inspectOnly || !ctx.plan?.tasks?.includes(id))
     return { status: "skipped", reason: "未授权自动挑战" };
@@ -92,7 +214,9 @@ export async function runGenieChallenge(id, ctx, reservedAttempt) {
     : config.ConstantConf?.genieDailyChance;
   const max = deep ? 10 : 17;
   const day = ctx.role.dailyTask.dailyTime;
-  const roleId = ctx.roleId ?? ctx.role.roleId ?? ctx.role.id;
+  const roleId = String(ctx.roleId ?? ctx.role.roleId ?? ctx.role.id);
+  if (String(ctx.role.roleId ?? ctx.role.id) !== roleId)
+    return deferred("灯神角色身份不符");
   let fights = 0;
   let wins = 0;
   let last = 0;
@@ -102,6 +226,13 @@ export async function runGenieChallenge(id, ctx, reservedAttempt) {
       reason:
         (fights ? `本轮已核实 ${fights} 场，通过 ${wins} 层 · ` : "") + reason,
     };
+  }
+  if (ctx.pending != null) {
+    if (ctx.pending.task !== id || ctx.pending.roleId !== roleId)
+      return deferred("灯神待核对记录与当前角色或任务不符");
+    const verified = verifyGenie(ctx.pending, await readRole(), now());
+    if (verified.status !== "deferred") ctx.markPending?.(null);
+    if (verified.status !== "expired") return verified;
   }
   if (
     limit !== 10 ||
@@ -117,35 +248,24 @@ export async function runGenieChallenge(id, ctx, reservedAttempt) {
   async function snapshot() {
     const role = await readRole();
     const at = now();
-    if (
-      !roleId ||
-      String(role?.roleId ?? role?.id) !== String(roleId) ||
-      role?.dailyTask?.dailyTime !== day ||
-      gameDay(day * 1000) !== gameDay(at) ||
-      (deep && !inWeek(role.dailyTask.weekTime, at)) ||
-      !count(role.levelId) ||
-      !record(role.genie)
-    )
-      return null;
-    const used = genieUses(role, deep, at);
-    if (used === null) return null;
-    const floors = {};
-    for (const i of ids) {
-      const index = Object.hasOwn(role.genie, i) ? role.genie[i] : -1;
-      if (!Number.isInteger(index) || index < -1 || index >= max) return null;
-      floors[i] = index + 1;
-    }
-    return { role, used, floors };
+    const reason = periodIssue(role, roleId, deep, at);
+    if (reason) return { reason };
+    if (role.levelId < (deep ? 6001 : 3001) && last)
+      return { reason: "灯神解锁条件发生变化，已停止" };
+    if (role.dailyTask.dailyTime !== day)
+      return { reason: "灯神挑战期间游戏日发生变化" };
+    return readProgress(role, deep, at);
   }
   const previous = genieUses(ctx.role, deep, now());
   let state = await snapshot();
-  if (!state || (previous !== null && state.used < previous))
-    return finish("灯神挑战次数或层数待核对", true);
+  if (state.reason) return finish(state.reason, true);
+  if (previous !== null && state.used < previous)
+    return finish("灯神挑战次数回退，已停止", true);
   while (state.used < limit) {
     if (fights === 5 && (await ctx.yieldTurn?.())) {
       const latest = await snapshot();
       if (
-        !latest ||
+        latest.reason ||
         latest.used !== state.used ||
         ids.some((i) => latest.floors[i] !== state.floors[i])
       )
@@ -163,29 +283,45 @@ export async function runGenieChallenge(id, ctx, reservedAttempt) {
     if (!team) return finish("请先在游戏保存对应的灯神阵容");
     // Reserve this particular attempt before sending. Re-entering after an
     // ambiguous result must never replay the same count, even after restart.
+    const proof = {
+      task: id,
+      roleId,
+      day,
+      genieId: team.genieId,
+      used,
+      floors,
+      outcome: "pending",
+    };
     const attempt = await reservedAttempt(
       ctx.write,
       "fight_startgenie",
       team,
-      () => ctx.reserve?.(`${id}:${used}`, 1, 1),
+      () => {
+        if (!ctx.reserve?.(`${id}:${used}`, 1, 1)) return false;
+        ctx.markPending?.(proof);
+        return true;
+      },
     );
     if (!attempt) return finish("该次挑战已提交，未确认新次数前不重试", true);
-    const result = attempt.reply;
-    const battle = result?.battleData;
-    const won = battle?.result?.isWin ?? result?.isWin;
+    const receipt = {
+      ...proof,
+      outcome: outcomeOf(attempt.reply, battleVersion),
+    };
+    ctx.markPending?.(receipt);
     last = team.genieId;
     state = await snapshot();
-    if (
-      !state ||
-      state.used !== used + 1 ||
-      typeof won !== "boolean" ||
-      (result.isWin !== undefined && result.isWin !== won) ||
-      (battle?.version !== undefined && battle.version !== battleVersion) ||
-      ids.some((i) => state.floors[i] !== floors[i] + Number(i === last && won))
-    )
-      return finish("灯神战斗结果、挑战次数或通关层数不一致，已停止", true);
+    let check = compare(receipt, state, true);
+    // A result can arrive before the role counters. Retry only the read,
+    // once, and only if there is no contradictory evidence.
+    if (check.retry) {
+      await ctx.sleep?.(1200);
+      state = await snapshot();
+      check = compare(receipt, state, true);
+    }
+    if (check.status !== "checked") return finish(check.reason, true);
+    ctx.markPending?.(null);
     fights++;
-    wins += Number(won);
+    wins += Number(receipt.outcome === "won");
   }
   return finish(`${deep ? "本周" : "今日"}挑战次数已用完`);
 }

@@ -59,7 +59,13 @@ test("首次同步只读取本次新增角色，跳过重复项，保留未托�
         JSON.stringify({ tokens: [fixtureRoles()[0], ...added] }),
       ),
     });
-  await button(page, "确认新增 2 个角色").click();
+  // Wait until the opening scale transition stops moving the click target.
+  const confirm = button(page, "确认新增 2 个角色");
+  await expect(page.getByRole("dialog").filter({ has: confirm })).toHaveCSS(
+    "opacity",
+    "1",
+  );
+  await confirm.click();
   const sync = button(page, "同步这 2 个角色");
   await expect(sync).toBeVisible();
   expect(JSON.parse(records.get("gameTokens").value)).toHaveLength(4);

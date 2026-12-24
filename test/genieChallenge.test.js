@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runFreeDaily } from "../src/tasks/freeDaily.js";
+import { verifyGenie } from "../src/tasks/genieChallenge.js";
 
 const monday = Date.parse("2026-12-21T00:00:00+08:00") / 1000;
 const day = monday + 2 * 86400;
@@ -257,4 +258,188 @@ test("取消排队不占用深海次数，已发出的无回执请求不重放",
   assert.equal((await f.run()).status, "deferred");
   assert.equal(f.calls.length, 1);
   assert.deepEqual([...f.attempts], ["deep-auto:8"]);
+});
+
+function persisted(deep = false) {
+  const f = fixture(deep);
+  const changes = [];
+  const delays = [];
+  f.ctx.markPending = (proof) => {
+    const stored = JSON.parse(JSON.stringify(proof));
+    assert.deepEqual(stored, proof);
+    changes.push(stored);
+    f.ctx.pending = stored;
+  };
+  f.ctx.sleep = async (ms) => delays.push(ms);
+  return {
+    ...f,
+    changes,
+    delays,
+    verify: () => verifyGenie(f.ctx.pending, f.role, f.ctx.now()),
+  };
+}
+
+test("灯神只为尚未更新的进度补读一次，守卫预占后留证，核对成功才清除", async () => {
+  for (const won of [true, false]) {
+    const f = persisted();
+    f.role.statistics[daily] = 9;
+    const stale = structuredClone(f.role);
+    let reads = 0;
+    f.ctx.readRole = async () =>
+      structuredClone(++reads === 2 ? stale : f.role);
+    f.set((args) => {
+      assert.equal(f.ctx.pending.outcome, "pending");
+      assert.deepEqual([...f.attempts], ["genie-auto:9"]);
+      return f.fight(args, won);
+    });
+    assert.equal((await f.run()).status, "completed");
+    assert.equal(reads, 3);
+    assert.equal(f.calls.length, 1);
+    assert.deepEqual(
+      f.changes.map((p) => p?.outcome),
+      ["pending", won ? "won" : "lost", undefined],
+    );
+    assert.equal(f.delays.length, 1);
+    assert.equal(f.ctx.pending, null);
+  }
+});
+
+test("灯神回读持续滞后暂停，同角色核实后本轮只报进度，不追发下一场", async () => {
+  const f = persisted();
+  f.set(() => ({ isWin: true }));
+  let result = await f.run();
+  assert.equal(result.status, "deferred");
+  assert.match(result.reason, /魏国.*次数.*8/);
+  assert.equal(f.delays.length, 1);
+  result = await f.run();
+  assert.equal(result.status, "deferred");
+  assert.equal(f.calls.length, 1);
+  f.fight(f.calls[0], true);
+  const check = f.verify();
+  assert.equal(check.status, "checked");
+  assert.match(check.reason, /9\/10/);
+  assert.equal((await f.run()).status, "checked");
+  assert.equal(f.ctx.pending, null);
+  assert.equal(f.calls.length, 1);
+});
+
+test("灯神冲突按原因提示，不因重读成功放宽战报校验，不记录角色资料和原始回执", async () => {
+  for (const [edit, pattern] of [
+    [(f, r) => (r.isWin = true), /胜负.*冲突/],
+    [(f, r) => r.battleData.version++, /版本/],
+    [(f, r) => (r.battleData.result.isWin = "synthetic-secret"), /胜负.*格式/],
+    [(f) => f.role.genie[3]++, /吴国/],
+    [(f) => f.role.statistics[daily]++, /次数.*10/],
+    [(f) => f.role.genie[1]++, /战败.*层/],
+  ]) {
+    const f = persisted();
+    f.role.name = "synthetic-name";
+    f.set((args) => {
+      const reply = f.fight(args);
+      reply.private = "synthetic-token";
+      edit(f, reply);
+      return reply;
+    });
+    const result = await f.run();
+    assert.equal(result.status, "deferred");
+    assert.match(result.reason, pattern);
+    assert.doesNotMatch(
+      JSON.stringify([result, f.changes]),
+      /synthetic|battleTeam|heroes|statisticsTime/,
+    );
+    assert.equal(f.delays.length, 0);
+    assert.equal(f.verify().status, "deferred");
+    assert.equal((await f.run()).status, "deferred");
+    assert.equal(f.calls.length, 1);
+  }
+});
+
+test("灯神回执丢失或胜负缺失时仅核对同角色同周期可证实的次数与层数", async () => {
+  for (const lost of [true, false]) {
+    const f = persisted();
+    f.set(() => {
+      if (lost) throw new Error("连接中断");
+      return { battleData: { result: {} } };
+    });
+    if (lost) await assert.rejects(f.run, /连接中断/);
+    else assert.match((await f.run()).reason, /胜负/);
+    assert.equal(f.verify().status, "deferred");
+    const proof = f.ctx.pending;
+    assert.equal(proof.outcome, lost ? "pending" : "missing");
+    f.fight(f.calls[0], true);
+    for (const other of [
+      { ...f.role, roleId: 77 },
+      { ...f.role, genie: null },
+      { ...f.role, levelId: 2 },
+      { ...f.role, statisticsTime: null },
+    ])
+      assert.equal(verifyGenie(proof, other, f.ctx.now()).status, "deferred");
+    assert.equal(f.verify().status, "checked");
+    assert.match(f.verify().reason, /无法确认该场胜负/);
+    assert.equal((await f.run()).status, "checked");
+    assert.equal(f.calls.length, 1);
+  }
+});
+
+test("灯神旧记录只能由同角色的新日或新周过期，天数变化不解除深海保护", async () => {
+  for (const deep of [false, true]) {
+    const f = persisted(deep);
+    f.set(() => ({ isWin: false }));
+    await f.run();
+    const old = f.ctx.now();
+    f.ctx.now = () => old + 86400000;
+    assert.equal(f.verify().status, "deferred");
+    f.role.dailyTask.dailyTime += 86400;
+    assert.equal(f.verify().status, deep ? "deferred" : "expired");
+    f.ctx.now = () => old + 7 * 86400000;
+    f.role.dailyTask.dailyTime += 6 * 86400;
+    if (deep) assert.equal(f.verify().status, "deferred");
+    f.role.dailyTask.weekTime += 7 * 86400;
+    assert.equal(f.verify().status, "expired");
+    f.role.roleId = 123;
+    assert.equal(f.verify().status, "deferred");
+    assert.equal((await f.run()).status, "deferred");
+    assert.equal(f.calls.length, 1);
+  }
+});
+
+test("深海灯神次数已增加而通关层数延迟时只补读，接管角色切换后不能解除保护", async () => {
+  for (const swapped of [false, true]) {
+    const f = persisted(true);
+    f.role.statistics[weekly] = 9;
+    f.set((args) => {
+      f.fight(args);
+      return { isWin: true, battleData: { result: { isWin: true } } };
+    });
+    f.ctx.sleep = async () => {
+      f.role.genie[5]++;
+      if (swapped) f.role.roleId = 55;
+    };
+    const result = await f.run();
+    assert.equal(result.status, swapped ? "deferred" : "completed");
+    assert.equal(f.calls.length, 1);
+    if (swapped) {
+      assert.match(result.reason, /身份/);
+      assert.equal(f.ctx.pending.roleId, "42");
+      assert.equal(f.verify().status, "deferred");
+    } else assert.equal(f.ctx.pending, null);
+  }
+});
+
+test("灯神预占被拒绝不写待核对记录，错误任务或无效证据也不能重打", async () => {
+  const f = persisted();
+  f.attempts.add("genie-auto:8");
+  assert.equal((await f.run()).status, "deferred");
+  assert.deepEqual(f.changes, []);
+  f.attempts.clear();
+  for (const proof of [
+    { task: "deep-auto", roleId: "42" },
+    { task: "genie-auto", roleId: "42", day },
+    { task: "genie-auto", roleId: "55" },
+  ]) {
+    f.ctx.pending = proof;
+    assert.equal((await f.run()).status, "deferred");
+    assert.deepEqual(f.changes, []);
+    assert.equal(f.calls.length, 0);
+  }
 });

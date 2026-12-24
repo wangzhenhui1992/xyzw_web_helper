@@ -516,6 +516,7 @@ test("free gacha requires both the main stage and lord level even on a free day"
   ]) {
     const f = fixture();
     Object.assign(f.role, { levelId, level });
+    f.role.statistics["gacha:free"] = 0;
     f.role.dailyTask.dailyTime = Date.parse("2026-12-08T00:00:00+08:00") / 1000;
     await f
       .runner()
@@ -938,6 +939,10 @@ test("free gacha checks the configured weekday and the latest free-use stamp", a
     "available",
     "used",
     "used-during-run",
+    "missing-key",
+    "used-secondary",
+    "invalid-secondary",
+    "future",
     "missing-level-on-refresh",
     "unknown",
   ]) {
@@ -952,6 +957,12 @@ test("free gacha checks the configured weekday and the latest free-use stamp", a
     const stamp = () => {
       f.role.statistics["gacha:free"] = day;
     };
+    if (mode !== "missing-key") f.role.statistics["gacha:free"] = 0;
+    if (mode === "used-secondary")
+      f.role.statisticsTime = { "gacha:free": day };
+    if (mode === "invalid-secondary")
+      f.role.statisticsTime = { "gacha:free": null };
+    if (mode === "future") f.role.statistics["gacha:free"] = day + 86400;
     if (mode === "used") stamp();
     if (mode === "unknown") f.role.statistics["gacha:free"] = null;
     await f.runner().run(

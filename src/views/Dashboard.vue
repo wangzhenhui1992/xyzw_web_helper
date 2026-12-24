@@ -111,7 +111,12 @@
           <button class="text-btn" @click="refresh">刷新状态</button></span
         >
       </div>
-      <TaskInbox :rows="visible" @act="act" />
+      <TaskInbox
+        v-model:expanded="inboxExpanded"
+        :rows="visible"
+        :task-name="taskName"
+        @act="act"
+      />
     </div>
     <section class="sheet board">
       <div class="between board-head">
@@ -378,9 +383,9 @@
                           .join('、')
                       "
                       :class="
-                        r.issue || r.waiting
+                        r.issue
                           ? 'bad'
-                          : r.busy
+                          : r.busy || r.steps[0]?.rank === 2
                             ? 'info'
                             : r.unclaimed
                               ? 'warn'
@@ -687,12 +692,36 @@
             :refresh="refresh"
             @saved="finishPlan"
           />
+          <section
+            v-if="!planning && focusedStep"
+            class="review-actions server-warning info"
+            ref="stepSummary"
+            aria-label="当前任务"
+          >
+            <b>{{ taskName(focusedStep.task) }} · {{ focusedStep.label }}</b>
+            <p>{{ focusedStep.reason }}</p>
+            <button
+              v-if="focusedStep.action === '核实进度' && !focusColumn"
+              class="text-btn"
+              :disabled="locked"
+              @click="act({ row: current, ...focusedStep })"
+            >
+              只读核实
+            </button>
+            <button
+              v-if="loggedTasks.includes(focusedStep.task)"
+              class="text-btn"
+              @click="showRecords(current, focusedStep.task)"
+            >
+              查看记录
+            </button>
+          </section>
           <CycleBoard
             v-if="!planning && focusColumn"
             :row="current"
             :column="focusColumn"
             :now="now"
-            @sync="run"
+            @sync="syncColumn"
             @run="confirmRun"
             @plan="openTaskPlan"
             @play="play"
@@ -761,6 +790,7 @@
               <button
                 v-if="
                   current.local &&
+                  !battlePaused(current, focus) &&
                   !current.locks[focus] &&
                   (!current.held || current.connection.local)
                 "
@@ -805,13 +835,33 @@
               </p>
             </section>
             <section
-              v-if="Object.keys(current.issues).length"
+              v-if="pendingSteps.length"
               class="issues server-warning warn"
             >
-              <b>仍待确认 · {{ Object.keys(current.issues).length }} 项</b>
-              <p v-for="(item, key) in current.issues" :key="key">
-                <strong>{{ taskName(key) }}</strong> · {{ clock(item.at) }}
-                <br />{{ item.note }}
+              <b>仍待确认 · {{ pendingSteps.length }} 项</b>
+              <p v-for="step in pendingSteps" :key="step.task">
+                <strong>{{ taskName(step.task) }}</strong> ·
+                {{ clock(current.issues[step.task].at) }}
+                <button
+                  class="text-btn"
+                  @click="act({ row: current, ...step })"
+                >
+                  核实进度
+                </button>
+                <br />{{ step.reason }}
+              </p>
+            </section>
+            <section
+              v-if="statusSteps.length"
+              class="review-actions server-warning info"
+              aria-label="任务动态"
+            >
+              <p v-for="step in statusSteps" :key="step.label + step.task">
+                <strong>{{ taskName(step.task) }}</strong> · {{ step.label }}
+                <button class="text-btn" @click="focusTask(step.task)">
+                  查看说明
+                </button>
+                <br />{{ step.reason }}
               </p>
             </section>
             <p v-if="current.held" class="server-warning info">
@@ -995,7 +1045,24 @@
                 }}</small>
               </div>
               <button
-                v-if="canRunCycle(current, g.id)"
+                v-if="
+                  battlePaused(current, g.id) ||
+                  current.issues[g.id]?.historyOnly ||
+                  current.notices?.[g.id]
+                "
+                class="text-btn"
+                @click="focusTask(g.id)"
+              >
+                {{
+                  g.id === "dream-team" && current.dreamEnded
+                    ? "本期已结束"
+                    : current.notices?.[g.id]
+                      ? "查看说明"
+                      : "查看结果"
+                }}
+              </button>
+              <button
+                v-else-if="canRunCycle(current, g.id)"
                 class="text-btn"
                 :disabled="locked"
                 @click="confirmRun([current], g.id)"
@@ -1168,6 +1235,7 @@ const bonus = [
 const tabs = ["角色进度", "执行记录"];
 const memory = todayContext.value;
 const tableOnly = ref(memory.tableOnly ?? false);
+const inboxExpanded = ref(memory.inboxExpanded ?? false);
 const catalogOpen = ref(false);
 const catalogCode = ref("");
 function showCatalog(code = "") {
@@ -1279,8 +1347,17 @@ const batchGroups = [
     ],
   },
 ];
+function battlePaused(row, task) {
+  return (
+    (task === "dream-team" && row.dreamEnded) ||
+    (["dream-team", "genie-auto", "deep-auto"].includes(task) &&
+      row.issues[task] &&
+      !row.issues[task].historyOnly)
+  );
+}
 function eligible(r, mode) {
   return (
+    !battlePaused(r, mode) &&
     !r.busy &&
     !r.held &&
     !r.blocked &&
@@ -1344,7 +1421,7 @@ const metrics = computed(() => [
     icon: AlertCircleOutline,
     name: "需处理",
     filter: "需处理",
-    count: rows.value.filter((r) => r.issue || r.blocked).length,
+    count: rows.value.filter((r) => r.issue).length,
     unit: "个角色",
   },
 ]);
@@ -1361,7 +1438,7 @@ const visible = computed(() =>
         !!r.view && r.done < r.total,
         r.unclaimed > 0,
         r.plan.enabled,
-        r.issue || r.blocked,
+        r.issue,
         cycles.value[r.id].some((item) => item.available),
       ][filters.indexOf(filter.value)] &&
       [r.name, r.server, r.gameId]
@@ -1480,8 +1557,23 @@ const opened = ref(false);
 const currentId = ref("");
 const focus = ref("");
 const focusColumn = computed(() =>
-  cycleColumns.find((c) => c.id === focus.value),
+  cycleColumns.find(
+    (c) =>
+      c.id === focus.value ||
+      c.actionId === focus.value ||
+      c.tower?.challenge === focus.value,
+  ),
 );
+const stepSummary = ref(null);
+async function focusTask(task) {
+  focus.value = task;
+  await nextTick();
+  stepSummary.value?.scrollIntoView({ block: "nearest" });
+}
+const focusedStep = computed(() => {
+  const task = focus.value === "dream" ? "dream-team" : focus.value;
+  return task && current.value?.steps.find((step) => step.task === task);
+});
 const planning = ref(false);
 const rolePlan = ref(null);
 const planMounted = ref(false);
@@ -1538,13 +1630,35 @@ async function release(r) {
     message.warning(e.message);
   }
 }
+async function showRecords(row, task) {
+  if (opened.value) {
+    await changeDrawer(false);
+    if (opened.value) return;
+  }
+  logRole.value = row.id;
+  logTask.value = loggedTasks.value.includes(task) ? task : "";
+  tab.value = tabs[1];
+  await nextTick();
+  document
+    .querySelector(".today .log-tools")
+    ?.scrollIntoView({ block: "nearest" });
+}
+function syncColumn(list, mode) {
+  return run(
+    list,
+    mode,
+    false,
+    focusedStep.value ? taskName(focusedStep.value.task) : "",
+  );
+}
 function act({ action, row, task }) {
+  if (action === "查看记录") return showRecords(row, task);
   if (action === "交还托管") return release(row);
   if (
     ["核实进度", "只读同步"].includes(action) &&
     eligible(row, "overview-sync")
   )
-    return run([row], "overview-sync");
+    return run([row], "overview-sync", false, task ? taskName(task) : "");
   if (action === "核对领奖" && eligible(row, "rewards"))
     return confirmRun([row], "rewards");
   inspect(row, task);
@@ -1589,6 +1703,7 @@ onBeforeRouteLeave(async () => {
     logRole: logRole.value,
     logTask: logTask.value,
     tableOnly: tableOnly.value,
+    inboxExpanded: inboxExpanded.value,
     left: scroller.value?.scrollLeft,
     top: window.scrollY,
   });
@@ -1644,7 +1759,22 @@ const current = computed(() =>
 const locked = computed(
   () => current.value?.busy || current.value?.held || current.value?.blocked,
 );
+const pendingSteps = computed(() =>
+  current.value.steps.filter(
+    (step) =>
+      step.task && step.action === "核实进度" && step !== focusedStep.value,
+  ),
+);
+const statusSteps = computed(() =>
+  current.value.steps.filter(
+    (step) => step.task && step.rank >= 2 && step !== focusedStep.value,
+  ),
+);
 function latest(id) {
+  if (id === "dream-team" && current.value?.dreamEnded)
+    return current.value.dreamEnded.reason;
+  if (current.value?.issues[id]?.historyOnly)
+    return current.value.issues[id].note;
   const item = current.value?.latest[id];
   return item?.note ? `${clock(item.at)} · ${item.note}` : "";
 }

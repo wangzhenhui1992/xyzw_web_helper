@@ -21,7 +21,7 @@ export async function loadPeriodicTaskConfig() {
       const config = await response.json();
       if (!config || typeof config !== "object" || Array.isArray(config))
         throw new Error("周期任务配置格式无效");
-      return config;
+      return { ...config, periodicConfigVersion: version };
     })();
     configsByVersion.set(version, pending);
     pending.catch(() => {

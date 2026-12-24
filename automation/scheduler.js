@@ -21,6 +21,7 @@ import {
 } from "../src/tasks/run.js";
 import { runTower } from "../src/tasks/tower.js";
 import { roleLevels, taskLocks } from "../src/tasks/unlocks.js";
+import { createBattleChecks } from "./battleChecks.js";
 import { createConnections } from "./connections.js";
 import { createRenewals } from "./renewal.js";
 import { connect, ConnectionError, expiredLogin } from "./session.js";
@@ -135,6 +136,7 @@ export function createScheduler({
   db.exec(
     "UPDATE roles SET revision=hex(randomblob(16)) WHERE revision IS NULL",
   );
+  const battles = createBattleChecks(db, now);
   const renewals = createRenewals({ db, key, now, exchange });
   const dial = (account, signal, candidate) =>
     transport(
@@ -161,6 +163,14 @@ export function createScheduler({
     },
   });
   const timetable = createTimetable(db, configuration, now);
+  function dreamUntil(account, view = JSON.parse(account.view)) {
+    return view?.roleId === account.gameId
+      ? view?.dreamTeam?.terminal?.until
+      : undefined;
+  }
+  function scheduleFor(account, plan) {
+    return timetable.select(account.id, plan, dreamUntil(account));
+  }
   const confirmedGift = db.prepare(`SELECT 1 FROM runs WHERE id=? AND day=?
     AND json_extract(results,?) IN ('completed','checked') LIMIT 1`);
   const planning = new Set();
@@ -736,9 +746,9 @@ export function createScheduler({
           : await dial(account, job.controller.signal);
       requireValue(job.session, "游戏连接中断，等待后台重连");
       check();
-      if (job.slot) {
+      if (job.slot?.length) {
         // A long queue may have passed another check for the same opportunity.
-        const latest = timetable.select(id, plan).due;
+        const latest = scheduleFor(account, plan).due;
         job.slot = job.slot
           .filter((slot) => slot.until > now())
           .map(
@@ -780,6 +790,11 @@ export function createScheduler({
           if (slot) timetable.record(id, slot);
         },
         previous: JSON.parse(account.view),
+        pendingChecks: battles.proofs(account.gameId),
+        recordCheck: (task, proof) => {
+          check();
+          battles.mark(account.gameId, task, proof);
+        },
         plan,
         config: raw,
         roleId: account.gameId,
@@ -875,6 +890,12 @@ export function createScheduler({
       enqueue(row(id), "overview-sync");
       return;
     }
+    const current = row(id);
+    if (battles.claim(current.gameId, schedule, dreamUntil(current))) {
+      // A scheduled read with no gameplay slots must never consume a task mark.
+      submit([current], "sync", false, null, []);
+      return;
+    }
     if (!timetable.ready()) {
       planning.add(id);
       const link = links.current(id);
@@ -887,7 +908,7 @@ export function createScheduler({
       });
       return;
     }
-    const { due } = timetable.select(id, schedule);
+    const { due } = scheduleFor(current, schedule);
     if (due.length)
       submit([row(id)], due.length === 1 ? due[0].id : "all", false, null, due);
   }
@@ -969,11 +990,12 @@ export function createScheduler({
           locks,
           plan,
           needsSync,
+          pendingChecks: battles.status(r.gameId, plan, dreamUntil(r, view)),
           heldUntil: held ? lease.until : undefined,
           scheduleError: plan.enabled ? timetable.error : undefined,
           upcoming:
             plan.enabled && !needsSync && timetable.ready()
-              ? timetable.select(r.id, plan).upcoming
+              ? scheduleFor(r, plan).upcoming
               : {},
           connection,
           renewal: renewals.status(r.id),

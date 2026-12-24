@@ -1176,7 +1176,9 @@ export class DailyTaskRunner {
           }
           if (reason === null) {
             this.log(
-              `${task.name}：配置或服务器状态不完整，暂缓执行`,
+              task.lockId === "gacha"
+                ? "免费单抽资格未确认，本轮未抽取"
+                : `${task.name}：配置或服务器状态不完整，暂缓执行`,
               "warning",
             );
             summary.deferred++;

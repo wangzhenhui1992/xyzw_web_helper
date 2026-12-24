@@ -114,7 +114,50 @@ function bossBattles(id, item, previous) {
   )
     return 2;
 }
-export function taskReview({ history, view, weekView, locks, busy }, now) {
+// Only these preflight outcomes prove nothing was submitted. Preserve any
+// earlier unresolved write to the same task and the original run history.
+function noAction(id, item) {
+  return (
+    (id === "gacha" &&
+      [
+        "免费单抽记录缺失，未抽取",
+        "无法核实当日免费单抽",
+        "免费单抽资格未确认，本轮未抽取",
+      ].includes(item.note)) ||
+    (id === "study" &&
+      item.status === "blocked" &&
+      /^第 \d+ 题.*与官方题库不符，.*未提交答案，今日不重开$/.test(item.note))
+  );
+}
+
+function dreamEnd(view, latest, now) {
+  const team = view?.dreamTeam;
+  const end = team?.terminal;
+  if (end && end.until > now && end.beginTime * 1000 <= view.updated)
+    return end;
+  if (team?.cleared || team?.floor === 201)
+    return { cleared: true, reason: "梦境已通关" };
+  // Older snapshots had neither HP nor a period id. Only the exact same-day
+  // terminal result from the scheduler can stand in for a missing marker.
+  if (
+    !end &&
+    latest?.status === "skipped" &&
+    latest.note === "本期梦境咸将均已阵亡" &&
+    gameDay(latest.at) === gameDay(now) &&
+    view?.updated >= latest.at &&
+    view.dream === "本期已选将" &&
+    team?.ids?.length &&
+    !team.beginTime
+  )
+    return { cleared: false, reason: latest.note };
+  return null;
+}
+
+export function taskReview(
+  { history, view, weekView, locks, busy, pendingChecks = {} },
+  now,
+) {
+  const notices = {};
   const latest = {};
   const issues = {};
   const actions = {};
@@ -137,10 +180,14 @@ export function taskReview({ history, view, weekView, locks, busy }, now) {
       delete issues.all;
     let affected = false;
     for (const [id, result] of entries) {
-      const item =
+      let item =
         result.status === "running" && run !== live
           ? { ...result, ...interrupted(run) }
           : reviewResult(id, result);
+      if (noAction(id, item)) {
+        item = { ...item, status: "skipped" };
+        if (!locks[id]) notices[id] = { ...item, at: run.start };
+      } else if (item.status !== "running") delete notices[id];
       const previous = latest[id];
       latest[id] = { ...item, at: run.start };
       if (bossTargets[id])
@@ -217,6 +264,14 @@ export function taskReview({ history, view, weekView, locks, busy }, now) {
     if (unresolved.includes(item.status)) issues[owner] ??= item;
     else if (confirmed(id, item, issues[id])) delete issues[id];
   }
+  const dreamEnded = dreamEnd(view, latest["dream-team"], now);
+  for (const [id, check] of Object.entries(pendingChecks)) {
+    if (live?.results?.[id]?.status === "running") continue;
+    issues[id] = {
+      ...(issues[id] ?? { at: check.at, note: check.note, status: "deferred" }),
+      retryAt: check.retryAt,
+    };
+  }
   for (const [id, item] of Object.entries(issues)) {
     if (locks[id]) {
       delete issues[id];
@@ -234,6 +289,47 @@ export function taskReview({ history, view, weekView, locks, busy }, now) {
     }
     // Daily points alone cannot confirm a batch size or the price paid.
     if (item.verifySpend || !(view?.updated >= item.at)) continue;
+    if (
+      ["genie-auto", "deep-auto"].includes(id) &&
+      !pendingChecks[id] &&
+      view.genieReview?.at >= item.at &&
+      Number.isSafeInteger(view.genieReview[id]) &&
+      /^(?:本轮已核实 \d+ 场，通过 \d+ 层 · )?灯神战斗结果、挑战次数或通关层数不一致，已停止$/.test(
+        item.note,
+      )
+    ) {
+      const used = view.genieReview[id];
+      const task = id === "deep-auto" ? "深海灯神本周" : "四阵营灯神今日";
+      const floors = view.genieReview.floors?.[id];
+      const detail = !floors
+        ? ""
+        : id === "deep-auto"
+          ? `，已过 ${floors[0]} 层`
+          : `，魏/蜀/吴/群分别已过 ${floors.join("/")} 层`;
+      issues[id] = {
+        ...item,
+        historyOnly: true,
+        note: `${task}已挑战 ${used}/10${detail}，旧记录缺少战前数据，无法确认当场胜负。未补发挑战`,
+      };
+    }
+    const team = view.dreamTeam;
+    if (
+      id === "dream-team" &&
+      !pendingChecks[id] &&
+      view.dream === "本期已选将" &&
+      team?.reviewedAt >= item.at &&
+      team.beginTime * 1000 <= team.reviewedAt &&
+      team.ids.length &&
+      Number.isInteger(team.floor) &&
+      team.floor >= 1 &&
+      team.floor <= 200 &&
+      /^(?:已核实选将 5 名 · )?梦境战斗结果待核对$/.test(item.note)
+    )
+      issues[id] = {
+        ...item,
+        historyOnly: true,
+        note: `本期梦境第 ${team.floor} 层，旧记录缺少战前数据，无法确认当场胜负。未补发挑战`,
+      };
     const goal = view.states?.find((g) => String(g.condition) === id);
     if (
       id === "13"
@@ -243,7 +339,7 @@ export function taskReview({ history, view, weekView, locks, busy }, now) {
           (id === "weekly-points" && view.weekly?.unclaimed?.length === 0) ||
           (id === "club-boss" && view.clubBoss === 2) ||
           (id === "deep-sea" && view.deepSea?.claimed) ||
-          (id === "dream-team" && view.dreamTeam?.cleared) ||
+          (id === "dream-team" && dreamEnded) ||
           id === "sync"
     )
       delete issues[id];
@@ -260,7 +356,7 @@ export function taskReview({ history, view, weekView, locks, busy }, now) {
     delete issues[id];
     actions[id] = item;
   }
-  return { latest, issues, actions, passes };
+  return { latest, issues, actions, passes, notices, dreamEnded };
 }
 
 function bossState(row, id, enabled) {
@@ -289,6 +385,30 @@ function state(row, id, now) {
   if (id === "dream") {
     const hero = row.view?.dream;
     const team = row.view?.dreamTeam;
+    const ended =
+      row.dreamEnded ?? dreamEnd(row.view, row.latest?.["dream-team"], now);
+    if (ended && !ended.cleared)
+      return {
+        full: true,
+        label: "本期已结束",
+        short: "已结束",
+        tone: "",
+        note: [
+          team?.floor > 0 ? `第 ${team.floor} 层` : "",
+          ended.reason,
+          "等待下期开放",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      };
+    if (ended?.cleared && !team?.ids?.length)
+      return {
+        full: true,
+        label: "梦境已通关",
+        short: "已通关",
+        tone: "good",
+        note: "本期已结束",
+      };
     if (hero === "本期已选将" && team?.ids?.length) {
       const floor =
         team.cleared || team.floor === 201
@@ -298,7 +418,8 @@ function state(row, id, now) {
             : "";
       return {
         label: `已选 ${team.ids.length} 人`,
-        short: team.cleared ? "已通关" : `已选${team.ids.length}人`,
+        full: Boolean(ended),
+        short: ended?.cleared ? "已通关" : `已选${team.ids.length}人`,
         tone: "good",
         note: [
           floor,

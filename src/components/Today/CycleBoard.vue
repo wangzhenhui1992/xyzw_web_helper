@@ -15,7 +15,10 @@
     </p>
     <p
       v-if="
-        row.schedule && !column.readOnly && allowed(row.plan, column.actionId)
+        row.schedule &&
+        !column.readOnly &&
+        !dreamStopped &&
+        allowed(row.plan, column.actionId)
       "
       class="muted"
     >
@@ -63,23 +66,32 @@
       <template v-else>
         <button
           class="btn"
-          :disabled="blocked"
+          :disabled="blocked || !!dreamCheck?.retryAt"
           @click="
-            emit('sync', [row], row.needsSync ? 'overview-sync' : syncMode)
+            emit(
+              'sync',
+              [row],
+              row.needsSync || dreamCheck ? 'overview-sync' : syncMode,
+            )
           "
         >
           {{
-            column.boss || column.tower
-              ? "同步进度"
-              : weekly
-                ? "同步周任务"
-                : "同步活动"
+            dreamCheck
+              ? dreamCheck.retryAt
+                ? "系统核实中"
+                : "核实进度"
+              : column.boss || column.tower
+                ? "同步进度"
+                : weekly
+                  ? "同步周任务"
+                  : "同步活动"
           }}
         </button>
         <template v-if="!column.readOnly && !cell.locked">
           <button
             v-if="
               cell.enabled &&
+              !dreamStopped &&
               !cell.full &&
               !(
                 column.id === 'dream' &&
@@ -94,7 +106,7 @@
             {{ action }}
           </button>
           <button
-            v-else-if="!cell.enabled"
+            v-else-if="!cell.enabled && !dreamStopped"
             class="btn primary"
             @click="emit('plan')"
           >
@@ -137,7 +149,7 @@
           </template>
         </template>
         <button
-          v-if="row.local"
+          v-if="row.local && !dreamStopped"
           class="text-btn"
           :disabled="
             row.blocked || cell.locked || (row.held && !row.connection.local)
@@ -284,6 +296,16 @@ const challengeEnabled = computed(
   () =>
     props.column.tower?.challenge &&
     canRunCycle(props.row, props.column.tower.challenge),
+);
+const dreamCheck = computed(
+  () =>
+    props.column.id === "dream" &&
+    props.row.issues["dream-team"]?.historyOnly !== true &&
+    props.row.issues["dream-team"],
+);
+const dreamStopped = computed(
+  () =>
+    dreamCheck.value || (props.column.id === "dream" && props.row.dreamEnded),
 );
 const blocked = computed(
   () => props.row.busy || props.row.held || props.row.blocked,

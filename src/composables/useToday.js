@@ -69,24 +69,108 @@ function roleSchedule(row, now) {
     byTask: Object.fromEntries(entries.map(([id, at]) => [id, format(at)])),
   };
 }
-function roleStatus(
-  row,
-  { waiting, busy, blocked, issue, action, last, unclaimed, done, total, view },
-) {
-  if (waiting)
+// Build one list for the inbox, the metric and the filter. A role may have
+// several problems, plus an unrelated reward or a result still being checked.
+function roleSteps(row) {
+  const items = [];
+  function add(rank, label, reason, action, task) {
+    items.push({ rank, label, reason, action, task });
+  }
+  const { connection, waiting, busy, needsSync, scheduleError } = row;
+  const held =
+    row.held ||
+    (row.managed && connection.local && connection.state === "online");
+  const unavailable = held || busy || row.blocked;
+  const reason = connection.reason;
+  if (busy) add(2, "执行中", "正在执行，稍后查看结果", "查看执行情况");
+  else if (held) {
+    if (connection.local)
+      add(0, "等你交还", "前台正在使用该角色，后台任务等你交还", "交还托管");
+    else add(2, "等待交还", "其他页面正在操作，结束后后台会继续", "查看详情");
+  } else if (
+    row.renewal?.pending &&
+    !row.plan.enabled &&
+    !row.plan.keepOnline &&
+    !waiting
+  )
+    add(0, "待核实", "自动任务已暂停，手动同步可核验新凭据", "核实进度");
+  else if (
+    reason?.includes("过期") &&
+    !row.renewal?.pending &&
+    !connection.renewing
+  )
+    add(0, "登录过期", reason, "恢复登录");
+  else if (waiting || connection.state === "connecting" || connection.renewing)
+    add(
+      2,
+      "等待系统",
+      [
+        reason,
+        row.connectionLabel,
+        connection.local || row.plan.enabled || row.plan.keepOnline
+          ? "系统将自动重试"
+          : "到时可手动同步",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      "查看详情",
+    );
+  else if (row.blocked)
+    add(2, "等待连接", "托管服务暂不可用，等待恢复", "查看详情");
+  else if (needsSync)
+    add(0, "请先同步", "上次交还尚未核实，自动任务正在等待", "核实进度");
+  if (scheduleError) add(2, "排程异常", scheduleError, "查看详情");
+  for (const [task, item] of Object.entries(row.actions))
+    add(0, "需处理", item.note, "处理任务", task);
+  for (const [task, item] of Object.entries(row.issues)) {
+    if (item.historyOnly) add(5, "历史记录", item.note, "查看记录", task);
+    else if (item.retryAt)
+      add(
+        2,
+        "系统核实中",
+        `${clock(item.retryAt)} 自动只读核实 · ${item.note}`,
+        "查看详情",
+        task,
+      );
+    else if (unavailable || item.throttled)
+      add(2, "等待核实", item.note, "查看详情", task);
+    else add(1, "待确认", item.note || "上次操作待核对", "核实进度", task);
+  }
+  if (row.unclaimed)
+    add(
+      3,
+      "待领取",
+      `${row.unclaimed} 项可领，达标后仍需领取`,
+      unavailable || needsSync ? "查看详情" : "核对领奖",
+    );
+  if (row.dreamEnded)
+    add(5, "本期已结束", row.dreamEnded.reason, "查看详情", "dream-team");
+  for (const [task, item] of Object.entries(row.notices ?? {}))
+    add(5, "本轮跳过", item.note, "查看记录", task);
+  if (!items.length) {
+    if (!row.view) add(4, "未同步", "尚未同步今天的进度", "只读同步");
+    else if (row.done < row.total)
+      add(
+        4,
+        "未完成",
+        `日常 ${row.done}/${row.total} · ${row.plan.enabled ? (row.schedule?.title ?? "等待排程") : "还有任务未达标"}`,
+        "查看详情",
+      );
+  }
+  return items.sort((a, b) => a.rank - b.rank);
+}
+
+function roleStatus(row) {
+  if (row.waiting)
     return row.connection.state === "cooldown" ? "重连冷却" : "等待重连";
-  if (row.connection?.state === "connecting") return "连接中";
-  if (busy) return last?.status === "running" ? "执行中" : "排队中";
-  if (blocked) return "请连接后台";
+  if (row.connection.state === "connecting") return "连接中";
+  if (row.busy) return row.last?.status === "running" ? "执行中" : "排队中";
   if (row.held) return "前台使用中";
-  if (row.needsSync) return "请先同步";
-  if (row.scheduleError) return "排程异常";
-  if (action) return "需处理";
-  if (issue) return "待确认";
-  if (unclaimed) return "待领取";
-  if (view && !total) return "待解锁";
-  if (total && done === total) return "日常达标";
-  return view ? "未完成" : "未同步";
+  const first = row.steps[0];
+  if (first && first.rank < 4) return first.label;
+  if (!row.view) return "未同步";
+  if (!row.total) return "待解锁";
+  return row.done === row.total ? "日常达标" : "未完成";
 }
 export const goalState = (row, goal) =>
   row.view?.states?.find((t) => t.condition === goal.condition);
@@ -166,7 +250,14 @@ export function useToday() {
         pending.value.has(id) ||
         todayContext.value.submitting?.includes(id);
       const review = taskReview(
-        { history, view, weekView: freshWeek, locks, busy },
+        {
+          history,
+          view,
+          weekView: freshWeek,
+          locks,
+          busy,
+          pendingChecks: row.pendingChecks,
+        },
         now.value,
       );
       const round = history.find(
@@ -182,12 +273,6 @@ export function useToday() {
         (!round.until || round.until > now.value)
       )
         review.passes["camp-attack"] = round;
-      const action = Object.keys(review.actions).length > 0;
-      const issue =
-        !!row.needsSync ||
-        !!row.scheduleError ||
-        action ||
-        Object.keys(review.issues).length > 0;
       const unclaimed =
         (locks.points
           ? 0
@@ -206,22 +291,7 @@ export function useToday() {
         connection.state === "connecting" ||
         (session.value && (!lastRefresh.value || unreachable.value)) ||
         (!row.managed && knownRole(id));
-      const label = roleStatus(
-        { ...row, connection },
-        {
-          waiting,
-          busy,
-          blocked,
-          issue,
-          action,
-          last,
-          unclaimed,
-          done,
-          total,
-          view,
-        },
-      );
-      return {
+      const role = {
         ...row,
         view,
         levelId: view?.levelId ?? row.levelId,
@@ -238,11 +308,13 @@ export function useToday() {
         last,
         busy,
         blocked,
-        issue,
-        label,
         plan: row.plan ?? defaults(),
         schedule: roleSchedule({ ...row, locks }, now.value),
       };
+      role.steps = roleSteps(role);
+      role.issue = role.steps.some((step) => step.rank < 2);
+      role.label = roleStatus(role);
+      return role;
     });
   });
   function save() {
@@ -355,7 +427,7 @@ export function useToday() {
   const manualPending = computed(() =>
     Array.from(localPending.value.values()).join("、"),
   );
-  async function run(list, mode, once = false) {
+  async function run(list, mode, once = false, verifyTask = "") {
     // A role may be refreshed or revoked while the confirmation is open.
     // Require a new confirmation if an action can spend or compete that could not before.
     const sameConsent = (old, row) =>
@@ -437,7 +509,12 @@ export function useToday() {
           );
         }
         const accepted = results.filter((item) => item.ok).length;
-        if (accepted) message.success(`后台已接收 ${accepted} 个角色`);
+        if (accepted)
+          message.success(
+            verifyTask && mode === "overview-sync" && remote.length === 1
+              ? `${remote[0].name} · 已提交只读核实（${verifyTask}），进度见执行记录`
+              : `后台已接收 ${accepted} 个角色`,
+          );
         const failures = results.filter((item) => !item.ok);
         if (failures.length)
           message.warning(

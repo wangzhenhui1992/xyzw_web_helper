@@ -559,3 +559,149 @@ test("营地挑战回执未知时，只有重新核实个人场次才能继续",
     undefined,
   );
 });
+
+test("同角色梦境全员阵亡后结束本期，灯神独立待核，历史回执不改写", () => {
+  const dream = "dream-team";
+  const genie = "genie-auto";
+  const history = [
+    record(
+      dream,
+      "done",
+      { [dream]: outcome("skipped", "本期梦境咸将均已阵亡") },
+      100,
+    ),
+    record("all", "partial", {
+      [dream]: outcome("deferred", "梦境战斗结果待核对"),
+      [genie]: outcome(
+        "deferred",
+        "灯神战斗结果、挑战次数或通关层数不一致，已停止",
+      ),
+    }),
+  ];
+  const data = { dream: "本期已选将", dreamTeam: { ids: [107], floor: 111 } };
+  const row = progress(history, data);
+  const cell = cycleCell(
+    row,
+    cycleColumns.find((c) => c.id === "dream"),
+    now,
+  );
+  assert.equal(cell.full, true);
+  assert.match(cell.tip, /111.*阵亡/);
+  assert.equal(row.issues[dream], undefined);
+  assert.ok(row.issues[genie]);
+  const after = progress(history, {
+    ...data,
+    genieReview: { at: now, [genie]: 1 },
+  });
+  assert.equal(after.issues[genie].historyOnly, true);
+  assert.match(after.issues[genie].note, /1\/10.*缺少战前数据/);
+  assert.equal(history[1].results[dream].status, "deferred");
+  assert.equal(history[1].results[genie].historyOnly, undefined);
+});
+
+test("后续通用同步不冒认战斗成功，跨日待核证据显示下次系统复查时间", () => {
+  const info = {
+    at: now - 86400000,
+    retryAt: now + 60000,
+    note: "深海灯神等待读取",
+  };
+  const read = (pendingChecks) =>
+    taskReview(
+      {
+        history: [record("sync", "done")],
+        view: { updated: now },
+        locks: {},
+        pendingChecks,
+      },
+      now,
+    );
+  const row = read({ "deep-auto": info });
+  assert.equal(row.issues["deep-auto"].retryAt, info.retryAt);
+  assert.equal(row.issues["deep-auto"].status, "deferred");
+  assert.deepEqual(Object.keys(read({}).issues), []);
+  const missing = progress(
+    [
+      record("dream-team", "partial", {
+        "dream-team": outcome("deferred", "梦境战斗结果待核对"),
+      }),
+    ],
+    { dream: "本期已选将", dreamTeam: { ids: [107], floor: 111 } },
+  );
+  assert.ok(missing.issues["dream-team"]);
+  assert.equal(missing.dreamEnded, null);
+});
+
+test("单抽未执行和答题未提交归入提示，但不能覆盖先前已发未确认的请求", () => {
+  const last = record("all", "partial", {
+    gacha: outcome("deferred", "免费单抽记录缺失，未抽取"),
+    study: outcome(
+      "blocked",
+      "第 4 题（题号 284）与官方题库不符，未提交答案，今日不重开",
+    ),
+  });
+  const row = progress([last]);
+  assert.deepEqual(Object.keys(row.notices).sort(), ["gacha", "study"]);
+  assert.deepEqual(Object.keys(row.issues), []);
+  assert.deepEqual(Object.keys(row.actions), []);
+  const earlier = record(
+    "gacha",
+    "partial",
+    { gacha: outcome("deferred", "免费次数待核对") },
+    3000,
+  );
+  const conflict = progress([last, earlier]);
+  assert.equal(conflict.issues.gacha.note, "免费次数待核对");
+});
+
+test("旧梦境需本期有效主动回读，当前阵容优先于旧阵亡记录，未决场次仍保留", () => {
+  const id = "dream-team";
+  const history = [
+    record(
+      id,
+      "done",
+      { [id]: outcome("skipped", "本期梦境咸将均已阵亡") },
+      100,
+    ),
+    record(id, "partial", {
+      [id]: outcome("deferred", "已核实选将 5 名 · 梦境战斗结果待核对"),
+    }),
+  ];
+  const team = { beginTime: now / 1000 - 3600, floor: 111, ids: [107] };
+  const read = (extra, pendingChecks) =>
+    progress(history, {
+      dream: "本期已选将",
+      dreamTeam: { ...team, ...extra },
+      pendingChecks,
+    });
+  assert.equal(read().dreamEnded, null);
+  assert.ok(!read().issues[id].historyOnly);
+  for (const extra of [{ ids: [] }, { floor: 0 }, { reviewedAt: now - 2000 }])
+    assert.ok(!read({ reviewedAt: now, ...extra }).issues[id].historyOnly);
+  const checked = read({ reviewedAt: now });
+  assert.equal(checked.issues[id].historyOnly, true);
+  assert.match(checked.issues[id].note, /111.*无法确认当场胜负/);
+  assert.ok(
+    !read({ reviewedAt: now }, { [id]: { at: now } }).issues[id].historyOnly,
+  );
+});
+
+test("无可信次数不降级旧灯神，有战前凭据时沿用逐场核对", () => {
+  const id = "genie-auto";
+  const history = [
+    record("all", "partial", {
+      [id]: outcome(
+        "deferred",
+        "本轮已核实 1 场，通过 1 层 · 灯神战斗结果、挑战次数或通关层数不一致，已停止",
+      ),
+    }),
+  ];
+  const read = (count, pendingChecks) =>
+    progress(history, {
+      genieReview: { at: now, [id]: count, floors: { [id]: [1, 2, 3, 4] } },
+      pendingChecks,
+    }).issues[id];
+  assert.ok(!read(null).historyOnly);
+  assert.ok(!read(2, { [id]: { at: now } }).historyOnly);
+  assert.equal(read(2).historyOnly, true);
+  assert.match(read(2).note, /2\/10.*1\/2\/3\/4 层/);
+});

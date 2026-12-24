@@ -60,11 +60,19 @@ export function createTimetable(db, configuration, now) {
         });
     return loading;
   }
-  function select(id, plan) {
+  function select(id, plan, until) {
     const time = now();
     const marks = Object.fromEntries(
       list.all(id).map(({ task, at }) => [task, at]),
     );
+    // Do not move the durable slot mark: an updated schedule or a new period
+    // must remain eligible. Both the UI and the job queue use this projection.
+    if (
+      Number.isSafeInteger(until) &&
+      until > time &&
+      until <= time + 172800000
+    )
+      marks["dream-team"] = Math.max(marks["dream-team"] ?? 0, until - 1);
     const { due, upcoming } = selectSchedule(calendar, plan, time, marks);
     if (due.length) {
       // Leave untouched items pending after a failed batch, with time to cool down.

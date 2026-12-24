@@ -29,7 +29,13 @@ test("手动输入拒绝空内容，普通角色配置需预览且只新增", as
   ]);
   await expect(page.getByText(/跳过重复角色/)).toBeVisible();
   expect(read()).toHaveLength(2);
-  await button("确认新增 1 个角色").click();
+  // Wait until the opening scale transition stops moving the click target.
+  const confirm = button("确认新增 1 个角色");
+  await expect(page.getByRole("dialog").filter({ has: confirm })).toHaveCSS(
+    "opacity",
+    "1",
+  );
+  await confirm.click();
   await expect(button("同步这 1 个角色")).toBeVisible();
   expect(read().map((r) => r.id)).toEqual(["role-a", "role-b", "role-c"]);
   expect(read()[0].token).toBe(fixtureRoles()[0].token);

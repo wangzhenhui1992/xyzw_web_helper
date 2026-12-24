@@ -444,6 +444,7 @@ test("大冲关本周满分、今天已答、状态未知都不重开，题库�
   await run("study");
   assert.equal(calls.length, 0);
   role.study.beginTime = day - 1;
+  ctx.config.periodicConfigVersion = "study-test-01";
   ctx.effect = () => ({
     role: { study: { id: 17, beginTime: now } },
     questionList: [
@@ -455,6 +456,7 @@ test("大冲关本周满分、今天已答、状态未知都不重开，题库�
   assert.equal(outcome.status, "blocked");
   assert.match(outcome.reason, /第 1 题.*未提交/);
   assert.doesNotMatch(outcome.reason, /其他问题/);
+  assert.match(outcome.reason, /题文不符.*配置 study-test-01/);
   assert.equal(calls.length, 1);
 });
 
@@ -474,6 +476,8 @@ test("大冲关任一题答案冲突或选项变化时整场不答，不依赖�
     const outcome = await run("study");
     assert.equal(outcome.status, "blocked");
     assert.match(outcome.reason, /第 10 题/);
+    assert.match(outcome.reason, /题文不符|题型不符|选项不符|答案标记不符/);
+    assert.doesNotMatch(outcome.reason, /付费选项|题9（错误）/);
     assert.equal(calls.length, 1);
   }
 });

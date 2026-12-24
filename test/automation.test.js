@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { createBattleChecks } from "../automation/battleChecks.js";
 import { createApp } from "../automation/http.js";
 import { createScheduler } from "../automation/scheduler.js";
 import {
@@ -3182,9 +3183,13 @@ test("托管梦境只在授权和解锁后选将，跨周保留阵容，概览�
   const { view } = await run(scheduled);
   assert.equal(view.dream, "本期已选将");
   assert.deepEqual(view.dreamTeam, {
+    beginTime: dayStart - 86400,
     ids: [106, 105, 104, 103, 102],
     floor: 21,
   });
+  const overview = await run({ plan, hosted: true, mode: "overview-sync" });
+  assert.equal(overview.view.dreamTeam.reviewedAt, overview.view.updated);
+  assert.equal(count("fight_startdungeon"), 1);
   role.heroes[101].level = 8000;
   await run({ plan, hosted: true, mode: "dream-team" });
   assert.equal(count("dungeon_selecthero"), 1);
@@ -3873,4 +3878,235 @@ test("已授权自动续期的暂停角色只在主动同步时换证，核验�
   assert.equal(runs[0].mode, "overview-sync");
   assert.ok(roles[0].view);
   assert.equal(f.count("item_openbox"), 0);
+});
+
+function scheduledDream(f, hp = 100) {
+  Object.assign(f.raw.ConstantConf, { dreamTime: 172800, dreamUnlock: [3, 7] });
+  f.role.dungeon = {
+    beginTime: dayStart - 86400,
+    id: 111,
+    battleTeam: { 0: { heroId: 107, hp } },
+  };
+  return { ...defaults(), enabled: true, tasks: ["dream-team"] };
+}
+
+test("同一期梦境丢回执，重启后只读复核两次，下一时段未核实不重放，核实结束后跳过本期", async (t) => {
+  const f = backend(t);
+  const { service: s, role, session, count, advance } = f;
+  const plan = scheduledDream(f);
+  await s.authorize(credentials);
+  s.configure(currentRole(s, credentials.id), plan);
+  const send = session.send;
+  session.send = async (cmd, args) => {
+    const response = await send(cmd, args);
+    if (cmd === "fight_startdungeon") throw new Error("connection lost");
+    return response;
+  };
+  s.enqueue(currentRole(s, credentials.id), "dream-team");
+  await idle(s);
+  assert.equal(count("fight_startdungeon"), 1);
+  const state = s.status().roles[0].pendingChecks["dream-team"];
+  assert.equal(state.retryAt, morning + 60000);
+  assert.equal("proof" in state, false);
+  const next = f.restart();
+  const tick = async (ms) => {
+    advance(ms);
+    next.tick();
+    await idle(next);
+  };
+  await tick(60000);
+  assert.equal(next.status().runs[0].mode, "sync");
+  assert.equal(next.status().runs[0].kind, "auto");
+  assert.equal(next.status().runs[0].results["dream-team"].status, "deferred");
+  assert.equal(
+    next.status().roles[0].pendingChecks["dream-team"].retryAt,
+    morning + 360000,
+  );
+  await tick(300000);
+  assert.equal(
+    next.status().roles[0].pendingChecks["dream-team"].retryAt,
+    undefined,
+  );
+  await tick(60000); // The unconsumed 07:48 slot may read, but must not attack.
+  assert.equal(count("fight_startdungeon"), 1);
+  const n = next.status().runs.length;
+  await tick(60000);
+  assert.equal(next.status().runs.length, n);
+  role.dungeon.battleTeam[0].hp = 0;
+  next.enqueue(currentRole(next, credentials.id), "overview-sync");
+  await idle(next);
+  const data = next.status();
+  assert.equal(data.runs[0].results["dream-team"].status, "checked");
+  assert.deepEqual(data.roles[0].pendingChecks, {});
+  assert.equal(data.roles[0].view.dreamTeam.terminal.cleared, false);
+  assert.equal(
+    data.roles[0].view.dreamTeam.terminal.until,
+    (dayStart + 86400) * 1000,
+  );
+  assert.equal(
+    data.roles[0].upcoming["dream-team"],
+    (dayStart + 2 * 86400 + 48 * 60) * 1000,
+  );
+  await tick(3600000);
+  assert.equal(next.status().runs.length, data.runs.length);
+  assert.equal(count("fight_startdungeon"), 1);
+});
+
+test("梦境结束状态跨重启保留，下一期开启后仍按计划评估", async (t) => {
+  const f = backend(t);
+  const { service: s, role, count, advance } = f;
+  const plan = scheduledDream(f, 0);
+  await s.authorize(credentials);
+  s.configure(currentRole(s, credentials.id), plan);
+  s.tick();
+  await idle(s);
+  assert.equal(
+    s.status().roles[0].view.dreamTeam.terminal.reason,
+    "本期梦境咸将均已阵亡",
+  );
+  const next = f.restart();
+  advance(3600000);
+  next.tick();
+  await idle(next);
+  assert.equal(next.status().runs.length, 1);
+  assert.equal(count("fight_startdungeon"), 0);
+  advance(2 * 86400000 - 3600000);
+  role.dailyTask.dailyTime += 2 * 86400;
+  role.dungeon.beginTime = role.dailyTask.dailyTime;
+  role.dungeon.battleTeam[0].hp = 50;
+  next.tick();
+  await idle(next);
+  assert.equal(count("fight_startdungeon"), 1);
+});
+
+test("混合计划中深海灯神只在选定周几复核，梦境按本期开放时间独立复核", (t) => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec(
+    "CREATE TABLE roles(gameId TEXT UNIQUE); INSERT INTO roles VALUES('900')",
+  );
+  let now = Date.parse("2026-12-23T23:59:59+08:00");
+  const checks = createBattleChecks(db, () => now);
+  const plan = {
+    ...defaults(),
+    enabled: true,
+    weekdays: [3, 5],
+    tasks: ["deep-auto", "2", "dream-team"],
+  };
+  const deep = { roleId: "900", task: "deep-auto" };
+  checks.mark("900", "deep-auto", deep);
+  now += 60000; // 周四，日常计划仍启用
+  assert.equal(checks.status("900", plan)["deep-auto"].retryAt, undefined);
+  assert.equal(checks.claim("900", plan), false);
+  assert.deepEqual(checks.proofs("900")["deep-auto"], deep);
+  checks.mark("900", "dream-team", {
+    roleId: "900",
+    until: Date.parse("2026-12-25T00:00:00+08:00"),
+  });
+  now += 60000;
+  assert.equal(checks.status("900", plan)["dream-team"].retryAt, now);
+  assert.equal(checks.claim("900", plan), true);
+  now += 86400000; // 周五，深海灯神的首次复核机会仍然保留
+  assert.equal(checks.claim("900", plan), true);
+  assert.equal(checks.status("900", plan)["deep-auto"].retryAt, now + 300000);
+});
+
+test("梦境本期已结束时保留证据且不消耗复核次数，同计划灯神仍可复核", (t) => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec(
+    "CREATE TABLE roles(gameId TEXT UNIQUE); INSERT INTO roles VALUES('900')",
+  );
+  let now = morning;
+  const checks = createBattleChecks(db, () => now);
+  const plan = {
+    ...defaults(),
+    enabled: true,
+    tasks: ["dream-team", "genie-auto"],
+  };
+  const until = morning + 3600000;
+  const dream = { roleId: "900", until };
+  checks.mark("900", "dream-team", dream);
+  now += 60000;
+  assert.equal(
+    checks.status("900", plan, until)["dream-team"].retryAt,
+    undefined,
+  );
+  assert.equal(checks.claim("900", plan, until), false);
+  checks.mark("900", "genie-auto", { roleId: "900" });
+  now += 60000;
+  assert.equal(checks.status("900", plan, until)["genie-auto"].retryAt, now);
+  assert.equal(checks.claim("900", plan, until), true);
+  assert.equal(
+    checks.status("900", plan)["dream-team"].retryAt,
+    morning + 60000,
+  );
+  assert.deepEqual(checks.proofs("900")["dream-team"], dream);
+});
+
+test("深海灯神缺失胜负不重放，暂停后无自动复核，主动概览按原场次只读核实", async (t) => {
+  const f = backend(t);
+  const { service: s, raw, role, advance, count } = f;
+  raw.genieConf = { 5: { id: 5, maxLevel: 10 } };
+  raw.ConstantConf.PearlGenieWeekLimit = 10;
+  Object.assign(role, {
+    season: 7,
+    genie: { 5: 1 },
+    genieBattleTeam: { 5: { 0: 101 } },
+    heroes: { 101: { level: 1 } },
+    statistics: { "pearl:genie:battle": 3 },
+    statisticsTime: { "pearl:genie:battle": dayStart + 1 },
+  });
+  await s.authorize(credentials);
+  const id = credentials.id;
+  const plan = { ...defaults(), enabled: true, tasks: ["deep-auto"] };
+  s.configure(currentRole(s, id), plan);
+  s.enqueue(currentRole(s, id), "deep-auto");
+  await idle(s);
+  assert.equal(count("fight_startgenie"), 1);
+  assert.equal(s.status().runs[0].results["deep-auto"].status, "deferred");
+  s.configure(currentRole(s, id), { ...plan, enabled: false });
+  const next = f.restart();
+  advance(120000);
+  next.tick();
+  await idle(next);
+  assert.equal(next.status().runs.length, 1);
+  assert.equal(
+    next.status().roles[0].pendingChecks["deep-auto"].retryAt,
+    undefined,
+  );
+  role.statistics["pearl:genie:battle"] = 4;
+  next.enqueue(currentRole(next, id), "overview-sync");
+  await idle(next);
+  const data = next.status();
+  assert.equal(data.roles[0].view.genieReview["deep-auto"], 4);
+  assert.deepEqual(data.roles[0].view.genieReview.floors["deep-auto"], [2]);
+  assert.equal(data.runs[0].results["deep-auto"].status, "checked");
+  assert.match(data.runs[0].results["deep-auto"].note, /4\/10/);
+  assert.equal(data.roles[0].plan.enabled, false);
+  assert.deepEqual(data.roles[0].pendingChecks, {});
+  assert.equal(count("fight_startgenie"), 1);
+});
+
+test("免费日单抽只接受显式可用记录，第二时间戳已有记录或数据异常均禁止抽取", async () => {
+  for (const [stamp, other, expected] of [
+    [undefined, undefined, 0],
+    [0, dayStart + 86400, 0],
+    [0, null, 0],
+    [1, undefined, 0],
+    [dayStart, 0, 1],
+    [0, undefined, 1],
+  ]) {
+    const { role, daily, raw, run, count } = fixture();
+    daily.dailyTime += 86400;
+    raw.GachaConstant = { gachaFreeNum: 1, gachaFreeDay: [2, 4, 6] };
+    if (stamp !== undefined) role.statistics["gacha:free"] = stamp;
+    if (other !== undefined) role.statisticsTime["gacha:free"] = other;
+    const { results } = await run({
+      mode: "gacha",
+      now: () => morning + 86400000,
+    });
+    assert.equal(count("gacha_drawreward"), expected);
+    assert.equal(results.gacha.status, expected ? "deferred" : "skipped");
+  }
 });

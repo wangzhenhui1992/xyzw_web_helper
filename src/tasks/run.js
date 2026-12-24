@@ -3,6 +3,7 @@ import {
   clubSignInStatus,
   dreamSelectionSkipReason,
   freeGachaSkipReason,
+  freeGachaUsed,
   getClaimablePointRewards,
   getDailyArenaState,
   getDailyGenieState,
@@ -22,9 +23,15 @@ import {
 } from "./contests.js";
 import { peachRewards, summarizeCamp, weeklyPass } from "./cycles.js";
 import { boxBatch, catalogOffer, chestName, chestStock } from "./dailySpend.js";
-import { dreamCleared, dreamMembers } from "./dreamSelection.js";
+import {
+  dreamCleared,
+  dreamMembers,
+  dreamTerminal,
+  verifyDream,
+} from "./dreamSelection.js";
 import { runEvoTower } from "./evoTower.js";
 import { clubBossProgress, collectBottles, runFreeDaily } from "./freeDaily.js";
+import { genieReview, verifyGenie } from "./genieChallenge.js";
 import { runMoreEvents } from "./moreEvents.js";
 import {
   allowed,
@@ -122,6 +129,7 @@ function snapshot(role, config, raw, now) {
   const dream = locks.dream
     ? null
     : dreamSelectionSkipReason(role, config, now);
+  const terminal = dream === "本期已选将" && dreamTerminal(role, now, config);
   const states = locks.points ? [] : getDailyTaskStates(role, config);
   const rewards = (weekly) => {
     const tiers = weekly ? config.weeklyRewards : config.dailyRewards;
@@ -157,9 +165,11 @@ function snapshot(role, config, raw, now) {
     dream,
     ...(dream === "本期已选将" && {
       dreamTeam: {
+        beginTime: role.dungeon.beginTime,
         ids: dreamMembers(role.dungeon).map((m) => m.heroId),
         floor: role.dungeon.id ?? role.dungeon.levelId,
         ...(dreamCleared(role.dungeon) && { cleared: true }),
+        ...(terminal && { terminal }),
       },
     }),
     passes: {},
@@ -183,6 +193,8 @@ export async function runPlan({
   report = () => {},
   reserve = () => false,
   confirmedGift = () => false,
+  pendingChecks = {},
+  recordCheck = () => {},
   sleep = wait,
   now = Date.now,
 }) {
@@ -294,6 +306,19 @@ export async function runPlan({
     assertLive();
     const prior = view ?? previous;
     view = snapshot(role, config, raw, now());
+    if (mode === "overview-sync") {
+      // Preserve what this read actually established. It is not evidence of
+      // which historical challenge caused a change in the game counters.
+      view.genieReview = genieReview(role, view.updated);
+      if (view.dreamTeam?.ids.length) view.dreamTeam.reviewedAt = view.updated;
+    } else if (prior?.roleId === actual && prior.day === started) {
+      if (prior.genieReview) view.genieReview = prior.genieReview;
+      if (
+        prior.dreamTeam?.reviewedAt &&
+        prior.dreamTeam.beginTime === view.dreamTeam?.beginTime
+      )
+        view.dreamTeam.reviewedAt = prior.dreamTeam.reviewedAt;
+    }
     if (prior?.roleId === actual) {
       for (const [id, entry] of Object.entries(prior.passes ?? {})) {
         if (
@@ -311,13 +336,6 @@ export async function runPlan({
     return role;
   }
   const state = (id) => view.states.find((t) => t.condition === id);
-  const freeDrawUsed = () =>
-    [role.statistics?.["gacha:free"], role.statisticsTime?.["gacha:free"]].some(
-      (stamp) =>
-        Number.isSafeInteger(stamp) &&
-        stamp >= serverDay &&
-        stamp < serverDay + 86400,
-    );
   function result(id, status, note, details = {}) {
     const priorBattles = results[id]?.battles;
     results[id] = { status, note };
@@ -406,7 +424,7 @@ export async function runPlan({
         );
       }
       if (error.gameCode === 200020 && id === "gacha")
-        return freeDrawUsed()
+        return freeGachaUsed(role)
           ? result(id, "completed", "游戏回读确认今日已完成")
           : result(
               id,
@@ -418,6 +436,22 @@ export async function runPlan({
     }
   }
   await read();
+  // A scheduled check and the inbox action both reconcile the original
+  // proof without entering any executor, consuming slots or sending a write.
+  if (mode === "sync" || mode === "overview-sync") {
+    for (const [id, proof] of Object.entries(pendingChecks)) {
+      const answer =
+        id === "dream-team"
+          ? verifyDream(proof, role, now())
+          : verifyGenie(proof, role, now());
+      if (answer.status !== "deferred") recordCheck(id, null);
+      result(
+        id,
+        answer.status === "expired" ? "skipped" : answer.status,
+        answer.reason,
+      );
+    }
+  }
   if (mode === "sync") return { view, results };
   if (selected) {
     // One verified read covers every due slot for this role. Record locked
@@ -808,6 +842,11 @@ export async function runPlan({
           ...contest,
           role,
           plan,
+          pending: pendingChecks[id],
+          markPending: (proof) => {
+            assertLive();
+            recordCheck(id, proof);
+          },
           yieldTurn,
           readRole: read,
           battleVersion: session.battleVersion,
@@ -998,17 +1037,13 @@ export async function runPlan({
       }
       if (id === "gacha") {
         await read();
-        if (freeDrawUsed())
-          return result(id, "skipped", "今天的免费次数已使用");
-        if (!Number.isSafeInteger(role.statistics?.["gacha:free"]))
-          return result(id, "deferred", "免费单抽记录缺失，未抽取");
         const reason = freeGachaSkipReason(role, config);
-        if (reason === null || config.gacha?.gachaFreeNum !== 1)
-          return result(id, "deferred", "无法核实当日免费单抽");
+        if (reason === null)
+          return result(id, "skipped", "免费单抽资格未确认，本轮未抽取");
         if (reason) return result(id, "skipped", reason);
         await send("gacha_drawreward", { num: 1, isGroup: false });
         await read();
-        const confirmed = freeDrawUsed();
+        const confirmed = freeGachaUsed(role);
         return result(
           id,
           confirmed ? "completed" : "deferred",

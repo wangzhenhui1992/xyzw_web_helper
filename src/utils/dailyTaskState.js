@@ -272,24 +272,46 @@ const serverWeekday = (seconds) =>
   new Date((seconds + 8 * 3600) * 1000).getUTCDay() || 7;
 
 // Both checks return "" when eligible, a reason to skip, or null for unknown state.
+// Both frontends and the scheduler must see an explicit safe timestamp.
+// A missing field is not proof of a free attempt. A second, newer server
+// marker can veto a draw even if the first record has not caught up.
+export function freeGachaUsed(role) {
+  const day = role?.dailyTask?.dailyTime;
+  if (!Number.isSafeInteger(day) || day <= 0) return false;
+  return [role.statistics, role.statisticsTime].some((table) => {
+    const stamp = table?.["gacha:free"];
+    return Number.isSafeInteger(stamp) && stamp >= day && stamp < day + 86400;
+  });
+}
+
 export function freeGachaSkipReason(role, config) {
   const gacha = config.gacha;
+  const day = role?.dailyTask?.dailyTime;
   if (
-    !Number.isInteger(gacha?.gachaFreeNum) ||
-    gacha.gachaFreeNum < 0 ||
+    !Number.isSafeInteger(day) ||
+    day <= 0 ||
+    ![0, 1].includes(gacha?.gachaFreeNum) ||
     !validWeekdays(gacha.gachaFreeDay)
   )
     return null;
-  const day = role.dailyTask.dailyTime;
   if (!gacha.gachaFreeNum || !gacha.gachaFreeDay.includes(serverWeekday(day)))
     return "今天没有免费次数";
+  if (freeGachaUsed(role)) return "今天的免费次数已使用";
   const stats = role.statistics;
-  if (!stats || typeof stats !== "object" || Array.isArray(stats)) return null;
-  const stamp = Object.hasOwn(stats, "gacha:free") ? stats["gacha:free"] : 0;
-  if (!Number.isSafeInteger(stamp) || stamp < 0) return null;
-  const midnight = Math.floor((day + 8 * 3600) / 86400) * 86400 - 8 * 3600;
-  if (stamp >= midnight + 86400) return null;
-  return stamp >= midnight ? "今天的免费次数已使用" : "";
+  const times = role.statisticsTime;
+  const valid = (table) =>
+    table && typeof table === "object" && !Array.isArray(table);
+  const previous = (stamp) =>
+    Number.isSafeInteger(stamp) &&
+    (stamp === 0 || (stamp >= 1e9 && stamp < day));
+  if (!valid(stats) || !previous(stats["gacha:free"])) return null;
+  if (
+    times !== undefined &&
+    (!valid(times) ||
+      (Object.hasOwn(times, "gacha:free") && !previous(times["gacha:free"])))
+  )
+    return null;
+  return "";
 }
 
 export function clubSignInStatus(role) {
