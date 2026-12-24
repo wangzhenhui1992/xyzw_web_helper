@@ -119,6 +119,7 @@ test("真实后台配合模拟游戏，逐个角色授权，关闭页面后定�
   const url = `http://127.0.0.1:${app.address().port}/`;
   async function login(p) {
     await p.goto(url);
+    await p.getByLabel("用户名", { exact: true }).fill("admin");
     await p.locator('input[type="password"]').fill("demo-key");
     await p.getByLabel(/信任此设备/).check();
     await p.getByRole("button", { name: "登录", exact: true }).click();

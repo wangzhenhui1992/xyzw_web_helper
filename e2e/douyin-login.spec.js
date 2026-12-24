@@ -150,6 +150,7 @@ test("抖音 App 扫码用官方授权窗口和真实站内回调，仅在兑换
       });
     });
     await page.goto(`${origin}/tokens`);
+    await page.getByLabel("用户名", { exact: true }).fill("admin");
     await page.locator("input[type=password]").fill("test-key");
     await page.getByRole("button", { name: "登录", exact: true }).click();
     await page.getByText("抖音 App 扫码", { exact: true }).click();

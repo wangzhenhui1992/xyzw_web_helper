@@ -16,6 +16,7 @@ import { createScheduler } from "./scheduler.js";
 const derive = promisify(scrypt);
 const params = { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 };
 const firstId = 1;
+const loginPause = 3 * 60 * 60 * 1000;
 const encoded = (salt, key) => `${salt}.${key.toString("base64url")}`;
 export function initialDigest(password) {
   const salt = randomBytes(16).toString("base64url");
@@ -56,7 +57,11 @@ export function createUsers({
  role TEXT NOT NULL CHECK(role IN ('admin','user')),digest TEXT NOT NULL,
  must_change INTEGER NOT NULL,version INTEGER DEFAULT 1,created INTEGER NOT NULL,last_login INTEGER);
  CREATE TABLE IF NOT EXISTS sessions(
- id TEXT PRIMARY KEY,user_id INTEGER REFERENCES users(id),version INTEGER,expires INTEGER NOT NULL);`);
+ id TEXT PRIMARY KEY,user_id INTEGER REFERENCES users(id),version INTEGER,expires INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS login_guard(
+ id INTEGER PRIMARY KEY CHECK(id=1),failures INTEGER NOT NULL DEFAULT 0,
+ lockedAt INTEGER,lockedUntil INTEGER,unread INTEGER NOT NULL DEFAULT 0);
+ INSERT OR IGNORE INTO login_guard(id) VALUES(1);`);
   if (
     !db
       .prepare("PRAGMA table_info(users)")
@@ -146,20 +151,64 @@ export function createUsers({
     db.prepare("DELETE FROM sessions WHERE user_id=?").run(row.id);
     return byId.get(row.id);
   }
+  const guard = db.prepare("SELECT * FROM login_guard WHERE id=1");
+  function loginLock(event = guard.get()) {
+    const retryAfter = Math.ceil((event.lockedUntil - clock()) / 1000);
+    return retryAfter > 0
+      ? { lockedUntil: event.lockedUntil, retryAfter }
+      : null;
+  }
+  function loginNotice(user) {
+    if (user.role !== "admin") return null;
+    const event = guard.get();
+    if (!event.unread) return null;
+    return {
+      lockedAt: event.lockedAt,
+      lockedUntil: event.lockedUntil,
+      count: event.unread,
+      retryAfter: loginLock(event)?.retryAfter ?? 0,
+    };
+  }
+  function acknowledgeLoginNotice(user, lockedAt) {
+    if (user.role !== "admin" || !Number.isSafeInteger(lockedAt))
+      throw new TaskError("登录提醒无效");
+    db.prepare("UPDATE login_guard SET unread=0 WHERE id=1 AND lockedAt=?").run(
+      lockedAt,
+    );
+    return loginNotice(user);
+  }
+  // One statement records the third failure, starts a fixed pause and leaves
+  // a durable notice. Expiry and later successful logins never mark it read.
+  const failed = db.prepare(`UPDATE login_guard SET
+    failures=CASE WHEN failures=2 THEN 0 ELSE failures+1 END,
+    lockedAt=CASE WHEN failures=2 THEN ? ELSE lockedAt END,
+    lockedUntil=CASE WHEN failures=2 THEN ? ELSE lockedUntil END,
+    unread=unread+(failures=2)
+    WHERE id=1 AND (lockedUntil IS NULL OR lockedUntil<=?)`);
   async function authenticate(data) {
     const name = normalize(data?.username);
-    const row = name.length <= 32 ? byName.get(name) : undefined;
-    const valid = await matches(
-      data?.password,
-      (row ?? byId.get(firstId)).digest,
-    );
     if (
-      !valid ||
-      !row ||
-      row.disabled ||
-      row.version !== byId.get(row.id)?.version
+      !name ||
+      name.length > 32 ||
+      typeof data?.password !== "string" ||
+      !data.password ||
+      data.password.length > 256
     )
       return null;
+    const row = byName.get(name);
+    const valid = await matches(
+      data.password,
+      (row ?? byId.get(firstId)).digest,
+    );
+    if (!row || !valid || row.disabled) {
+      const now = clock();
+      failed.run(now, now + loginPause, now);
+      return null;
+    }
+    if (row.version !== byId.get(row.id)?.version) return null;
+    db.prepare(
+      "UPDATE login_guard SET failures=0 WHERE id=1 AND failures>0",
+    ).run();
     if (!row.must_change) return row;
     if (!data.newPassword) return { requireChange: true };
     return replacePassword(row, data.password, data.newPassword);
@@ -232,6 +281,9 @@ export function createUsers({
     current,
     revoke,
     issue,
+    loginLock,
+    loginNotice,
+    acknowledgeLoginNotice,
     authenticate,
     change,
     create,

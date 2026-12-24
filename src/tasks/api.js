@@ -10,6 +10,16 @@ export const httpSite =
 export const loginAvailable =
   databasePage && (httpSite || window.isSecureContext);
 export const account = ref(null);
+export const loginNotice = ref(null);
+let noticeVersion = 0;
+export async function acknowledgeLoginNotice(lockedAt) {
+  const result = await api("login-notice-read", { lockedAt });
+  // A poll that began before this acknowledgement can still return unread.
+  if (loginNotice.value?.lockedAt === lockedAt) {
+    noticeVersion++;
+    loginNotice.value = result.loginNotice;
+  }
+}
 export function accountHeaders() {
   return {
     "X-XYZW": "1",
@@ -19,12 +29,15 @@ export function accountHeaders() {
 // The database service checks its HttpOnly cookie on every page load.
 export const session = ref(false);
 export function disconnect() {
+  noticeVersion++;
+  loginNotice.value = null;
   session.value = false;
   if (databasePage && persistence.connected)
     window.dispatchEvent(new Event("workspace-lock"));
 }
 export async function api(action, data = {}, closing = false) {
   if (!loginAvailable) throw new Error("请打开已配置的登录入口");
+  const version = noticeVersion;
   const request = action === "status" ? ++statusRequest : null;
   const body = JSON.stringify(data);
   const res = await fetch(`/api/automation/${action}`, {
@@ -46,6 +59,8 @@ export async function api(action, data = {}, closing = false) {
     if (res.status === 401 && action !== "login") disconnect();
     throw Object.assign(new Error(payload.error || "服务请求失败"), {
       status: res.status,
+      lockedUntil: payload.lockedUntil,
+      retryAfter: payload.retryAfter,
     });
   }
   if (action === "workspace") {
@@ -53,10 +68,14 @@ export async function api(action, data = {}, closing = false) {
       throw new Error("未能获取当前用户资料");
     if (account.value && payload.user.id !== account.value.id)
       throw new Error("账号已切换，请刷新页面");
+    noticeVersion++;
+    loginNotice.value = payload.loginNotice ?? null;
     account.value = payload.user;
     session.value = true;
   }
   if (request === statusRequest) {
+    if (version === noticeVersion && session.value && "loginNotice" in payload)
+      loginNotice.value = payload.loginNotice;
     remembered.clear();
     for (const row of payload.roles) remembered.add(row.id);
   }

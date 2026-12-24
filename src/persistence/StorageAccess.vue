@@ -25,6 +25,11 @@
         }}
       </p>
       <form v-if="loginAvailable" @submit.prevent="submit(true)">
+        <p v-if="account && error" class="warning">{{ error }}</p>
+        <p v-if="resumeAt" role="alert" class="warning">
+          密码连续输错 3 次，全站暂停新登录 3 小时。预计
+          {{ resumeAt }}（北京时间）恢复。
+        </p>
         <label v-if="!setup"
           >用户名<input
             type="text"
@@ -33,6 +38,7 @@
             required
             maxlength="32"
             :readonly="!!account"
+            :disabled="!!resumeAt"
         /></label>
         <label v-if="!setup"
           >密码<input
@@ -42,6 +48,7 @@
             maxlength="256"
             required
             autocomplete="current-password"
+            :disabled="!!resumeAt"
         /></label>
         <template v-else>
           <label
@@ -68,11 +75,23 @@
           当前使用 HTTP，传输未加密。请在可信网络使用专用密码。
         </p>
         <label v-else class="choice"
-          ><input type="checkbox" v-model="remember" />信任此设备 30 天</label
+          ><input
+            type="checkbox"
+            v-model="remember"
+            :disabled="!!resumeAt"
+          />信任此设备 30 天</label
         >
         <p v-if="notice" role="alert">{{ notice }}</p>
-        <button :disabled="pending">
-          {{ pending ? "正在验证…" : setup ? "保存并登录" : "登录" }}
+        <button :disabled="pending || !!resumeAt">
+          {{
+            resumeAt
+              ? "登录已暂停"
+              : pending
+                ? "正在验证…"
+                : setup
+                  ? "保存并登录"
+                  : "登录"
+          }}
         </button>
         <button
           v-if="setup"
@@ -103,25 +122,52 @@
   </main>
 </template>
 <script setup>
-import { ref } from "vue";
+import { onUnmounted, ref } from "vue";
 import { account, httpSite, loginAvailable } from "../tasks/api";
 import { databasePage } from "./store";
-const props = defineProps({ retry: Function, error: String });
-const username = ref(account.value?.username ?? "admin");
+const props = defineProps({
+  retry: Function,
+  error: String,
+  initialLock: Object,
+});
+const username = ref(account.value?.username ?? "");
 const password = ref("");
 const next = ref("");
 const repeat = ref("");
 const setup = ref(false);
-const notice = ref(props.error);
+const notice = ref(account.value ? "" : props.error);
 const canRetry = ref(!!props.error);
 const pending = ref(false);
 const remember = ref(false);
+const resumeAt = ref("");
+let unlockTimer;
+function showLock(lock) {
+  if (
+    !Number.isSafeInteger(lock?.lockedUntil) ||
+    !Number.isSafeInteger(lock.retryAfter) ||
+    lock.retryAfter <= 0
+  )
+    return false;
+  reset();
+  canRetry.value = false;
+  resumeAt.value = new Date(lock.lockedUntil).toLocaleString("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    dateStyle: "short",
+    timeStyle: "medium",
+    hour12: false,
+  });
+  // Rely on the server's remaining time even if the device clock is off.
+  unlockTimer = setTimeout(() => (resumeAt.value = ""), lock.retryAfter * 1000);
+  return true;
+}
+showLock(props.initialLock);
+onUnmounted(() => clearTimeout(unlockTimer));
 function reset() {
   setup.value = false;
   password.value = next.value = repeat.value = notice.value = "";
 }
 async function submit(login) {
-  if (pending.value) return;
+  if (pending.value || resumeAt.value) return;
   if (!databasePage) return window.location.reload();
   if (setup.value && next.value !== repeat.value) {
     notice.value = "两次输入的密码不一致";
@@ -147,6 +193,7 @@ async function submit(login) {
     }
     reset();
   } catch (e) {
+    if ((e.status === 429 || e.status === 401) && showLock(e)) return;
     if (e.status === 401) reset();
     canRetry.value = !e.status || e.status >= 500;
     notice.value = e.message;
@@ -253,7 +300,7 @@ button:hover {
   background: #086b57;
 }
 button:disabled {
-  cursor: wait;
+  cursor: not-allowed;
   opacity: 0.7;
 }
 .link,

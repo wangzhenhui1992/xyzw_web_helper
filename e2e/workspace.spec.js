@@ -29,6 +29,7 @@ test("未登录不加载旧数据，数据库导入后换浏览器可用，保�
     await p.goto(url);
     await expect(p.getByRole("heading", { name: "账号登录" })).toBeVisible();
     await expect(p.locator(".matrix")).toHaveCount(0);
+    await p.getByLabel("用户名", { exact: true }).fill("admin");
     await p.getByLabel("密码", { exact: true }).fill("test-owner");
     await p.getByRole("button", { name: "登录", exact: true }).click();
     await expect(p.getByRole("button", { name: "个人数据库" })).toBeVisible();

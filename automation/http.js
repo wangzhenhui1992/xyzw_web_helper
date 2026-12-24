@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { extname, resolve, sep } from "node:path";
 import { TaskError } from "../src/tasks/run.js";
 
+import { consoleEntry } from "./consoleEntry.js";
 import { callbackPath, createDouyin, serveDouyinCallback } from "./douyin.js";
 import { forwardLogin, loginRoute } from "./login.js";
 import { PlanConflict } from "./scheduler.js";
@@ -51,11 +52,14 @@ export function createApp({
   access,
   dist,
   origin,
+  loginPath,
   loginRequest = forwardLogin,
   douyin,
   devicesPath = ":memory:",
   now: clock = Date.now,
 }) {
+  const entry =
+    loginPath === undefined ? null : consoleEntry(loginPath, access, origin);
   const httpSite = origin?.startsWith("http://");
   const scan = createDouyin(douyin, clock);
   const flags = `Path=/api/; HttpOnly; SameSite=Strict${origin?.startsWith("https://") ? "; Secure" : ""}`;
@@ -79,6 +83,20 @@ export function createApp({
     } finally {
       hashing--;
     }
+  }
+  // Serialize authentication, including first-login password replacement.
+  // Recheck the guard when each queued request reaches the front.
+  let loginQueue = Promise.resolve();
+  let waiting = 0;
+  function enqueueLogin(check) {
+    waiting++;
+    const result = loginQueue.then(check);
+    loginQueue = result
+      .catch(() => {})
+      .finally(() => {
+        waiting--;
+      });
+    return result;
   }
   const root = resolve(dist);
   const server = createServer(async (req, res) => {
@@ -106,6 +124,17 @@ export function createApp({
         !/^(?:localhost|127\.0\.0\.1):\d+$/.test(req.headers.host)
       )
         return json(403, {});
+      const entered = !entry || entry.allowed(req);
+      if (entry && path === loginPath && req.method === "GET") {
+        if (!entered) res.setHeader("Set-Cookie", entry.cookie());
+        res.writeHead(303, { Location: "/" });
+        return res.end();
+      }
+      if (
+        !entered &&
+        (!path.startsWith("/api/") || path === "/api/automation/login")
+      )
+        return json(404, {});
       if (path.startsWith("/api/")) {
         const allowed = origin || `http://${req.headers.host}`;
         if (
@@ -127,7 +156,13 @@ export function createApp({
         const sameUser = () => user && current()?.id === user.id;
         const tabOwner = req.headers["x-xyzw-account"];
         const wrongUser = () => tabOwner !== String(user.id);
-        const expired = () => json(401, { error: "请先登录账号" });
+        const expired = () =>
+          json(401, {
+            error: "请先登录账号",
+            ...(entered && path === "/api/automation/workspace"
+              ? users.loginLock()
+              : null),
+          });
         if (!path.startsWith("/api/automation/")) {
           const route = loginRoute(req.method, url);
           if (!route) return json(404, {});
@@ -173,26 +208,41 @@ export function createApp({
           });
         const action = path.slice(16);
         if (action === "login") {
+          const locked = (lock) => {
+            res.setHeader("Retry-After", String(lock.retryAfter));
+            return json(429, { error: "登录已暂停，请在恢复后重试", ...lock });
+          };
+          const limited = () =>
+            json(429, { error: "登录过于频繁，请稍后再试" });
+          const pause = users.loginLock();
+          if (pause) return locked(pause);
           const data = await body(req, 4096);
-          const now = clock();
-          attempts = attempts.filter((t) => now - t < 60000);
-          if (attempts.length >= 8 || busy())
-            return json(429, { error: "登录过于频繁，请稍后再试" });
-          const row = await hashJob(() => users.authenticate(data));
-          if (!row) {
-            attempts.push(now);
-            return json(401, { error: "用户名或密码不正确" });
-          }
-          if (row.requireChange) return json(200, { requireChange: true });
-          const trusted = !httpSite && data.remember === true;
-          const session = users.issue(row, allowed, trusted);
-          users.revoke(digest);
-          scan.revoke(digest);
-          res.setHeader(
-            "Set-Cookie",
-            `xyzw_admin=${session.token}; ${flags}${trusted ? `; Max-Age=${session.lifetime}` : ""}`,
-          );
-          return json(200, { ok: true });
+          if (waiting >= 8) return limited();
+          return await enqueueLogin(async () => {
+            const lock = users.loginLock();
+            if (lock) return locked(lock);
+            const now = clock();
+            attempts = attempts.filter((t) => now - t < 60000);
+            if (attempts.length >= 8 || busy()) return limited();
+            const row = await hashJob(() => users.authenticate(data));
+            if (!row) {
+              attempts.push(now);
+              const active = users.loginLock();
+              if (active) return locked(active);
+              return json(401, { error: "用户名或密码不正确" });
+            }
+            if (row.requireChange) return json(200, { requireChange: true });
+            const trusted = !httpSite && data.remember === true;
+            const session = users.issue(row, allowed, trusted);
+            users.revoke(digest);
+            scan.revoke(digest);
+            const cookies = [
+              `xyzw_admin=${session.token}; ${flags}${trusted ? `; Max-Age=${session.lifetime}` : ""}`,
+            ];
+            if (entry) cookies.push(entry.cookie(trusted && session.lifetime));
+            res.setHeader("Set-Cookie", cookies);
+            return json(200, { ok: true });
+          });
         }
         if (
           !user ||
@@ -211,10 +261,19 @@ export function createApp({
         const logout = () => {
           users.revoke(digest);
           scan.revoke(digest);
-          res.setHeader("Set-Cookie", `xyzw_admin=; Max-Age=0; ${flags}`);
+          const cookies = [`xyzw_admin=; Max-Age=0; ${flags}`];
+          if (entry && entered) cookies.push(entry.cookie());
+          res.setHeader("Set-Cookie", cookies);
           return json(200, { ok: true });
         };
         if (action === "logout") return logout();
+        if (action === "login-notice-read") {
+          if (user.role !== "admin")
+            return json(403, { error: "仅管理员可确认登录提醒" });
+          return json(200, {
+            loginNotice: users.acknowledgeLoginNotice(user, data?.lockedAt),
+          });
+        }
         if (action === "douyin-config")
           return json(200, { enabled: scan.enabled(allowed) });
         if (action === "douyin-start")
@@ -283,7 +342,11 @@ export function createApp({
           if (action === "workspace-claim")
             return json(200, scheduler.workspace.claim(data, clock()));
           if (action === "workspace")
-            return json(200, { user, records: scheduler.workspace.read() });
+            return json(200, {
+              user,
+              records: scheduler.workspace.read(),
+              loginNotice: users.loginNotice(user),
+            });
           return json(200, {
             versions: scheduler.workspace.write(data?.changes),
           });
@@ -307,7 +370,10 @@ export function createApp({
           throw new TaskError("缺少角色");
         switch (action) {
           case "status":
-            return json(200, scheduler.status());
+            return json(200, {
+              ...scheduler.status(),
+              loginNotice: users.loginNotice(user),
+            });
           case "authorize":
             return json(200, {
               gameId: await scheduler.authorize(data),

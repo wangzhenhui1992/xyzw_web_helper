@@ -64,6 +64,11 @@
         </div>
       </div>
     </header>
+    <LoginNotice
+      v-if="session && loginNotice"
+      :key="loginNotice.lockedAt"
+      :notice="loginNotice"
+    />
     <WorkspacePanel ref="panel" />
     <RouterView />
     <NModal
@@ -90,10 +95,11 @@ import { computed, onMounted, onUnmounted, provide, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { useTheme } from "@/composables/useTheme";
 import AccountPanel from "@/persistence/AccountPanel.vue";
+import LoginNotice from "@/persistence/LoginNotice.vue";
 import { databasePage, persistence } from "@/persistence/store";
 import WorkspacePanel from "@/persistence/WorkspacePanel.vue";
 import { useTokenStore } from "@/stores/tokenStore";
-import { account, api, foreground, session } from "@/tasks/api";
+import { account, api, foreground, loginNotice, session } from "@/tasks/api";
 import "@/assets/styles/today.scss";
 const panel = ref();
 const route = useRoute();

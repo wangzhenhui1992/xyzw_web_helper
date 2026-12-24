@@ -10,6 +10,7 @@ import {
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import process from "node:process";
+import { readLoginPath } from "./consoleEntry.js";
 import { createApp } from "./http.js";
 import { createUserSchedulers, initialDigest } from "./users.js";
 
@@ -74,6 +75,7 @@ function bootstrap() {
 const schedulers = createUserSchedulers(dir, key);
 const server = createApp({
   dist,
+  loginPath: readLoginPath(dir),
   devicesPath: join(dir, "devices.sqlite"),
   access,
   origin,
@@ -90,5 +92,6 @@ const server = createApp({
 server.listen(port, publicHttp ? "0.0.0.0" : "127.0.0.1", () => {
   server.startSchedulers();
   setInterval(schedulers.tick, 15000);
+  console.log("专用登录入口路径保存在服务数据目录的 login.path 文件中");
   console.log(`咸鱼助手已启动 ${origin || `http://127.0.0.1:${port}`}`);
 });

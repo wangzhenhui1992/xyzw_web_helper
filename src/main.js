@@ -14,7 +14,7 @@ import { api } from "./tasks/api";
 let mounted = false;
 let gate;
 const target = document.getElementById("app");
-function lock(error) {
+function lock(error, initialLock) {
   if (gate) return;
   target.hidden = true;
   persistence.locked = true;
@@ -24,6 +24,7 @@ function lock(error) {
   document.body.append(host);
   gate = createApp(StorageAccess, {
     error,
+    initialLock,
     retry: async (credentials) => {
       if (credentials) {
         const result = await api("login", credentials);
@@ -75,4 +76,9 @@ async function load() {
   await import("./application.js");
   mounted = true;
 }
-load().catch((error) => lock(error.status === 401 ? "" : error.message));
+load().catch((error) =>
+  lock(
+    error.status === 401 ? "" : error.message,
+    error.status === 401 ? error : undefined,
+  ),
+);

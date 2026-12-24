@@ -262,3 +262,130 @@ test("普通用户找回、跨设备下线、停用和恢复按管理员所见�
   assert.equal((await request("workspace", {}, restored, 2)).status, 401);
   assert.ok(cookie(await request("login", { username, password: original })));
 });
+
+const wrong = { username: "admin", password: "invalid-test-password" };
+const threeHours = 3 * 60 * 60 * 1000;
+async function assertLocked(response, lockedUntil, retryAfter) {
+  assert.equal(response.status, 429);
+  assert.equal(cookie(response), undefined);
+  assert.equal(response.headers.get("retry-after"), String(retryAfter));
+  const payload = await response.json();
+  assert.equal(payload.lockedUntil, lockedUntil);
+  assert.equal(payload.retryAfter, retryAfter);
+  assert.equal(payload.loginNotice, undefined);
+}
+
+test("正确密码和首次改密验证打断连续失败，非法来源和缺失密码不计次", async (t) => {
+  const { request } = await fixture(t, { forceInitialChange: true });
+  const failTwice = async () => {
+    assert.equal((await request("login", wrong)).status, 401);
+    assert.equal((await request("login", wrong)).status, 401);
+  };
+  await failTwice();
+  assert.equal(
+    (
+      await request("login", wrong, "", 1, {
+        headers: { Origin: "https://other.invalid" },
+      })
+    ).status,
+    403,
+  );
+  assert.equal((await request("login", { username: "admin" })).status, 401);
+  const first = await request("login", login);
+  assert.equal((await first.json()).requireChange, true);
+  assert.equal(cookie(first), undefined);
+  await failTwice();
+  const newPassword = "new-synthetic-login-password";
+  assert.ok(cookie(await request("login", { ...login, newPassword })));
+  await failTwice();
+  assert.ok(
+    cookie(await request("login", { ...login, password: newPassword })),
+  );
+});
+
+test("三次错误跨账号和重启暂停新登录三小时，已有会话可继续使用，到期保留管理员提醒", async (t) => {
+  let now = Date.UTC(2026, 11, 24, 15);
+  const { request, restart } = await fixture(t, { now: () => now });
+  const admin = cookie(await request("login", { ...login, remember: true }));
+  const username = "synthetic-member";
+  const { temporaryPassword } = await (
+    await request("create-user", { username }, admin)
+  ).json();
+  const memberLogin = { username, password: "synthetic-member-password" };
+  const member = cookie(
+    await request("login", {
+      username,
+      password: temporaryPassword,
+      newPassword: memberLogin.password,
+      remember: true,
+    }),
+  );
+  const notice = async (action, auth, id) => {
+    const res = await request(action, {}, auth, id);
+    assert.equal(res.status, 200);
+    return (await res.json()).loginNotice;
+  };
+  assert.equal((await request("login", wrong)).status, 401);
+  assert.equal((await request("login", { ...wrong, username })).status, 401);
+  await restart();
+  now += 61_000;
+  const lockedAt = now;
+  const lockedUntil = lockedAt + threeHours;
+  await assertLocked(
+    await request("login", { ...wrong, username: "unknown-user" }),
+    lockedUntil,
+    10_800,
+  );
+  await restart();
+  now += 1_100;
+  await assertLocked(await request("login", memberLogin), lockedUntil, 10_799);
+  const alert = { lockedAt, lockedUntil, count: 1, retryAfter: 10_799 };
+  assert.deepEqual(await notice("status", admin, 1), alert);
+  assert.equal(await notice("workspace", member, 2), null);
+  assert.equal(await notice("status", member, 2), null);
+  assert.equal(
+    (await request("login-notice-read", { lockedAt }, member, 2)).status,
+    403,
+  );
+  now = lockedUntil - 1;
+  await assertLocked(await request("login", wrong), lockedUntil, 1);
+  now = lockedUntil;
+  const next = cookie(await request("login", login));
+  assert.ok(next);
+  assert.deepEqual(await notice("workspace", next, 1), {
+    ...alert,
+    retryAfter: 0,
+  });
+});
+
+test("未读提醒跨轮累计，确认旧事件不清新提醒，确认当前事件不解锁", async (t) => {
+  let now = Date.UTC(2026, 11, 24);
+  const { request, restart } = await fixture(t, { now: () => now });
+  const admin = cookie(await request("login", { ...login, remember: true }));
+  async function lock() {
+    assert.equal((await request("login", wrong)).status, 401);
+    assert.equal((await request("login", wrong)).status, 401);
+    await assertLocked(await request("login", wrong), now + threeHours, 10_800);
+  }
+  const acknowledge = async (lockedAt) => {
+    const res = await request("login-notice-read", { lockedAt }, admin);
+    assert.equal(res.status, 200);
+    return (await res.json()).loginNotice;
+  };
+  await lock();
+  now += threeHours;
+  await lock();
+  assert.deepEqual(await acknowledge(now - threeHours), {
+    lockedAt: now,
+    lockedUntil: now + threeHours,
+    retryAfter: 10_800,
+    count: 2,
+  });
+  assert.equal(await acknowledge(now), null);
+  await restart();
+  await assertLocked(await request("login", login), now + threeHours, 10_800);
+  assert.equal(
+    (await (await request("status", {}, admin)).json()).loginNotice,
+    null,
+  );
+});

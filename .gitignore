@@ -148,6 +148,7 @@ dist
 
 # Private automation state when XYZW_KEYS or XYZW_STATE points into a checkout
 admin.key
+login.path
 vault.key
 scheduler.sqlite
 scheduler.sqlite-*
