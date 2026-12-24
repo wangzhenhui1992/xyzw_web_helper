@@ -49,16 +49,14 @@
     </template>
     <p v-else-if="!cell.locked" class="muted">{{ column.note }}</p>
     <p v-if="column.id === 'salt-cup' && cell.enabled">
-      已选策略 · {{ cupPicks[row.plan.cupPick - 1] }}
+      已选策略 · {{ cupLabel(row.plan.cupPick) }}
     </p>
     <p v-if="!cell.locked && stamp" class="muted">上次核对 {{ stamp }}</p>
     <p v-if="column.id === 'camp-attack' && !cell.locked" class="muted">
       自己操作可选阵容、单打 1 场。仅本次补做会按基础额度执行，不改变以后安排。
       <template v-if="row.managed">接手后该角色的后台任务会等待交还。</template>
     </p>
-    <p v-if="row.needsSync" class="server-warning warn">
-      上次操作待核实，请先同步再恢复托管。
-    </p>
+    <p v-if="row.syncHint" class="muted" role="status">{{ row.syncHint }}</p>
     <div class="tools">
       <button v-if="row.busy" class="btn" @click="emit('stop', row)">
         停止
@@ -66,7 +64,7 @@
       <template v-else>
         <button
           class="btn"
-          :disabled="blocked || !!dreamCheck?.retryAt"
+          :disabled="blocked"
           @click="
             emit(
               'sync',
@@ -76,15 +74,11 @@
           "
         >
           {{
-            dreamCheck
-              ? dreamCheck.retryAt
-                ? "系统核实中"
-                : "核实进度"
-              : column.boss || column.tower
-                ? "同步进度"
-                : weekly
-                  ? "同步周任务"
-                  : "同步活动"
+            dreamCheck || row.needsSync || column.boss || column.tower
+              ? "同步进度"
+              : weekly
+                ? "同步周任务"
+                : "同步活动"
           }}
         </button>
         <template v-if="!column.readOnly && !cell.locked">
@@ -100,7 +94,7 @@
               )
             "
             class="btn primary"
-            :disabled="blocked"
+            :disabled="blocked || row.needsSync"
             @click="emit('run', [row], column.actionId)"
           >
             {{ action }}
@@ -138,7 +132,7 @@
             <button
               v-if="challengeEnabled"
               class="btn"
-              :disabled="blocked"
+              :disabled="blocked || row.needsSync"
               @click="emit('run', [row], column.tower.challenge)"
             >
               挑战一轮
@@ -266,7 +260,7 @@ import { useWorkspaceRef } from "@/persistence/store";
 import { catalog, cycleWindow, towerRoundNotice } from "@/tasks/catalog";
 import { shortTime } from "@/tasks/contestTimes";
 import { canRunCycle, cycleCell } from "@/tasks/cycleProgress";
-import { allowed, cupPicks, extras, gameTime, weekStart } from "@/tasks/plan";
+import { allowed, cupLabel, extras, gameTime, weekStart } from "@/tasks/plan";
 const props = defineProps({
   row: { type: Object, required: true },
   column: { type: Object, required: true },
@@ -383,7 +377,7 @@ function fullTime(row) {
   return p.estimated >= p.capacity
     ? "基础容量已满"
     : props.now >= p.fullAt
-      ? "预计已满 · 请同步"
+      ? "预计已满"
       : `${shortTime(p.fullAt)} 预计存满`;
 }
 // BattlePassMissionConf.completeCondition, checked against the weekly templates.
@@ -405,7 +399,7 @@ const missions = computed(
 );
 function missionState(m) {
   if (m.claimed) return "已领";
-  if (m.claimed === null || m.progress === null) return "待核实";
+  if (m.claimed === null || m.progress === null) return "暂无结果";
   return m.progress >= m.target ? "可领取" : `还差 ${m.target - m.progress}`;
 }
 const manualNames = {

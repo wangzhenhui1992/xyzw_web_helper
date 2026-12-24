@@ -21,7 +21,7 @@
         >核实营地进度</n-button
       >
       <n-text v-if="unknown" type="warning"
-        >上次回执不完整，请先核实进度。</n-text
+        >上次回执不完整，同步前暂停挑战和领奖。</n-text
       >
     </div>
     <p class="round-hint">
@@ -214,7 +214,7 @@ async function round(readOnly) {
     recordCamp(
       id,
       unknown.value
-        ? { status: "deferred", reason: "挑战回执尚未核实，请先读取营地进度" }
+        ? { status: "deferred", reason: "挑战回执不完整，已暂停出战" }
         : result,
       start,
     );
@@ -224,7 +224,7 @@ async function round(readOnly) {
       unknown.value = true;
       recordCamp(
         id,
-        { status: "deferred", reason: "挑战回执尚未核实，请先读取营地进度" },
+        { status: "deferred", reason: "挑战回执不完整，已暂停出战" },
         start,
       );
     }
@@ -264,9 +264,7 @@ async function run(rewardsOnly) {
       tokenId,
       {
         status: "checked",
-        reason: `本机挑战 ${result.attacks} 次，领取 ${
-          result.claimed
-        } 项，请同步最新进度`,
+        reason: `本机挑战 ${result.attacks} 次，领取 ${result.claimed} 项`,
       },
       Date.now(),
       rewardsOnly ? "camp" : "camp-attack",
@@ -276,7 +274,7 @@ async function run(rewardsOnly) {
       unknown.value = true;
       recordCamp(
         tokenId,
-        { status: "deferred", reason: "本机营地执行中断，请先核实进度" },
+        { status: "deferred", reason: "本机营地执行中断，已暂停出战" },
         Date.now(),
       );
     }

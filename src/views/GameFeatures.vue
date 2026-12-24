@@ -166,7 +166,7 @@
               <p v-if="managed && localSession">
                 你正在操作，后台等待交还。{{
                   managed.plan.enabled
-                    ? "交还后按原计划继续。"
+                    ? "交还后先同步进度，再按原计划继续。"
                     : "自动执行仍暂停。"
                 }}
               </p>
@@ -277,7 +277,7 @@ const selectRole = (token) => {
   if (tokenStore.selectToken(token.id)) {
     if (pending)
       message.info(
-        "已切换角色，原角色尚未发出的操作将停止。已提交的结果请核实进度。",
+        "已切换角色，原角色未发出的操作已停止，已提交的请求不会撤回。",
       );
     showTokenManager.value = false;
   }
@@ -346,8 +346,10 @@ async function finish(release) {
         online.backend.refresh,
         online.backend.state.value.runs,
       );
-      if (result.synced) message.success("已交还，后台正在核实进度");
-      else message.warning(result.error || "请先同步进度，核实后恢复托管");
+      if (result.synced) message.success("已交还，后台正在同步进度");
+      else if (online.managed(id)?.reviewAt)
+        message.info("已交还，后台将自动重试同步");
+      else message.warning(result.error || "前台已断开，尚未获取最新进度");
     }
     memory.returning = {
       id,

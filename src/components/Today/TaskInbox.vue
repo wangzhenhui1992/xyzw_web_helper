@@ -2,10 +2,7 @@
   <section v-if="items.length" class="inbox sheet" aria-label="我的待办">
     <div class="between">
       <b v-if="urgent">等你处理 · {{ urgent }} 个角色</b>
-      <b v-else
-        >{{ items[0].steps[0].rank === 5 ? "今日记录" : "接下来" }} ·
-        {{ items.length }} 个角色</b
-      >
+      <b v-else>可领取 · {{ items.length }} 个角色</b>
       <button
         v-if="hasMore"
         class="text-btn"
@@ -27,7 +24,7 @@
           class="step"
         >
           <div>
-            <span v-if="step.task" :class="step.rank < 2 ? 'problem' : 'muted'">
+            <span v-if="step.task" :class="!step.reward ? 'problem' : 'muted'">
               {{ step.label }} ·
               <button
                 class="text-btn subject"
@@ -39,7 +36,7 @@
                 {{ taskName(step.task) }}
               </button>
             </span>
-            <p :class="{ problem: step.rank < 2 }">{{ step.reason }}</p>
+            <p :class="{ problem: !step.reward }">{{ step.reason }}</p>
           </div>
           <div class="controls">
             <button class="btn" @click="emit('act', { row, ...step })">
@@ -63,9 +60,7 @@
     </div>
   </section>
   <section v-else-if="rows.length" class="inbox sheet" aria-label="下一步">
-    <span>{{
-      nextCheck || "目前没有需要确认的操作，可以手动处理各项任务。"
-    }}</span>
+    <span>当前没有需要你处理的事项。</span>
     <RouterLink class="text-btn" to="/admin/game-features"
       >打开游戏工具</RouterLink
     >
@@ -82,7 +77,7 @@ const expanded = defineModel("expanded", { type: Boolean, required: true });
 const items = computed(() =>
   props.rows
     .filter((row) => row.steps.length)
-    .sort((a, b) => a.steps[0].rank - b.steps[0].rank),
+    .sort((a, b) => Number(b.issue) - Number(a.issue)),
 );
 const urgent = computed(() => items.value.filter((row) => row.issue).length);
 const hasMore = computed(
@@ -92,21 +87,6 @@ const hasMore = computed(
 const visible = computed(() =>
   expanded.value ? items.value : items.value.slice(0, 2),
 );
-const nextCheck = computed(() => {
-  const upcoming = props.rows
-    .filter((r) => r.schedule?.title && r.upcoming)
-    .map((row) => ({
-      row,
-      at: Math.min(
-        ...Object.values(row.upcoming).filter(
-          (t) => Number.isFinite(t) && t > 0,
-        ),
-      ),
-    }))
-    .filter((x) => Number.isFinite(x.at))
-    .sort((a, b) => a.at - b.at)[0]?.row;
-  return upcoming ? `${upcoming.name} · ${upcoming.schedule.title}` : "";
-});
 </script>
 <style scoped>
 .inbox {

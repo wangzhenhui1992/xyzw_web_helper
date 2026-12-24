@@ -1,3 +1,4 @@
+import { cupChoiceNotice } from "../../tasks/plan.js";
 import {
   availableTasks,
   boxTypeOptions,
@@ -54,6 +55,7 @@ export const taskLabel = (task) =>
   "未识别任务";
 
 export function actionCost(key, batch, helper, args) {
+  if (key === "batchFootballBet") return cupChoiceNotice(args?.[0]);
   const box = helper?.boxType ?? batch.defaultBoxType;
   const fish = helper?.fishType ?? batch.defaultFishType;
   const costs = {
@@ -71,7 +73,6 @@ export function actionCost(key, batch, helper, args) {
     legion_storebuygoods: "用盐锭购买四圣碎片 1 次",
     legionStoreBuySkinCoins: "用盐锭购买皮肤币 5 次",
     batchApexVote: "用完当前可用鼓槌",
-    batchFootballBet: `竞猜${["", "主胜", "平局", "客胜"][args?.[0]] ?? ""}，提交后不可撤回`,
     batchWarGuessCheer: `助威俱乐部 ${args?.[0]}，投入 ${args?.[1]} 助威币`,
     batchGenieSweep: "使用全部现有扫荡券，扫荡已通关的最高灯神关卡",
     batchbaoku13: "最多挑战 2 次首领和 9 次宝箱，奖励需手动领取",

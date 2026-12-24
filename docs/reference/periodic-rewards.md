@@ -61,6 +61,12 @@
 
 黑市首格对应商品 1 的依据是玩家确认的游戏画面和已核实的商店配置。实服无位置回执按商品编号索引，校验 1 至 16 的完整商品表和 `goodsList[1]` 的 `buy_quantity`、`discount`，不依赖对象键的遍历顺序。折扣允许一至十折，兼容单精度误差。旧式货架的数组首项或唯一位置 1 必须与商品 1 一致，无折扣字段时使用已核实的标价。规格冲突、售罄或价格异常时不刷新、不改买其他商品。
 
+### 托管进度自动同步
+
+[后台调度](../../automation/progressReviews.js)与今日进度共用[结果判断](../../src/tasks/taskReview.js)。后台对仍获授权、满足当天安排且无人接管的角色合并读取。已有战前凭据的任务继续使用专用核实流程。其他任务只读角色数据和相关活动进度，未提交的保护性跳过不触发补做。原来的执行记录不会改写。
+
+个人库 `runs.reviewOf` 关联触发读取的执行记录。提交读取任务时同步写入，普通复查每组至多两次，断线与重启同样计数。交还保护仍未解除时单独计数，低频继续读，不恢复写操作。状态接口可返回角色级 `reviewAt` 和涉及的 `reviewTasks`。复查任务不登记玩法时段，不因自身读取失败创建新一轮复查。
+
 ### 挑战结果的只读核实
 
 梦境、四阵营灯神和深海灯神共用[战报解析](../../src/tasks/battleReceipt.js)。允许顶层 `isWin` 或 `battleData.result.isWin` 的布尔值，二者都有时必须相同。出现 `battleData.version` 时应与当前战斗版本相符。缺少胜负、胜负类型错误、两处冲突和版本不符分别处理，缺失值不推断为战败。
@@ -68,7 +74,7 @@
 [托管核实记录](../../automation/battleChecks.js)按游戏角色 ID 和任务保存到个人数据库的 `battle_checks` 表。实际发送前写入本场战前依据，收到响应更新判定，不保存原始战报。角色不符时拒绝使用该记录。连接中断、重启或新时段到来后，先用同一角色的新状态核对。读数和回执冲突时保留待核实状态。缺少胜负但已能证实进度时，只确认当前进度，不断定当场胜负，不在本轮追发。
 
 - 自动执行已开启、当天允许执行且仍有该项授权时，首次专门复查最早在写入战前记录 1 分钟后，第二次最早在首次复查 5 分钟后。断线或中断也计入这两次。使用 `sync` 只读角色，不消耗玩法排程时段。排队、接管和重连可能延后复查。
-- 用户点「核实进度」对该角色提交 `overview-sync`，一次读取可核对多项未确认记录。读取不触发挑战。已核实或确认跨期后解除本项拦截。缺少战前依据的旧记录只能说明可观察的当前进度，不能回填当场胜负。
+- 用户也可点「同步进度」对该角色提交 `overview-sync`，一次读取可核对多项未确认记录。读取不触发挑战。已核实或确认跨期后解除本项拦截。缺少战前依据的旧记录只能说明可观察的当前进度，不能回填当场胜负。
 
 ### 咸王梦境选将与推进
 
@@ -140,7 +146,18 @@
 
 - 盐山按 `ApexScheduleConf` 的赛季、期次与日期处理第 4～10 阶段。起点是 `serverDate` 北京时间零点，同日同一期还有前场时改用其 `endTime`，截止于 `fightTime`。按 `advanceNum` 限制名额，季军赛为 1。前端使用 `apexStageMap` 快照，服务使用实时配置。
 - `apex_getroleinfo` 返回的 `apexRoleInfo.guessMap[scheduleId]` 包含已选队伍。整张表缺失时不提交。分页查询 `apex_getguesslist { scheduleId, idx }` 的 `apexGuessList`，使用与游戏功能共用的 [apexPicks.js](../../src/utils/apexPicks.js) 筛选双方。只有未选对阵且双方 `cheerCnt` 有效并有唯一领先方，才考虑发送 `apex_guess { teamId }`。发出前再次检查截止时间，每次提交后核对原记录保留且仅新增目标队。没有确认时不继续，不调用 `apex_vote`。
-- 盐杯使用 `FootballMatchScheduleConf.betStart` 和 `betEnd` 判断时段，仅在开放时通过 `saltcup26_getbetinfo` 查询 `roleData.betRecord[赛程 ID]`。仅认可 `pick` 为 0～3 的对阵，0 为未选。盐杯托管需角色单独授权及 `cupPick` 选项（1 主胜、2 平局、3 客胜），同步和补领奖励不提交。核对 Android 71fa9 和公开配置 da6870e190 的 64 个历史窗口，要求对应 `ActFestivalConf` 类型为 32、价格和道具 ID 均为 0，活动与 `FootballMatchConstantConf` 覆盖赛程且存在竞猜和参与奖励。有费用字段提示消耗、记录矛盾或窗口重叠时停止。只向未选对阵发送 `saltcup26_placebet { matchId, pick }`，逐次重查整场记录，要求仅目标对阵按选项变化。无后续官方赛程时不排任务。
+
+#### 盐杯竞猜
+
+[托管与批量竞猜](../../src/tasks/contests.js)共用当前赛程、免费资格和写后校验。按 `FootballMatchScheduleConf.betStart` 和 `betEnd` 判断时段，无后续官方赛程时不排任务。开放期间通过 `saltcup26_getbetinfo` 查询 `roleData.betRecord[赛程 ID][对阵 ID].pick`，0 为未选，1 主胜，2 平局，3 客胜。托管需要逐角色授权。同步进度和补领奖励不会提交竞猜。
+
+核对 Android 配置 `71fa9` 和公开配置 `da6870e190` 的 64 个历史窗口，要求对应 `ActFestivalConf` 类型为 32、价格和道具 ID 均为 0，活动与 `FootballMatchConstantConf` 覆盖赛程且存在竞猜和参与奖励。有费用字段提示消耗、记录矛盾或窗口重叠时停止。只向未选对阵发送 `saltcup26_placebet { matchId, pick }`，逐次重查整场记录，要求仅目标对阵按选项变化。回读未确认时停止本轮。
+
+[竞猜策略](../../src/tasks/plan.js)保留数字 `cupPick` 1、2、3，新增 `"popular"` 表示「从众」。该字符串只用于选择策略，提交时仍只允许数字赛果。**当前没有可核实的游戏全服票数，选择从众会跳过竞猜。**
+
+- 2026-12-24 对照官方生成协议 `TEST_REMOTE_MODULE` 的 [dcdf9](https://xxz-xyzw-res.hortorgames.com/remote/TEST_REMOTE_MODULE/index.dcdf9.jsc)、[4a0ef](https://xxz-xyzw-res.hortorgames.com/remote/TEST_REMOTE_MODULE/index.4a0ef.jsc)、[fcdb6](https://xxz-xyzw-res.hortorgames.com/remote/TEST_REMOTE_MODULE/index.fcdb6.jsc) 三版。最新一版来自 Android 0.36.0 当日清单。`SaltCup26_GetBetInfoResp` 包含 `roleData` 和 `matchList`。`SaltCup26BetEntry` 记录个人选择、结果、时间和领奖状态，`GDSaltCup26Match` 中的 `leftWins`、`rightWins` 表示比赛胜局，均不能表示全服投注人数。
+- 保留竞猜界面的官方 [game 22c3b](https://xxz-xyzw-res.hortorgames.com/remote/game/index.22c3b.jsc) 中，`SummerBetDetailCompController` 根据个人选项更新三个按钮，`SummerFootBallBetData` 通过赛程和对阵 ID 读取个人记录。没有查到主胜、平局和客胜三项全服票数的读取接口。
+- [策略测试](../../test/saltCup.test.js)使用合成票数，验证只有当前赛程和对阵的三项全服票数齐全、有效且最高票唯一时才选择该项。缺票、异常、并列或全零时跳过该场，不使用个人记录、其他角色选择或比分代替。真实票数接入仍需官方数据来源和字段核实。
 
 ## 灯神免费挑战
 

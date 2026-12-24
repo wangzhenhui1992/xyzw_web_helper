@@ -38,7 +38,7 @@ async function dashboard(page, role, runs = []) {
   });
   await page.goto("/");
 }
-test("按项目保留待确认和操作失败，上次核对时间不跟随无关同步更新，过期任务不计待领", async ({
+test("按项目保留失败与未确认记录，无关同步不改核对时间，过期任务不计待领", async ({
   page,
 }) => {
   const view = {
@@ -97,16 +97,19 @@ test("按项目保留待确认和操作失败，上次核对时间不跟随无�
     await expect(drawer).toHaveCount(0);
   };
   await page.getByLabel("筛选角色").selectOption("需处理");
-  await expect(page.locator(".matrix tbody tr")).toHaveCount(1);
+  await expect(page.locator(".matrix tbody tr")).toHaveCount(0);
+  await page.getByLabel("筛选角色").selectOption("全部状态");
   await expect(button("测试主号 怪异寻宝")).toHaveText("—");
-  await expect(button("测试主号 咸将塔")).toHaveAttribute("title", /待核实/);
+  await expect(button("测试主号 咸将塔")).toHaveAttribute("title", /暂未确认/);
   await button("测试主号 通行证周任务").click();
   await expect(drawer).toContainText("上次核对 12-22 14:00");
   await expect(drawer).not.toContainText("读取邮件失败");
   await close();
-  await button("详情").click();
-  await expect(drawer.locator(".issues")).toContainText("读取邮件失败");
-  await expect(drawer.locator(".issues")).toContainText("免费特惠待核验");
+  await button("详情").first().click();
+  const activity = drawer.getByLabel("任务动态");
+  await activity.locator("summary").click();
+  await expect(activity).toContainText("读取邮件失败");
+  await expect(activity).toContainText("免费特惠待核验");
   await expect(drawer).not.toContainText("执行中");
   await close();
   view.passes["tower-rewards"].status = "checked";
@@ -122,6 +125,9 @@ test("按项目保留待确认和操作失败，上次核对时间不跟随无�
   });
   await page.reload();
   await expect(page.locator(".matrix tbody tr")).toHaveCount(2);
+  await button("详情").first().click();
+  await expect(activity).toHaveCount(0);
+  await close();
   await page.getByLabel("筛选角色").selectOption("需处理");
   await expect(page.locator(".matrix tbody tr")).toHaveCount(0);
 });
@@ -262,7 +268,7 @@ test("详情分开需处理和待确认，旧礼包不再告警，查看黑市�
   const drawer = page.locator(".n-drawer");
   await page.getByLabel("筛选角色").selectOption("需处理");
   await button("详情").click();
-  await expect(drawer.locator(".issues p")).toHaveCount(0);
+  await expect(drawer.getByLabel("任务动态")).toHaveCount(0);
   await expect(drawer).not.toContainText("游戏邮箱");
   await expect(drawer.locator(".review-actions p")).toHaveCount(1);
   await expect(drawer.locator(".review-actions")).toContainText("未购买");

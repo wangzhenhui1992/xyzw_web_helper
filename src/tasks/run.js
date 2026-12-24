@@ -131,6 +131,23 @@ function snapshot(role, config, raw, now) {
     : dreamSelectionSkipReason(role, config, now);
   const terminal = dream === "本期已选将" && dreamTerminal(role, now, config);
   const states = locks.points ? [] : getDailyTaskStates(role, config);
+  // Only expose facts observed in this read. They can settle progress,
+  // never a price paid, inventory delta or the outcome of an old battle.
+  const confirmedTasks = [];
+  if (freeGachaUsed(role)) confirmedTasks.push("gacha");
+  if (clubSignInStatus(role) === "已签到") confirmedTasks.push("club");
+  const signed = role.signInReward?.lastClaimTime;
+  if (
+    Number.isSafeInteger(signed) &&
+    signed >= daily.dailyTime &&
+    signed * 1000 <= now
+  )
+    confirmedTasks.push("signin");
+  const genie = getDailyGenieState(role, config);
+  if (genie?.claimedTickets === 3) confirmedTasks.push("tickets");
+  const sweeps = genie?.freeSweeps?.filter((t) => t.genieId !== 5);
+  if (sweeps?.length && sweeps.every((t) => t.completed))
+    confirmedTasks.push("sweeps");
   const rewards = (weekly) => {
     const tiers = weekly ? config.weeklyRewards : config.dailyRewards;
     const map = weekly ? daily.weekReward : daily.dailyReward;
@@ -153,6 +170,7 @@ function snapshot(role, config, raw, now) {
   return {
     day: gameDay(now),
     updated: now,
+    ...(confirmedTasks.length && { confirmedTasks }),
     roleId: getIdentity(role),
     ...roleLevels(role),
     locks,
@@ -194,6 +212,7 @@ export async function runPlan({
   reserve = () => false,
   confirmedGift = () => false,
   pendingChecks = {},
+  reviewTasks,
   recordCheck = () => {},
   sleep = wait,
   now = Date.now,
@@ -228,8 +247,19 @@ export async function runPlan({
   function active(id) {
     if (view.locks[id] || (!hosted && hostedIds.includes(id))) return false;
     if (id === "salt-cup" && !inspectOnly && !hosted) return false;
-    if (mode === "overview-sync")
-      return trackingIds.includes(id) || id === "pass-weekly";
+    if (mode === "overview-sync") {
+      if (!trackingIds.includes(id) && id !== "pass-weekly") return false;
+      if (!reviewTasks || reviewTasks.includes("overview-sync")) return true;
+      return (
+        reviewTasks.includes(id) ||
+        (reviewTasks.includes("events-sync") &&
+          id !== "tower-rewards" &&
+          id !== "pass-weekly") ||
+        (id === "pass-weekly" && reviewTasks.includes("weekly-sync")) ||
+        (id === "tower-rewards" && reviewTasks.includes("tower")) ||
+        (id === "evo-tower-rewards" && reviewTasks.includes("evo-fight"))
+      );
+    }
     if (mode === "events-sync")
       return id !== "tower-rewards" && trackingIds.includes(id);
     if (!selected && mode === "camp-attack" && id === "camp")
@@ -452,7 +482,13 @@ export async function runPlan({
       );
     }
   }
-  if (mode === "sync") return { view, results };
+  if (
+    mode === "sync" ||
+    (mode === "overview-sync" &&
+      reviewTasks &&
+      ![...trackingIds, "pass-weekly"].some(active))
+  )
+    return { view, results };
   if (selected) {
     // One verified read covers every due slot for this role. Record locked
     // slots now so a later failure cannot replay them during this window.

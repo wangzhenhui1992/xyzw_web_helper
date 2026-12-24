@@ -86,9 +86,7 @@
             {{ compact ? "展开全部任务" : "只看已选任务" }}
           </button>
         </div>
-        <p v-if="row.needsSync">
-          交还待核实，请先在今日进度同步，后台暂不执行任务。
-        </p>
+        <p v-if="row.needsSync">交还后自动任务暂缓，同步完成后按计划执行。</p>
         <p
           v-if="
             row.renewal?.pending && !row.plan.enabled && !row.plan.keepOnline
@@ -294,24 +292,26 @@
           >
         </label>
         <p v-show="!compact || draft.tasks.includes('salt-cup')" class="muted">
-          每场竞猜截止前 60 分钟和 15
-          分钟检查，按下方选择填写所有未选的免费场次。已提交的选择不能撤回。无赛程时等待官方开放。
+          每场截止前 60 分钟和 15 分钟检查，只投未选的免费对阵。提交后不能撤回。
         </p>
         <div
           v-if="draft.tasks.includes('salt-cup')"
           class="tools cup-options"
           role="radiogroup"
-          aria-label="盐杯竞猜结果"
+          aria-label="盐杯竞猜策略"
         >
-          <label v-for="(pick, i) of cupPicks" :key="pick">
+          <label v-for="pick in cupChoices" :key="pick.value">
             <input
               type="radio"
               v-model="draft.cupPick"
-              :value="i + 1"
+              :value="pick.value"
               name="cup-pick"
-            />{{ pick }}
+            />{{ pick.label }}
           </label>
         </div>
+        <p v-if="draft.tasks.includes('salt-cup')" class="muted">
+          {{ popularCupNotice }}
+        </p>
       </section>
       <section
         v-show="!compact || optIns.some((t) => draft.tasks.includes(t.id))"
@@ -382,7 +382,7 @@
         v-if="draft.tasks.includes('salt-cup') && !draft.cupPick"
         class="muted"
       >
-        请先选择盐杯竞猜结果。
+        请先选择盐杯竞猜策略。
       </div>
       <div v-else-if="!validPlan(draft)" class="muted">
         请至少选择一项任务。
@@ -443,7 +443,7 @@ import { spendTask } from "@/tasks/cycleProgress";
 import {
   allowed,
   costs,
-  cupPicks,
+  cupChoices,
   dailyBottleNotice,
   defaults,
   eventIds,
@@ -451,6 +451,7 @@ import {
   hostedFreeIds,
   options,
   participation,
+  popularCupNotice,
   validPlan,
   weeklyIds,
 } from "@/tasks/plan";
@@ -556,7 +557,7 @@ const differences = computed(() => {
     ["keepOnline", "全天在线"],
     ["weekdays", "星期"],
     ["campSettings", "营地阵容"],
-    ["cupPick", "盐杯结果"],
+    ["cupPick", "盐杯策略"],
   ]) {
     if (JSON.stringify(old[field]) !== JSON.stringify(next[field]))
       names.push(label);

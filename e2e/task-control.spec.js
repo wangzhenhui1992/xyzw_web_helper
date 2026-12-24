@@ -4,7 +4,7 @@ import { fixtureRoles, seedGameRoles } from "./helpers/gameRoles.js";
 
 async function setup(
   page,
-  { managed = true, slow = false, settings = {} } = {},
+  { managed = true, slow = false, retrySync = false, settings = {} } = {},
 ) {
   await seedGameRoles(page, settings);
   const requests = [];
@@ -40,6 +40,11 @@ async function setup(
     if (action === "release" && r) {
       r.held = false;
       r.connection.state = "online";
+      if (retrySync) {
+        r.reviewAt = Date.now() + 60000;
+        r.needsSync = true;
+        return route.fulfill({ json: { ok: true, synced: false } });
+      }
       return route.fulfill({ json: { ok: true, synced: true } });
     }
     if (action === "run-batch") {
@@ -103,6 +108,22 @@ test("待办直达营地，手动操作结束后只交还自己的角色并恢�
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(390);
+});
+test("交还时首轮同步失败，显示后台重试，不要求手动同步或重新执行", async ({
+  page,
+}) => {
+  const { byAction } = await setup(page, { retrySync: true });
+  await btn(page, "测试主号 篝火营地挑战").click();
+  await btn(page, "我来做 · 营地挑战").click();
+  await expect(page.locator(".handoff")).toContainText("交还后先同步进度");
+  await btn(page, "交还托管并返回").click();
+  await expect(page.getByText("已交还，后台将自动重试同步")).toBeVisible();
+  const panel = page.locator(".cycles");
+  await expect(panel).toContainText("后台同步进度");
+  await expect(panel).not.toContainText("请先同步");
+  await expect(btn(panel, "仅本次补做")).toBeDisabled();
+  expect(byAction("release")).toHaveLength(1);
+  expect(byAction("run")).toHaveLength(0);
 });
 test("没有托管也可以进入营地，查看与返回不授权", async ({ page }) => {
   const { byAction } = await setup(page, { managed: false });

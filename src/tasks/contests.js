@@ -11,6 +11,7 @@ import {
   guessWindows,
   shortTime,
 } from "./contestTimes.js";
+import { cupLabel } from "./plan.js";
 
 const record = (v) => v && typeof v === "object" && !Array.isArray(v);
 const valid = (v) => Number.isSafeInteger(v) && v >= 0;
@@ -193,6 +194,25 @@ function freeCup(config, slot) {
   );
 }
 
+// A trusted game decoder may supply a normalized [home, draw, away] tuple
+// for one schedule and match. The current game protocol (fcdb6) provides
+// no server-wide vote counts. Personal picks and match scores are unrelated.
+function cupLeader(tally, scheduleId, matchId) {
+  const counts = tally?.counts;
+  if (
+    tally?.scheduleId !== scheduleId ||
+    tally.matchId !== matchId ||
+    !Array.isArray(counts) ||
+    counts.length !== 3 ||
+    ![0, 1, 2].every((i) => valid(counts[i]))
+  )
+    return null;
+  const most = Math.max(...counts);
+  return most && counts.indexOf(most) === counts.lastIndexOf(most)
+    ? counts.indexOf(most) + 1
+    : 0;
+}
+
 export async function saltCupStatus({
   read,
   write,
@@ -201,6 +221,7 @@ export async function saltCupStatus({
   roleId,
   inspectOnly,
   cupPick,
+  serverCupVotes,
   sleep,
 }) {
   const slots = cupWindows(config.FootballMatchScheduleConf);
@@ -241,12 +262,13 @@ export async function saltCupStatus({
         return null;
       choices.set(id, match.pick);
     }
-    return choices.size ? choices : null;
+    return choices.size ? { choices, response } : null;
   };
   let awaitingPick = false;
   try {
-    const picks = await lookup();
-    if (!picks) return pending("未确认本场盐杯记录");
+    let snapshot = await lookup();
+    if (!snapshot) return pending("未确认本场盐杯记录");
+    const picks = snapshot.choices;
     const todo = [...picks.keys()].filter((id) => picks.get(id) === 0);
     const summary = `已选 ${picks.size - todo.length}/${picks.size} 场`;
     if (!todo.length) return outcome("checked", summary, slot.end);
@@ -256,29 +278,58 @@ export async function saltCupStatus({
         `${summary} · 未确认免费规则，仅查询`,
         slot.end,
       );
-    if (inspectOnly !== false || ![1, 2, 3].includes(cupPick))
+    const popular = cupPick === "popular";
+    if (popular && typeof serverCupVotes !== "function")
+      return outcome(
+        "skipped",
+        `${summary} · 从众无法读取游戏全服票数，跳过 ${todo.length} 场`,
+        slot.end,
+      );
+    if (inspectOnly !== false || !cupLabel(cupPick))
       return outcome("available", `${summary} · 仅查询`, slot.end);
 
+    let missing = 0;
+    let tied = 0;
     for (const matchId of todo) {
       guard();
-      await write("saltcup26_placebet", { matchId, pick: cupPick }, guard);
+      const pick = popular
+        ? cupLeader(
+            serverCupVotes(snapshot.response, slot.id, matchId),
+            slot.id,
+            matchId,
+          )
+        : cupPick;
+      if (!pick) {
+        if (pick === null) missing++;
+        else tied++;
+        continue;
+      }
+      await write("saltcup26_placebet", { matchId, pick }, guard);
       awaitingPick = true;
       // Pace writes before the confirmation read, so the next selection
       // is always based on a fresh, unchanged list of this role's picks.
       if (todo.length > 1) await sleep(1200);
-      const after = await lookup();
-      picks.set(matchId, cupPick);
+      snapshot = await lookup();
+      picks.set(matchId, pick);
       if (
-        after?.size !== picks.size ||
-        [...picks].some(([id, pick]) => after.get(id) !== pick)
+        snapshot?.choices.size !== picks.size ||
+        [...picks].some(
+          ([id, expected]) => snapshot.choices.get(id) !== expected,
+        )
       )
         return pending("盐杯选项回读未确认，本轮停止竞猜");
       awaitingPick = false;
     }
-    const label = ["", "主胜", "平局", "客胜"][cupPick];
+    const submitted = todo.length - missing - tied;
+    const notes = [
+      `已选 ${picks.size - missing - tied}/${picks.size} 场`,
+      `本轮${cupLabel(cupPick)} ${submitted} 场`,
+      missing && `全服票数不全或异常，跳过 ${missing} 场`,
+      tied && `全服票数并列或全零，跳过 ${tied} 场`,
+    ];
     return outcome(
-      "completed",
-      `已选 ${picks.size}/${picks.size} 场 · 本轮${label} ${todo.length} 场`,
+      submitted ? "completed" : "skipped",
+      notes.filter(Boolean).join(" · "),
       slot.end,
     );
   } catch (error) {

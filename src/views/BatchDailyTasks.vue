@@ -273,8 +273,8 @@
 
         <details v-if="recentResults.length" class="batch-receipts">
           <summary>本页执行记录 · {{ recentResults.length }} 条</summary>
-          <p>有中断或未确认结果时，请先去今日进度同步，避免重复消耗。</p>
-          <router-link to="/">前往今日进度核实</router-link>
+          <p>任务中断后，已发出的请求仍可能生效。</p>
+          <router-link to="/">查看今日进度</router-link>
           <p v-for="row in recentResults" :key="row.receiptId">
             {{ new Date(row.start).toLocaleString() }} ·
             {{ receiptName(row.id) }} · {{ row.note }}
@@ -459,7 +459,7 @@
                 </n-button>
                 <n-popselect
                   :value="footballPick"
-                  :options="footballPickOptions"
+                  :options="cupChoices"
                   trigger="click"
                   @update:value="onFootballPickChange"
                 >
@@ -467,7 +467,7 @@
                     size="small"
                     :disabled="isRunning || selectedTokens.length === 0"
                   >
-                    一键竞猜({{ footballPickLabel }})
+                    盐杯竞猜（{{ cupLabel(footballPick) }}）
                   </n-button>
                 </n-popselect>
                 <n-button
@@ -3139,6 +3139,7 @@ import { $emit } from "@/stores/events/index.ts";
 
 import { tokenGroups, useTokenStore } from "@/stores/tokenStore";
 import { api } from "@/tasks/api";
+import { cupChoices, cupLabel } from "@/tasks/plan";
 // Import batch task modules
 import {
   addTaskSaveLog,
@@ -5094,7 +5095,7 @@ async function dispatchPlan(plan) {
     ).length;
     const text = `${label} · ${count}/${outcomes.length} 个角色完成`;
     if (count === outcomes.length) message.success(text);
-    else message.warning(`${text}，其余请查看执行记录，先核实进度`);
+    else message.warning(`${text}，跳过或未完成的步骤已记录`);
   } finally {
     activePlans.delete(plan);
     if (plan.task)
@@ -6374,16 +6375,6 @@ const onCampChallengeModeChange = async (val) => {
 
 // 盐杯竞猜 pick 选择
 const footballPick = ref(3);
-const footballPickOptions = [
-  { label: "主胜", value: 1 },
-  { label: "平局", value: 2 },
-  { label: "客胜", value: 3 },
-];
-const footballPickLabel = computed(() => {
-  return (
-    footballPickOptions.find((o) => o.value === footballPick.value)?.label || ""
-  );
-});
 const onFootballPickChange = async (val) => {
   footballPick.value = val;
   await runImmediate("batchFootballBet", val);

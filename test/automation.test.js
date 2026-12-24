@@ -17,6 +17,7 @@ import {
 } from "../automation/session.js";
 import { defaults, gameDay, goals, validPlan } from "../src/tasks/plan.js";
 import { runPlan } from "../src/tasks/run.js";
+import { taskReview } from "../src/tasks/taskReview.js";
 import { g_utils } from "../src/utils/bonProtocol.js";
 import { currentRole } from "./helpers/currentRole.js";
 
@@ -2546,7 +2547,7 @@ test("即使已授权消耗，未解锁也只检查角色，不预扣道具额�
 });
 
 test("同批其他任务失败不会重查已跳过的未解锁时段", async (t) => {
-  const { service, session, role, advance } = backend(t);
+  const { service, session, role, advance, calls } = backend(t);
   role.levelId = 4000;
   await service.authorize({ ...credentials, startFree: true });
   service.configure(currentRole(service, credentials.id), {
@@ -2564,10 +2565,19 @@ test("同批其他任务失败不会重查已跳过的未解锁时段", async (t
   const { runs } = service.status();
   assert.equal(runs[0].status, "failed");
   assert.equal(runs[0].results.collection.status, "skipped");
+  const start = calls.length;
   advance(301000);
   service.tick();
   await idle(service);
-  assert.equal(service.status().runs.length, 1);
+  const latest = service.status().runs;
+  assert.equal(latest.length, 2);
+  assert.equal(latest[0].mode, "overview-sync");
+  assert.equal(latest[0].reviewOf, latest[1].n);
+  assert.equal(latest[0].results.collection, undefined);
+  assert.deepEqual(
+    calls.slice(start).map((c) => c.cmd),
+    ["role_getroleinfo"],
+  );
 });
 
 test("顺序开箱按一档库存批量提交，缺一次也不截成单开，已达标不再提交", async () => {
@@ -3656,7 +3666,7 @@ test("托管批次在一个事务接收，拒绝项与已排队项在重启后�
   assert.deepEqual(after.batches[0].results, result.results);
 });
 
-test("只有原页面能交还，过期续租不夺回连接，回执未明时只读、跨重启等用户核实", async (t) => {
+test("只有原页面能交还，过期续租不夺回连接，回执未明时跨重启保持只读，允许提前同步", async (t) => {
   const { service: s, count, restart } = backend(t);
   const { id } = credentials;
   await s.authorize(credentials);
@@ -3710,7 +3720,7 @@ test("接管页意外关闭，重启后到期先只读回查，再按原计划�
   await idle(next);
   assert.equal(count("system_mysharecallback"), 1);
 });
-test("暂停角色接管过期不自行登录，主动核实失败后开启托管也不自动重试", async (t) => {
+test("暂停角色接管过期不自行登录，主动核实失败后开启托管按退避时间再同步", async (t) => {
   const { service: s, advance, count, role, restart } = backend(t);
   const { id } = credentials;
   await s.authorize(credentials);
@@ -4109,4 +4119,162 @@ test("免费日单抽只接受显式可用记录，第二时间戳已有记录�
     assert.equal(count("gacha_drawreward"), expected);
     assert.equal(results.gacha.status, expected ? "deferred" : "skipped");
   }
+});
+
+function oldResults(f, results) {
+  const db = new DatabaseSync(f.path);
+  const n = db
+    .prepare(
+      "INSERT INTO runs(id,day,mode,kind,start,end,status,note,results) VALUES(?,?,'all','auto',?,?,'partial','旧版记录',?)",
+    )
+    .run(
+      credentials.id,
+      gameDay(morning),
+      morning - 90000,
+      morning - 70000,
+      JSON.stringify(results),
+    ).lastInsertRowid;
+  db.close();
+  return n;
+}
+const oldGenie = {
+  status: "deferred",
+  note: "灯神战斗结果、挑战次数或通关层数不一致，已停止",
+};
+
+test("旧灯神多项只需一次自动读取，保留当场战果未知，不重发也不消耗时段", async (t) => {
+  const f = backend(t);
+  const { service: s, role, calls, advance } = f;
+  const id = credentials.id;
+  Object.assign(role, {
+    genie: { 1: 0, 2: 1, 3: 2, 4: 3, 5: 0 },
+    statistics: { "genie:battle": 2, "pearl:genie:battle": 4 },
+    statisticsTime: {
+      "genie:battle": dayStart + 1,
+      "pearl:genie:battle": dayStart + 1,
+    },
+  });
+  await s.authorize(credentials);
+  s.configure(currentRole(s, id), {
+    ...managedPlan,
+    tasks: ["genie-auto", "deep-auto"],
+  });
+  const original = { "genie-auto": oldGenie, "deep-auto": oldGenie };
+  const source = oldResults(f, original);
+  const next = f.restart();
+  assert.deepEqual(
+    next.status().roles[0].reviewTasks.sort(),
+    Object.keys(original).sort(),
+  );
+  next.tick();
+  await idle(next);
+  const data = next.status();
+  const account = data.roles[0];
+  assert.equal(data.runs.length, 2);
+  assert.equal(data.runs[0].reviewOf, source);
+  assert.equal(data.runs[0].kind, "auto");
+  assert.equal(data.runs[0].mode, "overview-sync");
+  assert.deepEqual(data.runs[1].results, original);
+  const review = taskReview({ ...account, history: data.runs }, morning);
+  assert.match(review.issues["genie-auto"].note, /2\/10.*无法确认当场胜负/);
+  assert.equal(review.issues["deep-auto"].historyOnly, true);
+  assert.equal(account.reviewAt, undefined);
+  assert.ok(account.upcoming["genie-auto"] > morning);
+  advance(360000);
+  next.tick();
+  await idle(next);
+  assert.equal(next.status().runs.length, 2);
+  assert.ok(calls.every((c) => c.cmd === "role_getroleinfo"));
+});
+
+test("无法核实的旧记录最多补读两次，重启后仍受限，暂停与前台接管不启动", async (t) => {
+  const f = backend(t);
+  const { service: s, advance, calls } = f;
+  const id = credentials.id;
+  const plan = { ...managedPlan, tasks: ["genie-auto"] };
+  await s.authorize(credentials);
+  oldResults(f, { "genie-auto": oldGenie });
+  s.tick();
+  await idle(s);
+  assert.equal(s.status().roles[0].reviewAt, undefined);
+  s.configure(currentRole(s, id), plan);
+  s.hold(id, "browser");
+  s.tick();
+  await idle(s);
+  assert.equal(s.status().runs.length, 1);
+  assert.equal(s.status().roles[0].reviewAt, undefined);
+  s.release(id, "browser");
+  await idle(s);
+  s.tick();
+  await idle(s);
+  assert.equal(s.status().roles[0].reviewAt, morning + 300000);
+  const start = calls.length;
+  const next = f.restart();
+  advance(299999);
+  next.tick();
+  await idle(next);
+  assert.equal(next.status().runs.filter((r) => r.reviewOf).length, 1);
+  advance(1);
+  next.tick();
+  await idle(next);
+  assert.equal(next.status().roles[0].reviewAt, undefined);
+  advance(600000);
+  next.tick();
+  await idle(next);
+  assert.equal(next.status().runs.filter((r) => r.reviewOf).length, 2);
+  assert.ok(calls.slice(start).every((c) => c.cmd === "role_getroleinfo"));
+});
+
+test("交还后断线或新进度未返回，自动同步成功之前始终禁止写入，恢复后只执行原计划", async (t) => {
+  const f = backend(t);
+  const { service: s, advance, role, count } = f;
+  const { id } = credentials;
+  await s.authorize(credentials);
+  s.configure(currentRole(s, id), managedPlan);
+  s.hold(id, "browser");
+  s.release(id, "browser", true);
+  await idle(s);
+  assert.equal(s.status().roles[0].reviewAt, morning + 60000);
+  const next = f.restart();
+  role.dailyTask.dailyTime -= 86400;
+  advance(60000);
+  next.tick();
+  await idle(next);
+  assert.equal(next.status().runs[0].status, "failed");
+  assert.equal(next.status().roles[0].needsSync, true);
+  assert.equal(next.status().roles[0].reviewAt, morning + 360000);
+  role.dailyTask.dailyTime += 86400;
+  advance(299999);
+  next.tick();
+  await idle(next);
+  assert.equal(next.status().roles[0].needsSync, true);
+  advance(1);
+  next.tick();
+  await idle(next);
+  assert.equal(next.status().roles[0].needsSync, false);
+  assert.equal(next.status().roles[0].reviewAt, undefined);
+  assert.equal(count("system_mysharecallback"), 0);
+  next.tick();
+  await idle(next);
+  assert.equal(count("system_mysharecallback"), 1);
+  assert.equal(count("fight_startgenie"), 0);
+});
+
+test("已发未明的免费单抽自动读到今日已用后消除异常，未抽和消耗未知仍保留原意", async (t) => {
+  const f = backend(t);
+  const { service: s, role, calls } = f;
+  await s.authorize(credentials);
+  s.configure(currentRole(s, credentials.id), {
+    ...managedPlan,
+    tasks: ["gacha"],
+  });
+  oldResults(f, { gacha: { status: "deferred", note: "免费次数待核对" } });
+  role.statisticsTime["gacha:free"] = dayStart + 500;
+  s.tick();
+  await idle(s);
+  const { roles, runs } = s.status();
+  const review = taskReview({ ...roles[0], history: runs }, morning);
+  assert.equal(review.issues.gacha, undefined);
+  assert.equal(roles[0].reviewAt, undefined);
+  assert.ok(calls.every((c) => c.cmd === "role_getroleinfo"));
 });

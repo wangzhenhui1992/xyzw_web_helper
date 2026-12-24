@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { saltCupStatus } from "../src/tasks/contests.js";
+import {
+  cupChoiceNotice,
+  cupLabel,
+  defaults,
+  validPlan,
+} from "../src/tasks/plan.js";
 
 const start = 1800000000;
 const end = start + 14399;
@@ -204,4 +210,158 @@ test("盐杯回读未更新、选项不符或其他对阵变化则停止，不�
     assert.equal((await f.run()).status, "deferred");
     assert.deepEqual(f.writes, [{ matchId: "a", pick: 3 }]);
   }
+});
+
+test("从众仅在盐杯已授权时可保存，保留旧数字策略", () => {
+  const base = { ...defaults(), tasks: ["salt-cup"] };
+  for (const pick of [1, 2, 3, "popular"]) {
+    assert.ok(validPlan({ ...base, cupPick: pick }));
+    assert.ok(!validPlan({ ...base, tasks: [], cupPick: pick }));
+  }
+  for (const pick of [true, false, 0, 4, "1", "", {}, null, ["popular"]])
+    assert.ok(!validPlan({ ...base, cupPick: pick }));
+  assert.equal(cupLabel("popular"), "从众");
+  assert.match(
+    cupChoiceNotice("popular"),
+    /全服票数.*并列.*全零.*缺票.*无法读取.*跳过/,
+  );
+});
+
+test("从众没有全服票数时跳过，不能把胜局、个人记录或自填票数当作全服票数", async () => {
+  const f = fixture();
+  f.ctx.cupPick = "popular";
+  f.config.serverCupVotes = () => assert.fail("不从配置读取票数");
+  f.matches.a.votes = [11, 2, 3];
+  f.ctx.read = async () => ({
+    roleData: structuredClone(f.roleData),
+    matchList: [{ scheduleId: 31, matchId: "a", leftWins: 5, rightWins: 1 }],
+  });
+  for (const inspectOnly of [false, true]) {
+    f.ctx.inspectOnly = inspectOnly;
+    const result = await f.run();
+    assert.equal(result.status, "skipped");
+    assert.equal(result.until, end * 1000);
+    assert.match(result.reason, /1\/3.*全服票数.*跳过/);
+    assert.deepEqual(f.writes, []);
+  }
+});
+
+// These are normalized snapshots for a potential trusted decoder, not fields
+// present in the current game's data. Tests never supply a result via a plan.
+function popular(votes) {
+  const f = fixture();
+  f.ctx.cupPick = "popular";
+  f.ctx.serverCupVotes = (response, scheduleId, matchId) => {
+    assert.equal(scheduleId, 31);
+    assert.equal(response.roleData.betRecord[scheduleId][matchId].pick, 0);
+    return { scheduleId, matchId, counts: votes[matchId] };
+  };
+  return f;
+}
+
+test("全服票数逐场比较，沿用最新回读，提交数字选项，不动已投对阵", async () => {
+  const f = popular({});
+  f.matches.d = { pick: 0 };
+  let serial = 0;
+  const read = f.ctx.read;
+  f.ctx.read = async (...args) => ({
+    ...(await read(...args)),
+    serial: ++serial,
+  });
+  const order = [];
+  f.ctx.serverCupVotes = (response, scheduleId, matchId) => {
+    order.push([matchId, response.serial]);
+    const counts = [null, [9, 2, 3], [2, 5, 3], [10, 9, 11]][response.serial];
+    return { scheduleId, matchId, counts };
+  };
+  const result = await f.run();
+  assert.equal(result.status, "completed");
+  assert.match(result.reason, /4\/4.*从众/);
+  assert.deepEqual(order, [
+    ["a", 1],
+    ["c", 2],
+    ["d", 3],
+  ]);
+  assert.deepEqual(f.writes, [
+    { matchId: "a", pick: 1 },
+    { matchId: "c", pick: 2 },
+    { matchId: "d", pick: 3 },
+  ]);
+  assert.equal((await f.run()).status, "checked");
+  assert.equal(f.writes.length, 3);
+});
+
+test("从众缺票、并列、全零、数据异常均不猜，其他对阵仍能独立完成", async () => {
+  for (const invalid of [
+    [2, 2, 0],
+    [2, 1, 2],
+    [1, 2, 2],
+    [0, 0, 0],
+    [],
+    [3, 0],
+    [2, 1, 3, 4],
+    [1, undefined, 2],
+    [1, -1, 2],
+    [1.5, 1, 0],
+    [1, "4", 2],
+    [1, Infinity, 2],
+    [Number.MAX_SAFE_INTEGER + 1, 1, 2],
+    [null, 1, 0],
+    undefined,
+    null,
+  ]) {
+    const f = popular({ a: invalid, c: [0, 0, 1] });
+    const result = await f.run();
+    assert.match(result.reason, /2\/3.*跳过/);
+    assert.deepEqual(f.writes, [{ matchId: "c", pick: 3 }]);
+  }
+  const f = popular({ a: [2, 2, 1], c: [0, 0, 0] });
+  const result = await f.run();
+  assert.equal(result.status, "skipped");
+  assert.match(result.reason, /并列.*全零/);
+  assert.deepEqual(f.writes, []);
+});
+
+test("从众不能混用不同赛程和对阵，不绕过只读、免费、窗口和写后校验", async () => {
+  for (const change of [
+    (f) => {
+      f.ctx.serverCupVotes = (_, scheduleId, matchId) => ({
+        scheduleId: scheduleId + 1,
+        matchId,
+        counts: [1, 0, 0],
+      });
+    },
+    (f) => {
+      f.ctx.serverCupVotes = (_, scheduleId) => ({
+        scheduleId,
+        matchId: "b",
+        counts: [1, 0, 0],
+      });
+    },
+    (f) => {
+      f.ctx.inspectOnly = true;
+    },
+    (f) => {
+      f.activity.price = 1;
+    },
+    (f) => {
+      f.roleData.roleId = 108;
+    },
+    (f) => {
+      const write = f.ctx.write;
+      f.ctx.write = async (...args) => {
+        f.at(end);
+        await write(...args);
+      };
+    },
+  ]) {
+    const f = popular({ a: [5, 4, 3], c: [3, 4, 5] });
+    change(f);
+    await f.run();
+    assert.deepEqual(f.writes, []);
+  }
+  const f = popular({ a: [5, 4, 3], c: [3, 4, 5] });
+  f.ctx.write = async (_, args) => f.writes.push(args);
+  assert.equal((await f.run()).status, "deferred");
+  assert.deepEqual(f.writes, [{ matchId: "a", pick: 1 }]);
 });

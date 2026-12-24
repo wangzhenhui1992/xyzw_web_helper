@@ -795,8 +795,8 @@ const runDailyFix = async () => {
     if (activeRun.value === run) {
       activeRun.value = null;
       if (cancelling.value) {
-        log("已停止。部分请求可能已经发出，请先核实进度。", "warning");
-        message.info("本次补差已停止，请先核实进度");
+        log("已停止，已发出的请求无法撤回。", "warning");
+        message.info("本次补差已停止");
       }
     }
   }

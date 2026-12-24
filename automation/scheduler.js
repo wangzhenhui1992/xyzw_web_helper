@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { gameConfig } from "../src/tasks/config.js";
 import {
   allowed,
+  cupLabel,
   defaults,
   gameDay,
   options,
@@ -23,6 +24,7 @@ import { runTower } from "../src/tasks/tower.js";
 import { roleLevels, taskLocks } from "../src/tasks/unlocks.js";
 import { createBattleChecks } from "./battleChecks.js";
 import { createConnections } from "./connections.js";
+import { createProgressReviews } from "./progressReviews.js";
 import { createRenewals } from "./renewal.js";
 import { connect, ConnectionError, expiredLogin } from "./session.js";
 import { createTimetable } from "./timetable.js";
@@ -132,11 +134,13 @@ export function createScheduler({
   ensureColumn("roles", "revision", "TEXT");
   ensureColumn("roles", "needsSync", "INTEGER NOT NULL DEFAULT 0");
   ensureColumn("runs", "batchId", "TEXT");
+  ensureColumn("runs", "reviewOf", "INTEGER");
   ensureColumn("foreground", "owner", "TEXT");
   db.exec(
     "UPDATE roles SET revision=hex(randomblob(16)) WHERE revision IS NULL",
   );
   const battles = createBattleChecks(db, now);
+  const reviews = createProgressReviews(db, now);
   const renewals = createRenewals({ db, key, now, exchange });
   const dial = (account, signal, candidate) =>
     transport(
@@ -442,7 +446,7 @@ export function createScheduler({
     const spend = new Set(plan.spend);
     for (const [field, enabled] of Object.entries(changes)) {
       if (field === "salt-cup") {
-        requireValue([0, 1, 2, 3].includes(enabled), "请选择盐杯竞猜结果");
+        requireValue(enabled === 0 || cupLabel(enabled), "请选择盐杯竞猜策略");
         if (enabled) {
           tasks.add(field);
           plan.cupPick = enabled;
@@ -522,6 +526,7 @@ export function createScheduler({
     links.release(id);
     db.prepare("DELETE FROM batch_receipts WHERE id=?").run(id);
     db.prepare("DELETE FROM roles WHERE id=?").run(id);
+    reviews.remove(id);
     toConnect.delete(id);
   }
   function reserve(gameId, day, kind, count, max) {
@@ -599,14 +604,22 @@ export function createScheduler({
     };
   }
   const insertRun = db.prepare(
-    "INSERT INTO runs(id,day,mode,kind,start,status,note,results,batchId) VALUES(?,?,?,?,?,'queued','等待执行','{}',?)",
+    "INSERT INTO runs(id,day,mode,kind,start,status,note,results,batchId,reviewOf) VALUES(?,?,?,?,?,'queued','等待执行','{}',?,?)",
   );
   const receipt = db.prepare(
     "INSERT INTO batch_receipts(batchId,id,day,start,mode,n,error) VALUES(?,?,?,?,?,?,?)",
   );
   // Admit a single request or a full batch synchronously. Nothing is sent
   // until all accepted jobs and individual rejections have been committed.
-  function submit(roles, mode, once, batchId, slot = null, uncertain = false) {
+  function submit(
+    roles,
+    mode,
+    once,
+    batchId,
+    slot = null,
+    uncertain = false,
+    review = null,
+  ) {
     const accepted = [];
     const start = now();
     const results = [];
@@ -632,6 +645,7 @@ export function createScheduler({
           continue;
         }
         job.uncertain = uncertain;
+        job.review = review;
         // A timed-out lease is itself a durable barrier. Transfer it to
         // needsSync in the same transaction as the read, including when
         // the user requests a sync before the next scheduler tick.
@@ -644,9 +658,10 @@ export function createScheduler({
           id,
           job.day,
           mode,
-          slot ? "auto" : "manual",
+          slot || review ? "auto" : "manual",
           start,
           batchId,
+          review?.source ?? null,
         ).lastInsertRowid;
         accepted.push(job);
         results.push({ id, ok: true, n: job.n });
@@ -769,6 +784,7 @@ export function createScheduler({
         scheduled: Boolean(job.slot),
         hosted: true,
         slots: job.slot,
+        reviewTasks: job.review?.tasks,
         yieldTurn: async () => {
           check();
           if (jobs.size === 1) return false;
@@ -829,7 +845,7 @@ export function createScheduler({
           (camp &&
             ["deferred", "sent", "failed", "blocked"].includes(camp.status))
         )
-          return finish(job, "partial", "营地挑战结果待核实，请重新同步进度");
+          return finish(job, "partial", "营地进度尚未同步，已暂停自动执行");
         db.prepare("UPDATE roles SET needsSync=0 WHERE id=?").run(id);
       }
       finish(job, status, note);
@@ -878,7 +894,6 @@ export function createScheduler({
     if (
       jobs.has(id) ||
       planning.has(id) ||
-      needsSync ||
       !schedule.enabled ||
       !scheduledToday(schedule, now()) ||
       !eligible(id, schedule)
@@ -891,7 +906,15 @@ export function createScheduler({
       return;
     }
     const current = row(id);
-    if (battles.claim(current.gameId, schedule, dreamUntil(current))) {
+    const until = dreamUntil(current);
+    const pending = battles.status(current.gameId, schedule, until);
+    const review = reviews.next(current, schedule, pending);
+    if (needsSync) {
+      if (review?.at <= now())
+        submit([current], "overview-sync", false, null, null, false, review);
+      return;
+    }
+    if (battles.claim(current.gameId, schedule, until)) {
       // A scheduled read with no gameplay slots must never consume a task mark.
       submit([current], "sync", false, null, []);
       return;
@@ -910,7 +933,9 @@ export function createScheduler({
     }
     const { due } = scheduleFor(current, schedule);
     if (due.length)
-      submit([row(id)], due.length === 1 ? due[0].id : "all", false, null, due);
+      submit([current], due.length === 1 ? due[0].id : "all", false, null, due);
+    else if (review?.at <= now())
+      submit([current], "overview-sync", false, null, null, false, review);
   }
   // Limit concurrent handshakes, not the number of accounts served in one tick.
   function fillConnections() {
@@ -978,6 +1003,13 @@ export function createScheduler({
         const lease = heldUntil.get(r.id);
         const held = lease?.until > now();
         const needsSync = Boolean(r.needsSync || (lease && !held));
+        const pendingChecks = battles.status(
+          r.gameId,
+          plan,
+          dreamUntil(r, view),
+        );
+        const review =
+          !lease && !jobs.has(r.id) && reviews.next(r, plan, pendingChecks);
         const state = links.status(r.id);
         const connection = held
           ? { state: "held" }
@@ -990,7 +1022,11 @@ export function createScheduler({
           locks,
           plan,
           needsSync,
-          pendingChecks: battles.status(r.gameId, plan, dreamUntil(r, view)),
+          pendingChecks,
+          ...(review && {
+            reviewAt: Math.max(review.at, state.retryAt ?? 0),
+            reviewTasks: review.tasks,
+          }),
           heldUntil: held ? lease.until : undefined,
           scheduleError: plan.enabled ? timetable.error : undefined,
           upcoming:

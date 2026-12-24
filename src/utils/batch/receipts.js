@@ -4,14 +4,18 @@ import { gameDay } from "@/tasks/plan.js";
 const key = "xyzw:batch-receipts:v1";
 const statuses = {
   completed: ["done", "已完成"],
-  stopped: ["stopped", "已停止，请先核实进度"],
-  pending: ["partial", "待确认，请先同步进度"],
-  failed: ["failed", "执行失败，请先核实进度"],
-  skipped: ["partial", "未执行，请核对开放条件和角色"],
-  running: ["partial", "已开始，尚无结果，请先核实进度"],
+  stopped: [
+    "stopped",
+    "已停止，已发出的请求仍可能生效",
+    "已停止，请先核实进度",
+  ],
+  pending: ["partial", "部分步骤尚无结果", "待确认，请先同步进度"],
+  failed: ["failed", "执行失败", "执行失败，请先核实进度"],
+  skipped: ["partial", "本轮跳过，未执行", "未执行，请核对开放条件和角色"],
+  running: ["partial", "已开始，尚无结果", "已开始，尚无结果，请先核实进度"],
 };
 
-export function readReceipts() {
+function storedReceipts() {
   try {
     return JSON.parse(appStorage.getItem(key) || "[]").filter(
       (entry) =>
@@ -23,6 +27,22 @@ export function readReceipts() {
   } catch {
     return [];
   }
+}
+
+// Only replace the exact, generated legacy summary for display. Keep the
+// original record and any more specific error messages intact.
+export function readReceipts() {
+  return storedReceipts().map((entry) => {
+    const separator = entry.note.lastIndexOf(" · ");
+    if (separator === -1) return entry;
+    const summary = entry.note.slice(separator + 3);
+    const replacement = Object.values(statuses).find(
+      ([status, , legacy]) => status === entry.status && legacy === summary,
+    );
+    return replacement
+      ? { ...entry, note: entry.note.slice(0, separator + 3) + replacement[1] }
+      : entry;
+  });
 }
 
 // Keep only controlled UI labels, local IDs and timestamps, never game responses,
@@ -44,7 +64,9 @@ export function beginReceipt(id, mode, label) {
       note: `${label} · ${summary}`,
       results: {},
     };
-    const rows = readReceipts().filter((item) => item.receiptId !== receiptId);
+    const rows = storedReceipts().filter(
+      (item) => item.receiptId !== receiptId,
+    );
     appStorage.setItem(key, JSON.stringify([entry, ...rows].slice(0, 250)));
   }
   record("running");

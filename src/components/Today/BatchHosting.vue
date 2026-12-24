@@ -166,7 +166,7 @@ import { account, api, authorizeRole, session } from "@/tasks/api";
 import {
   allowed,
   costs,
-  cupPicks,
+  cupChoices,
   dailyBottleNotice,
   options,
   participation,
@@ -261,7 +261,7 @@ const groups = [
               ...t,
               choices: [
                 [0, "关闭"],
-                ...cupPicks.map((label, i) => [i + 1, label]),
+                ...cupChoices.map(({ label, value }) => [value, label]),
               ],
             }
           : t,
@@ -322,23 +322,23 @@ function copySkip(role) {
   if (role.busy || role.held) return "跳过 · 运行中或前台占用";
   if (role.locks?.[id]) return `跳过 · 未解锁，${role.locks[id]}`;
   if (role.blocked || !role.gameId || !role.revision)
-    return "跳过 · 暂不能托管，请核实连接或授权";
+    return "跳过 · 连接或授权不可用，保留原计划";
   const issue = role.actions?.[id] ?? role.issues?.[id];
-  if (issue) return `跳过 · ${issue.note || "结果待核实"}`;
+  if (issue) return `跳过 · ${issue.note || "上次任务尚无结果，保留原计划"}`;
   if (
     id === "camp-attack" &&
     ![1, 2, 3, 4, 5, 6].includes(role.plan?.campSettings?.campFormation)
   )
     return "跳过 · 营地阵容无效，请先核对";
   if (!validPlan(role.plan)) return "跳过 · 计划无效，请先核对";
-  if (role.needsSync || !role.view) return "跳过 · 进度未知，请先同步";
+  if (role.needsSync || !role.view) return "跳过 · 进度未知，保留原计划";
   const goal = role.view.states?.find((s) => String(s.condition) === id);
   const pass = role.passes?.[id];
   if (
     copyField.value.condition &&
     !["pending", "claimable", "claimed"].includes(goal?.status)
   )
-    return "跳过 · 该任务进度未知，请先同步";
+    return "跳过 · 该任务进度未知，保留原计划";
   if (
     ["claimed", "claimable"].includes(goal?.status) ||
     pass?.status === "completed"

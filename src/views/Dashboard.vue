@@ -92,7 +92,7 @@
         <span class="eyeline">多角色日常</span>
         <h2>把每天的任务放在一张表里</h2>
         <p>
-          添加角色后可逐项核对进度、补做和领奖。开启后台托管，关掉网页也能按时执行。
+          添加角色后可查看进度、补做和领奖。开启后台托管，关掉网页也能按时执行。
         </p>
         <button class="text-btn" @click="showCatalog()">
           浏览任务和奖励 <NIcon><ArrowForwardOutline /></NIcon>
@@ -385,7 +385,7 @@
                       :class="
                         r.issue
                           ? 'bad'
-                          : r.busy || r.steps[0]?.rank === 2
+                          : r.busy || !!r.syncHint
                             ? 'info'
                             : r.unclaimed
                               ? 'warn'
@@ -597,7 +597,7 @@
               class="tag"
               :class="{
                 warn: v.status === 'blocked',
-                bad: ['deferred', 'sent'].includes(v.status),
+                info: ['deferred', 'sent'].includes(v.status),
               }"
               >{{ resultLabels[v.status] }}</span
             >
@@ -611,7 +611,7 @@
             <template v-else>{{ taskName(k) }}</template> ·
             {{
               v.status === "running" && r.status !== "running"
-                ? "已中止 · 结果待确认"
+                ? "已中止 · 暂无结果"
                 : v.note
             }}
           </div>
@@ -701,14 +701,6 @@
             <b>{{ taskName(focusedStep.task) }} · {{ focusedStep.label }}</b>
             <p>{{ focusedStep.reason }}</p>
             <button
-              v-if="focusedStep.action === '核实进度' && !focusColumn"
-              class="text-btn"
-              :disabled="locked"
-              @click="act({ row: current, ...focusedStep })"
-            >
-              只读核实
-            </button>
-            <button
               v-if="loggedTasks.includes(focusedStep.task)"
               class="text-btn"
               @click="showRecords(current, focusedStep.task)"
@@ -756,7 +748,7 @@
                 <span class="muted">{{
                   current.view
                     ? `上次同步 ${clock(current.view.updated)}`
-                    : "请先读取游戏进度"
+                    : "尚未读取游戏进度"
                 }}</span>
               </div>
               <button v-if="current.busy" class="btn" @click="cancel(current)">
@@ -766,9 +758,7 @@
                 v-else
                 class="btn"
                 :disabled="current.held || current.blocked"
-                @click="
-                  run([current], current.needsSync ? 'overview-sync' : 'sync')
-                "
+                @click="run([current], 'overview-sync')"
               >
                 同步进度
               </button>
@@ -808,62 +798,60 @@
                 去篝火营地
               </button>
             </div>
-            <p v-if="current.needsSync" class="server-warning warn">
-              上次操作尚未核实，请先同步进度再恢复托管。
+            <p v-if="current.syncHint" class="muted" role="status">
+              {{ current.syncHint }}
             </p>
             <p v-if="current.locks[focus]" class="muted">
               {{ taskName(focus) }}未解锁 · {{ current.locks[focus] }}
             </p>
-            <p v-if="current.last" class="muted recent">
+            <p
+              v-if="current.last && current.last.status === 'done'"
+              class="muted recent"
+            >
               {{ clock(current.last.start) }} · {{ current.last.note }}
             </p>
             <section
-              v-if="Object.keys(current.actions).length"
+              v-if="actionSteps.length"
               class="review-actions server-warning info"
             >
-              <b>需处理 · {{ Object.keys(current.actions).length }} 项</b>
-              <p v-for="(item, key) in current.actions" :key="key">
-                <strong>{{ taskName(key) }}</strong> · {{ clock(item.at) }}
+              <b>需处理 · {{ actionSteps.length }} 项</b>
+              <p v-for="step in actionSteps" :key="step.task">
+                <strong>{{ taskName(step.task) }}</strong> ·
+                {{ clock(current.actions[step.task].at) }}
                 <button
-                  v-if="key === '12' && current.managed"
+                  v-if="step.task === '12'"
                   class="text-btn"
                   @click="openSpending"
                 >
                   查看黑市设置
                 </button>
-                <br />{{ item.note }}
-              </p>
-            </section>
-            <section
-              v-if="pendingSteps.length"
-              class="issues server-warning warn"
-            >
-              <b>仍待确认 · {{ pendingSteps.length }} 项</b>
-              <p v-for="step in pendingSteps" :key="step.task">
-                <strong>{{ taskName(step.task) }}</strong> ·
-                {{ clock(current.issues[step.task].at) }}
-                <button
-                  class="text-btn"
-                  @click="act({ row: current, ...step })"
-                >
-                  核实进度
+                <button v-else class="text-btn" @click="focusTask(step.task)">
+                  查看详情
                 </button>
                 <br />{{ step.reason }}
               </p>
             </section>
-            <section
+            <details
               v-if="statusSteps.length"
-              class="review-actions server-warning info"
+              class="task-activity"
               aria-label="任务动态"
             >
+              <summary>任务动态 · {{ statusSteps.length }} 项</summary>
               <p v-for="step in statusSteps" :key="step.label + step.task">
                 <strong>{{ taskName(step.task) }}</strong> · {{ step.label }}
                 <button class="text-btn" @click="focusTask(step.task)">
                   查看说明
                 </button>
+                <button
+                  v-if="loggedTasks.includes(step.task)"
+                  class="text-btn"
+                  @click="showRecords(current, step.task)"
+                >
+                  查看记录
+                </button>
                 <br />{{ step.reason }}
               </p>
-            </section>
+            </details>
             <p v-if="current.held" class="server-warning info">
               该角色由前台操作。请主动交还，意外退出后最后一次接管最长保留 90
               秒。
@@ -877,8 +865,10 @@
             </p>
             <div
               v-if="
-                current.connection.reason?.includes('过期') ||
-                current.last?.note?.includes('凭据已过期')
+                !current.renewal?.pending &&
+                !current.connection.renewing &&
+                (current.connection.reason?.includes('过期') ||
+                  current.last?.note?.includes('凭据已过期'))
               "
               class="server-warning warn"
             >
@@ -906,7 +896,7 @@
               "
               class="server-warning info"
             >
-              已暂停，等待重连限制解除后点「同步进度」进行续期核验。不会自动恢复常驻或原计划。
+              托管已暂停。主动同步时会尝试续期，不会改变常驻和自动执行设置。
             </p>
             <p v-if="current.waiting" class="server-warning warn">
               <template v-if="current.connection.reason">
@@ -928,7 +918,6 @@
                 可在「自动续期」授权该角色，或在「角色管理」刷新
                 Token，再到「托管计划」更新凭据。手动更新后请重新开启原计划和常驻。
               </template>
-              已发送但未确认的操作请在恢复后先同步进度。
             </p>
             <p v-else-if="current.blocked" class="server-warning warn">
               {{
@@ -968,6 +957,13 @@
                 @click="confirmRun([current], 'points')"
               >
                 领奖
+              </button>
+              <button
+                v-else-if="current.issues[g.id] || current.actions[g.id]"
+                class="text-btn"
+                @click="focusTask(g.id)"
+              >
+                查看结果
               </button>
               <button
                 v-else-if="canRunCycle(current, g.id)"
@@ -1047,7 +1043,8 @@
               <button
                 v-if="
                   battlePaused(current, g.id) ||
-                  current.issues[g.id]?.historyOnly ||
+                  current.issues[g.id] ||
+                  current.actions[g.id] ||
                   current.notices?.[g.id]
                 "
                 class="text-btn"
@@ -1159,7 +1156,8 @@ import { handBack } from "@/tasks/foreground";
 import {
   clock,
   costs,
-  cupPicks,
+  cupChoiceNotice,
+  cupChoices,
   dailyBottleNotice,
   extraOptIns,
   extras,
@@ -1467,8 +1465,7 @@ function selectVisible(e) {
 }
 function tone(r, g) {
   if (r.locks[g.id]) return "locked";
-  if (r.issues[g.id]) return "bad";
-  if (r.actions[g.id]) return "info";
+  if (r.steps.some((step) => step.task === g.id)) return "info";
   const s = goalState(r, g);
   return s?.status === "claimed"
     ? "good"
@@ -1480,8 +1477,7 @@ function tone(r, g) {
 }
 function caption(r, g) {
   if (r.locks[g.id]) return "未解锁";
-  if (r.issues[g.id]) return "待核";
-  if (r.actions[g.id]) return "受阻";
+  if (r.steps.some((step) => step.task === g.id)) return "受阻";
   const s = goalState(r, g);
   return !s
     ? "—"
@@ -1531,8 +1527,8 @@ const resultLabels = {
   blocked: "需处理",
   checked: "已核对",
   skipped: "跳过",
-  sent: "待确认",
-  deferred: "待确认",
+  sent: "已发送",
+  deferred: "暂无结果",
 };
 function taskName(key) {
   const groups = {
@@ -1572,7 +1568,11 @@ async function focusTask(task) {
 }
 const focusedStep = computed(() => {
   const task = focus.value === "dream" ? "dream-team" : focus.value;
-  return task && current.value?.steps.find((step) => step.task === task);
+  if (!task || !current.value) return null;
+  return (
+    current.value.steps.find((step) => step.task === task) ??
+    current.value.activity.find((step) => step.task === task)
+  );
 });
 const planning = ref(false);
 const rolePlan = ref(null);
@@ -1596,7 +1596,7 @@ function mayLeave(editing = dirty.value) {
       title: editing ? "托管计划还没保存" : "本机任务正在执行",
       content: editing
         ? "保存后离开，或放弃这次修改。关闭提示可继续编辑。"
-        : `离开将中断以下角色的本机任务：${manualPending.value}。已经发出的请求无法撤回，回来后请先核实进度。`,
+        : `离开将中断以下角色的本机任务：${manualPending.value}。已经发出的请求无法撤回。`,
       positiveText: editing ? "保存并离开" : "留在本页",
       negativeText: editing ? "放弃修改" : "停止并离开",
       maskClosable: false,
@@ -1624,8 +1624,10 @@ async function release(r) {
   try {
     const response = await handBack(store, r.id, refresh, runs.value);
     if (response.synced)
-      message.success("已交还，后台正在核实进度，原有计划不变");
-    else message.warning(response.error || "已断开，请先核实进度");
+      message.success("已交还，后台正在同步进度，原有计划不变");
+    else if (rows.value.find((row) => row.id === r.id)?.reviewAt)
+      message.info("已交还，后台将自动重试同步");
+    else message.warning(response.error || "前台已断开，尚未获取最新进度");
   } catch (e) {
     message.warning(e.message);
   }
@@ -1654,12 +1656,11 @@ function syncColumn(list, mode) {
 function act({ action, row, task }) {
   if (action === "查看记录") return showRecords(row, task);
   if (action === "交还托管") return release(row);
-  if (
-    ["核实进度", "只读同步"].includes(action) &&
-    eligible(row, "overview-sync")
-  )
-    return run([row], "overview-sync", false, task ? taskName(task) : "");
-  if (action === "核对领奖" && eligible(row, "rewards"))
+  if (action === "查看设置") {
+    inspect(row, task);
+    return task === "12" ? openSpending() : openTaskPlan();
+  }
+  if (action === "领取奖励" && eligible(row, "rewards"))
     return confirmRun([row], "rewards");
   inspect(row, task);
 }
@@ -1757,24 +1758,22 @@ const current = computed(() =>
   rows.value.find((r) => r.id === currentId.value),
 );
 const locked = computed(
-  () => current.value?.busy || current.value?.held || current.value?.blocked,
+  () =>
+    current.value?.busy ||
+    current.value?.held ||
+    current.value?.blocked ||
+    current.value?.needsSync,
 );
-const pendingSteps = computed(() =>
-  current.value.steps.filter(
-    (step) =>
-      step.task && step.action === "核实进度" && step !== focusedStep.value,
-  ),
+const actionSteps = computed(() =>
+  current.value.steps.filter((step) => step.task),
 );
 const statusSteps = computed(() =>
-  current.value.steps.filter(
-    (step) => step.task && step.rank >= 2 && step !== focusedStep.value,
-  ),
+  current.value.activity.filter((step) => step !== focusedStep.value),
 );
 function latest(id) {
   if (id === "dream-team" && current.value?.dreamEnded)
     return current.value.dreamEnded.reason;
-  if (current.value?.issues[id]?.historyOnly)
-    return current.value.issues[id].note;
+  if (current.value?.activity.some((step) => step.task === id)) return "";
   const item = current.value?.latest[id];
   return item?.note ? `${clock(item.at)} · ${item.note}` : "";
 }
@@ -1853,14 +1852,12 @@ function confirmRun(list, mode, once = false) {
         `${t.name}（${roleNames(rows)}）· ${challenges[t.id] ?? t.note}`,
       );
   }
-  for (const [index, pick] of cupPicks.entries()) {
+  for (const { value } of cupChoices) {
     const rows = participants("salt-cup").filter(
-      (r) => r.plan.cupPick === index + 1,
+      (r) => r.plan.cupPick === value,
     );
     if (rows.length)
-      notice.push(
-        `盐杯竞猜（${roleNames(rows)}）· 所有未选的免费对阵选「${pick}」，已提交的选择不能撤回。`,
-      );
+      notice.push(`盐杯竞猜（${roleNames(rows)}）· ${cupChoiceNotice(value)}`);
   }
   for (const cost of costs) {
     // Both legacy market permissions now cover the same first-slot product.
@@ -2420,16 +2417,26 @@ footer {
   margin: 20px 0;
   width: 100%;
 }
-.issues,
+.task-activity {
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+  padding: 8px 12px;
+  color: var(--sub);
+}
+.task-activity summary {
+  cursor: pointer;
+}
+.task-activity,
 .review-actions {
   margin-bottom: 10px;
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
-.issues p,
+.task-activity p,
 .review-actions p {
   margin: 8px 0 0;
 }
+.task-activity .text-btn,
 .review-actions .text-btn {
   margin-left: 6px;
 }

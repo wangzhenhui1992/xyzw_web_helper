@@ -1,7 +1,20 @@
 import { LINEUP_RULES } from "../utils/HeroList.js";
 
 const contenders = ["camp-attack", "apex-guess", "salt-cup"];
-export const cupPicks = ["主胜", "平局", "客胜"];
+export const cupChoices = [
+  { value: 1, label: "主胜" },
+  { value: 2, label: "平局" },
+  { value: 3, label: "客胜" },
+  { value: "popular", label: "从众" },
+];
+export const cupLabel = (value) =>
+  cupChoices.find((c) => c.value === value)?.label;
+export const popularCupNotice =
+  "从众只跟随每场游戏全服票数最高的选项。并列、全零或缺票时跳过。当前无法读取全服票数，从众会跳过竞猜。";
+export const cupChoiceNotice = (value) =>
+  value === "popular"
+    ? `仅参与未选的免费对阵。${popularCupNotice}已提交的选择不能撤回。`
+    : `所有未选的免费对阵选「${cupLabel(value)}」，已提交的选择不能撤回。`;
 export const extraOptIns = [
   "evo-fight",
   "bottle-auto",
@@ -106,7 +119,7 @@ export const extras = [
     "salt-cup",
     "盐杯竞猜",
     "C18",
-    "按该角色指定的结果填写开放期内的免费场次，跳过已选对阵。提交后无法撤回。",
+    `只投未选的免费对阵，提交后不能改选。${popularCupNotice}`,
   ],
   ["camp", "篝火营地领奖", "C15", "仅收已达成任务和声望奖励，不发起挑战"],
   ["gift", "每日免费特惠", "B28", "金砖 ×66、木材火把 ×5、进阶石 ×50"],
@@ -313,7 +326,7 @@ export function validPlan(plan) {
     valid(plan.tasks, options) &&
     (plan.campSettings === undefined || validCamp(plan.campSettings)) &&
     (plan.tasks.includes("salt-cup")
-      ? [1, 2, 3].includes(plan.cupPick)
+      ? !!cupLabel(plan.cupPick)
       : plan.cupPick === undefined) &&
     (plan.legacyExtra === undefined ||
       (typeof plan.legacyExtra === "boolean" &&

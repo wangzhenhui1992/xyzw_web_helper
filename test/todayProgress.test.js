@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as plan from "../src/tasks/plan.js";
 import * as results from "../src/tasks/results.js";
+import * as taskReviewModule from "../src/tasks/taskReview.js";
 import * as unlocks from "../src/tasks/unlocks.js";
 import * as heroes from "../src/utils/HeroList.js";
 import { loadModule } from "./helpers/loadModule.js";
@@ -12,7 +13,7 @@ const { taskReview, cycleColumns, cycleCell, canRunCycle } = await loadModule(
     "@/tasks/catalog": { cycleWindow: () => ({}) },
     "@/tasks/plan": plan,
     "@/utils/HeroList.js": heroes,
-    "./results.js": results,
+    "./taskReview.js": taskReviewModule,
     "@/tasks/unlocks.js": unlocks,
   },
 );
@@ -131,7 +132,7 @@ test("塔上次中断后保留层数但不显示执行中，其他任务运行�
   ]) {
     const cell = cycleCell(row, column, now);
     assert.equal(cell.short, "30层");
-    assert.equal(cell.label, "待核实");
+    assert.equal(cell.label, "暂未确认");
     assert.doesNotMatch(cell.tip, /执行中/);
     assert.equal(Object.keys(row.issues).length, 1);
   }
@@ -420,7 +421,8 @@ test("咸王只累计当日确认的场数，遇到未知回执时保留进度�
   ];
   const cell = cycleCell(progress(history, enabled), column, now);
   assert.equal(cell.short, "2/3");
-  assert.equal(cell.tone, "bad");
+  assert.equal(cell.tone, "");
+  assert.equal(cell.label, "暂未确认");
   assert.match(cell.tip, /2\/3.*战斗回执未确认/);
   const complete = cycleCell(
     progress(
@@ -704,4 +706,28 @@ test("无可信次数不降级旧灯神，有战前凭据时沿用逐场核对",
   assert.ok(!read(2, { [id]: { at: now } }).historyOnly);
   assert.equal(read(2).historyOnly, true);
   assert.match(read(2).note, /2\/10.*1\/2\/3\/4 层/);
+});
+
+test("复查只提示已排程的具体项目，保留原有次数，不把普通异常标成需处理", () => {
+  const id = "daily-boss";
+  const row = progress(
+    [
+      record(id, "partial", {
+        [id]: { ...outcome("deferred", "本场结果未知"), battles: 1 },
+      }),
+    ],
+    {
+      plan: { ...plan.defaults(), enabled: true, tasks: [id] },
+      reviewAt: now + 60000,
+      reviewTasks: [id],
+    },
+  );
+  const column = cycleColumns.find((c) => c.id === id);
+  assert.equal(cycleCell(row, column, now).label, "等待同步");
+  assert.equal(cycleCell(row, column, now).short, "1/3");
+  row.reviewTasks = ["gacha"];
+  assert.equal(cycleCell(row, column, now).label, "暂未确认");
+  row.reviewTasks = [id];
+  row.plan.enabled = false;
+  assert.equal(cycleCell(row, column, now).label, "暂未确认");
 });

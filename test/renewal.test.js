@@ -341,6 +341,8 @@ test("批量设置只合并指定开关，保留各自阵容、任务、星期�
   for (const invalid of [
     { boxes: "any" },
     { "salt-cup": true },
+    { "salt-cup": 4 },
+    { "salt-cup": "3" },
     { random: true },
     { enabled: "true" },
     { recruit: true },
@@ -360,6 +362,9 @@ test("批量设置只合并指定开关，保留各自阵容、任务、星期�
     }),
     /已托管/,
   );
+  s.batchPlan(currentRole(s, "1"), { "salt-cup": "popular" });
+  assert.deepEqual(f.state().plan, { ...saved, cupPick: "popular" });
+  assert.equal(f.state(1).plan.cupPick, undefined);
   s.batchPlan(currentRole(s, "1"), {
     boxes: "box-all",
     "salt-cup": 0,

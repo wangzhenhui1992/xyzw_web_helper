@@ -56,7 +56,7 @@
           <li v-for="item in task.details.progress" :key="item.type">
             {{ item.name }}：{{ item.num ?? "未知" }} /
             {{ item.target ?? "未知" }}，剩余 {{ item.remaining ?? "未知" }}
-            <span v-if="item.reached === null">（待确认）</span>
+            <span v-if="item.reached === null">（暂无数据）</span>
           </li>
         </ul>
       </li>
@@ -128,7 +128,7 @@ const statusLabels = {
   completed: "已确认",
   skipped: "无需领取",
   locked: "未解锁",
-  deferred: "待确认",
+  deferred: "暂无结果",
   failed: "失败",
 };
 const selectedGroup = ref("weekly");
@@ -180,7 +180,7 @@ const summaryText = computed(() => {
   if (run.error) return `执行未完成：${run.error}`;
   if (run.summary?.stopped) return "已停止，可查看已确认结果后重新执行。";
   if (run.summary?.incomplete)
-    return `本次检查结束，${run.summary.incomplete} 项待确认。`;
+    return `本次检查结束，${run.summary.incomplete} 项暂无结果。`;
   return "本次检查完成，详情见下方结果。";
 });
 
