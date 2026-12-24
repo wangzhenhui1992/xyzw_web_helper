@@ -222,3 +222,35 @@ test("灯神开关可从任务详情进入设置，独立控制且按角色保�
   await expect(claims).toHaveAttribute("aria-checked", "false");
   await expect(sweeps).toHaveAttribute("aria-checked", "false");
 });
+
+test("旧角色消耗默认关闭，手动勾选后仅本次核对且可取消", async ({ page }) => {
+  const records = await seedGameRoles(page, {
+    "daily-settings:role-a": JSON.stringify({
+      payRecruit: true,
+      openBox: true,
+      blackMarketPurchase: true,
+    }),
+  });
+  await page.goto("/admin/game-features");
+  await page.getByRole("button", { name: "切换到 测试主号" }).click();
+  const daily = page.locator(".daily-task");
+  const run = daily.getByRole("button", { name: "一键补差" });
+  await expect(run).toBeEnabled();
+  await daily.getByRole("button", { name: "任务设置" }).click();
+  await expect(page.getByText(/旧版默认开启的资源项已关闭/)).toBeVisible();
+  for (const name of ["开宝箱", "黑市购买物品", "付费招募"])
+    await expect(
+      page.getByRole("switch", { name, exact: true }),
+    ).toHaveAttribute("aria-checked", "false");
+  await page.getByRole("switch", { name: "开宝箱", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await run.click();
+  await expect(page.locator(".n-dialog")).toContainText("木质宝箱 10 个");
+  await expect(page.locator(".n-dialog")).toContainText("测试主号 · 测试一区");
+  await expect(
+    page.getByRole("button", { name: "仅执行免费项目" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  await expect(run).toBeEnabled();
+  expect(records.has("xyzw:batch-receipts:v1")).toBe(false);
+});

@@ -541,3 +541,21 @@ test("盐杯格只允许已配置竞猜选项的托管角色提交，显示本�
     false,
   );
 });
+
+test("营地挑战回执未知时，只有重新核实个人场次才能继续", () => {
+  const lost = record("camp-attack", "partial", {
+    "camp-attack": outcome("deferred"),
+  });
+  const rewards = record("camp", "done", { camp: outcome("checked") }, 5);
+  assert.ok(progress([rewards, lost]).issues["camp-attack"]);
+  const fresh = record(
+    "camp-attack",
+    "done",
+    { "camp-attack": outcome("available", "挑战 9/10 · 胜 2/3") },
+    1,
+  );
+  assert.equal(
+    progress([fresh, rewards, lost]).issues["camp-attack"],
+    undefined,
+  );
+});

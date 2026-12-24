@@ -2,6 +2,7 @@ import { ref } from "vue";
 
 import { databasePage, persistence } from "../persistence/store.js";
 const remembered = new Set();
+let statusRequest = 0;
 export const httpSite =
   databasePage &&
   location.protocol === "http:" &&
@@ -24,6 +25,7 @@ export function disconnect() {
 }
 export async function api(action, data = {}, closing = false) {
   if (!loginAvailable) throw new Error("请打开已配置的登录入口");
+  const request = action === "status" ? ++statusRequest : null;
   const body = JSON.stringify(data);
   const res = await fetch(`/api/automation/${action}`, {
     method: "POST",
@@ -54,7 +56,7 @@ export async function api(action, data = {}, closing = false) {
     account.value = payload.user;
     session.value = true;
   }
-  if (action === "status") {
+  if (request === statusRequest) {
     remembered.clear();
     for (const row of payload.roles) remembered.add(row.id);
   }
@@ -63,10 +65,21 @@ export async function api(action, data = {}, closing = false) {
 export function knownRole(id) {
   return remembered.has(id);
 }
-export async function foreground(id) {
+// A page owns its foreground sessions. A duplicated tab must never be able
+// to release this page's lease (sessionStorage can be cloned by window.open).
+const owner = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+export function roleProof(row) {
+  return row.revision == null
+    ? { id: row.id }
+    : { id: row.id, gameId: row.gameId, revision: row.revision };
+}
+export async function releaseForeground(id, uncertain = false) {
+  return api("release", { id, owner, uncertain });
+}
+export async function foreground(id, renew = false) {
   if (!session.value && !knownRole(id)) return;
   if (!session.value) throw new Error("该角色有托管记录，请先登录账号");
-  await api("hold", { id });
+  await api("hold", { id, owner, renew });
 }
 
 // Use an explicit allowlist. QR records include credentials the scheduler does not need.
@@ -75,6 +88,7 @@ export async function authorizeRole(
   token,
   startFree = false,
   newOnly = false,
+  full = false,
 ) {
   if (!loginAvailable || !session.value) throw new Error("请先登录账号");
   if (!token) throw new Error("请先导入本机角色");
@@ -100,5 +114,5 @@ export async function authorizeRole(
   });
   if (startFree && !result.freeEnabled)
     throw new Error("请在托管计划中核对是否开启定时执行");
-  return result.gameId;
+  return full ? result : result.gameId;
 }

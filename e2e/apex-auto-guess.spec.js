@@ -240,7 +240,10 @@ test("日常一键补差按各角色独立保存的开关执行竞猜和助威",
   await expect(voteSwitch).toHaveAttribute("aria-checked", "true");
   await page.keyboard.press("Escape");
   await run.click();
-  await expect(page.getByRole("dialog")).toContainText("任务执行完成", {
+  await page.getByRole("button", { name: "确认执行", exact: true }).click();
+  await expect(
+    page.getByRole("dialog").filter({ hasText: "任务执行日志" }),
+  ).toContainText("任务执行完成", {
     timeout: 15000,
   });
   expect(await page.evaluate(() => window.__apexWrites)).toEqual([]);
@@ -253,7 +256,10 @@ test("日常一键补差按各角色独立保存的开关执行竞猜和助威",
   // 同一期又获得鼓槌，重新补差仍须遵守已助威记录。
   await page.evaluate(() => window.__apexAddDrums("role-b", 2));
   await run.click();
-  await expect(page.getByRole("dialog")).toContainText("任务执行完成", {
+  await page.getByRole("button", { name: "确认执行", exact: true }).click();
+  await expect(
+    page.getByRole("dialog").filter({ hasText: "任务执行日志" }),
+  ).toContainText("任务执行完成", {
     timeout: 15000,
   });
   await expect(page.getByRole("dialog")).toContainText("已经助威过");
@@ -266,7 +272,10 @@ test("日常一键补差按各角色独立保存的开关执行竞猜和助威",
   await expect(voteSwitch).toHaveAttribute("aria-checked", "false");
   await page.keyboard.press("Escape");
   await run.click();
-  await expect(page.getByRole("dialog")).toContainText("任务执行完成", {
+  await page.getByRole("button", { name: "确认执行", exact: true }).click();
+  await expect(
+    page.getByRole("dialog").filter({ hasText: "任务执行日志" }),
+  ).toContainText("任务执行完成", {
     timeout: 15000,
   });
   await expect(page.getByRole("dialog")).toContainText(

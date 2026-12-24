@@ -185,8 +185,12 @@ test("仅选未解锁项也显示下次检查，不计入进度或待领，手�
   await close();
   await page.getByLabel("选择 测试主号").uncheck();
   await button("一键补做").click();
-  await expect(page.locator(".n-dialog")).toContainText("测试小号");
-  await expect(page.locator(".n-dialog")).not.toContainText("测试主号");
+  const included = page.locator(".n-dialog p").filter({ hasText: "将核对" });
+  await expect(included).toContainText("测试小号");
+  await expect(included).not.toContainText("测试主号");
+  await expect(
+    page.locator(".n-dialog p").filter({ hasText: "已跳过" }),
+  ).toContainText("测试主号");
   await expect(page.locator(".n-dialog")).not.toContainText("小鱼干");
   await button("确认执行").click();
   await expect.poll(() => requests).toEqual([{ id: "role-b", mode: "all" }]);

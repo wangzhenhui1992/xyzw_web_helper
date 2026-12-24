@@ -10,22 +10,16 @@
       <a-card>
         <a-form :model="userInfo" label-placement="left" label-width="80px">
           <a-form-item label="用户名">
-            <a-input v-model:value="userInfo.username" readonly />
+            <a-input v-model="userInfo.username" readonly />
           </a-form-item>
           <a-form-item label="邮箱">
-            <a-input v-model:value="userInfo.email" />
+            <a-input v-model="userInfo.email" />
           </a-form-item>
           <a-form-item label="昵称">
-            <a-input
-              v-model:value="userInfo.nickname"
-              placeholder="请输入昵称"
-            />
+            <a-input v-model="userInfo.nickname" placeholder="请输入昵称" />
           </a-form-item>
           <a-form-item label="手机">
-            <a-input
-              v-model:value="userInfo.phone"
-              placeholder="请输入手机号"
-            />
+            <a-input v-model="userInfo.phone" placeholder="请输入手机号" />
           </a-form-item>
         </a-form>
 
@@ -46,61 +40,31 @@
             />
             <template #extra> 选择您喜欢的界面主题 </template>
           </a-form-item>
-          <a-form-item label="语言设置">
-            <n-select
-              v-model:value="preferences.language"
-              :options="languageOptions"
-            />
-            <template #extra> 选择界面显示语言 </template>
-          </a-form-item>
-          <a-form-item label="通知设置">
-            <n-switch v-model:value="preferences.notifications" />
-            <template #extra> 接收任务完成通知 </template>
-          </a-form-item>
-          <a-form-item label="自动执行">
-            <n-switch v-model:value="preferences.autoExecute" />
-            <template #extra> 默认开启任务自动执行 </template>
-          </a-form-item>
         </a-form>
       </a-card>
 
-      <h2>Token管理</h2>
-      <TokenManager />
-
-      <h2>账户安全</h2>
+      <h2>账户与角色</h2>
       <a-card>
         <div class="security-items">
           <div class="security-item">
             <div class="security-info">
-              <h3>两步验证</h3>
-              <p>为您的账户添加额外的安全保护</p>
+              <h3>角色管理</h3>
+              <p>查看凭据、托管计划与角色资料</p>
             </div>
-            <n-button @click="setupTwoFactor"> 设置 </n-button>
+            <RouterLink to="/tokens">管理角色</RouterLink>
           </div>
-
-          <div class="security-item">
-            <div class="security-info">
-              <h3>登录历史</h3>
-              <p>查看最近的登录记录</p>
-            </div>
-            <n-button @click="viewLoginHistory"> 查看 </n-button>
-          </div>
-
           <div class="security-item">
             <div class="security-info">
               <h3>数据导出</h3>
-              <p>导出全部账号 Token、BIN 登录凭据及工作台配置</p>
+              <p>备份包括角色和登录凭据。托管计划另存。</p>
             </div>
-            <n-button @click="exportData"> 导出 </n-button>
+            <n-button @click="confirmCredentialExport(dialog, exportData)"
+              >导出</n-button
+            >
           </div>
-
-          <div class="security-item danger">
-            <div class="security-info">
-              <h3>删除账户</h3>
-              <p>永久删除您的账户和所有数据</p>
-            </div>
-            <n-button type="error" @click="deleteAccount"> 删除 </n-button>
-          </div>
+          <p v-if="account">
+            从顶栏账号菜单可退出其他设备。普通用户可联系管理员补发临时密码或停用账号。
+          </p>
         </div>
       </a-card>
     </div>
@@ -110,14 +74,14 @@
 <script setup>
 import { useDialog, useMessage } from "naive-ui";
 import { onMounted, reactive, watch } from "vue";
-import { useRouter } from "vue-router";
+import { useTheme } from "@/composables/useTheme";
+import { confirmCredentialExport } from "@/persistence/importDialogs";
 import PasswordForm from "@/persistence/PasswordForm.vue";
 import { appStorage, flushWorkspace } from "@/persistence/store";
 import { useAuthStore } from "@/stores/auth";
 import { account } from "@/tasks/api";
 import { collectFullBackup, downloadBackupFile } from "@/utils/fullBackup";
 
-useRouter();
 const message = useMessage();
 const dialog = useDialog();
 const authStore = useAuthStore();
@@ -131,7 +95,6 @@ const userInfo = reactive({
   avatar: "",
 });
 
-// 密码表单
 // 系统偏好
 const preferences = reactive({
   theme: "auto",
@@ -140,18 +103,11 @@ const preferences = reactive({
   autoExecute: false,
 });
 
-// 密码验证规则
-
 // 选项数据
 const themeOptions = [
   { label: "跟随系统", value: "auto" },
   { label: "浅色主题", value: "light" },
   { label: "深色主题", value: "dark" },
-];
-
-const languageOptions = [
-  { label: "简体中文", value: "zh-CN" },
-  { label: "English", value: "en-US" },
 ];
 
 // 方法
@@ -167,31 +123,13 @@ const saveProfile = async () => {
   }
 };
 
+const { initTheme } = useTheme();
 const updateTheme = (theme) => {
   preferences.theme = theme;
-  appStorage.setItem("theme", theme);
-  if (theme === "dark") {
-    document.documentElement.setAttribute("data-theme", "dark");
-  } else if (theme === "light") {
-    document.documentElement.removeAttribute("data-theme");
-  } else {
-    const prefersDark =
-      window.matchMedia &&
-      window.matchMedia("(prefers-color-scheme: dark)").matches;
-    if (prefersDark)
-      document.documentElement.setAttribute("data-theme", "dark");
-    else document.documentElement.removeAttribute("data-theme");
-  }
+  if (theme === "auto") appStorage.removeItem("theme");
+  else appStorage.setItem("theme", theme);
+  initTheme();
 };
-
-const setupTwoFactor = () => {
-  message.info("两步验证设置功能开发中...");
-};
-
-const viewLoginHistory = () => {
-  message.info("登录历史查看功能开发中...");
-};
-
 // Export a portable copy of the current workspace.
 const exportData = async () => {
   try {
@@ -210,24 +148,12 @@ const exportData = async () => {
   }
 };
 
-const deleteAccount = () => {
-  dialog.warning({
-    title: "删除账户",
-    content: "此操作将永久删除您的账户和所有数据，且无法恢复。确定要继续吗？",
-    positiveText: "确定删除",
-    negativeText: "取消",
-    onPositiveClick: () => {
-      message.error("账户删除功能暂未开放");
-    },
-  });
-};
-
 // 生命周期
 onMounted(() => {
   // 加载用户信息
-  if (authStore.userInfo) {
-    Object.assign(userInfo, authStore.userInfo);
-  }
+  const profile =
+    authStore.userInfo ?? JSON.parse(appStorage.getItem("user") ?? "null");
+  if (profile) Object.assign(userInfo, profile);
 
   if (account.value) userInfo.username = account.value.username;
   // 加载用户偏好

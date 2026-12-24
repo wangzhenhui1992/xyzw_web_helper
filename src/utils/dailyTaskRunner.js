@@ -193,19 +193,28 @@ export class DailyTaskRunner {
         bossFormation: 1,
         bossTimes: 2,
         claimBottle: true,
-        payRecruit: true,
-        openBox: true,
+        payRecruit: false,
+        openBox: false,
         arenaEnable: true,
         claimHangUp: true,
         claimEmail: true,
-        blackMarketPurchase: true,
+        blackMarketPurchase: false,
         freeGachaEnable: true,
         apexGuessEnable: false,
         apexVoteEnable: false,
         claimGenieTickets: true,
         genieSweepEnable: true,
       };
-      return raw ? { ...defaultSettings, ...JSON.parse(raw) } : defaultSettings;
+      const saved = raw ? JSON.parse(raw) : {};
+      // Older clients wrote the historical defaults without explicit consent.
+      return {
+        ...defaultSettings,
+        ...saved,
+        payRecruit: saved?.costsReviewed === true && saved.payRecruit === true,
+        openBox: saved?.costsReviewed === true && saved.openBox === true,
+        blackMarketPurchase:
+          saved?.costsReviewed === true && saved.blackMarketPurchase === true,
+      };
     } catch (error) {
       console.error("Failed to load settings:", error);
       return null;
@@ -368,8 +377,10 @@ export class DailyTaskRunner {
 
     if (!isTaskCompleted(4)) {
       const freeRecruit = isTodayAvailable(statistics["recruit:one:free"]);
-      const paidRecruit =
-        this.getTaskState(4).remaining - (freeRecruit ? 1 : 0);
+      const paidRecruit = Math.min(
+        2,
+        this.getTaskState(4).remaining - (freeRecruit ? 1 : 0),
+      );
       if (freeRecruit)
         taskList.push({
           name: "免费招募",

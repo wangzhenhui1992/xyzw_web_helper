@@ -10,7 +10,11 @@ import {
 } from "vue";
 import useIndexedDB from "@/hooks/useIndexedDB";
 
-import { persistence, useWorkspaceRef } from "@/persistence/store";
+import {
+  commitRoleEdit,
+  persistence,
+  useWorkspaceRef,
+} from "@/persistence/store";
 import { connectionStorage, coordinateTabs } from "@/persistence/temporary";
 import router from "@/router";
 import { foreground } from "@/tasks/api";
@@ -26,7 +30,10 @@ import {
 import {
   isDouyinMethod,
   isPermanentToken,
+  previewTokenImport,
+  pruneRoleReferences,
   usesBinRefresh,
+  validateRole,
 } from "@/utils/tokenImport";
 import {
   refreshTokenFromCombUser,
@@ -35,8 +42,7 @@ import {
 import { XyzwWebSocketClient } from "@/utils/xyzwWebSocket";
 import { $emit, emitPlus } from "./events/index.js";
 
-const { getArrayBuffer, storeArrayBuffer, deleteArrayBuffer, clearAll } =
-  useIndexedDB();
+const { getArrayBuffer, storeArrayBuffer, deleteArrayBuffer } = useIndexedDB();
 
 declare interface TokenData {
   id: string;
@@ -354,29 +360,47 @@ export const useTokenStore = defineStore("tokens", () => {
 
   /**
    * Remove token metadata, its active connection and associated persisted BIN data.
-   * @param {string} tokenId Token to remove.
+   * @param {string[]} ids Confirmed workspace role IDs.
+   * @param {boolean} all Also clear orphan BIN records.
    * @returns {Promise<boolean>} Resolves to true when token cleanup finishes.
    */
-  const removeToken = async (tokenId: string) => {
-    stopKeeping(tokenId);
-    gameTokens.value = gameTokens.value.filter((token) => token.id !== tokenId);
-
-    // 关闭对应的WebSocket连接
-    if (wsConnections.value[tokenId]) {
-      closeWebSocketConnection(tokenId);
+  const removeRoles = async (ids: string[], all = false) => {
+    const removing = new Set(ids);
+    const result = await commitRoleEdit((records: Map<string, string>) => {
+      const roles = gameTokens.value.filter((r) => !removing.has(r.id));
+      records.set("gameTokens", JSON.stringify(roles));
+      const valid = new Set(roles.map((r) => r.id));
+      pruneRoleReferences(records, valid);
+      for (const key of records.keys())
+        if (
+          key.startsWith("bin:") &&
+          (removing.has(key.slice(4)) || (all && !valid.has(key.slice(4))))
+        )
+          records.delete(key);
+      for (const id of removing)
+        for (const prefix of [
+          "daily-settings:",
+          "dailyTasks_",
+          "game-settings:",
+          "saved_lineups_",
+        ])
+          records.delete(prefix + id);
+      return { roles, groups: JSON.parse(records.get("tokenGroups") ?? "[]") };
+    });
+    for (const id of removing) {
+      stopKeeping(id);
+      if (wsConnections.value[id]) closeWebSocketConnection(id);
+      gameDataByToken.delete(id);
     }
-
-    // 如果删除的是当前选中token，清除选中状态
-    if (selectedTokenId.value === tokenId) {
+    if (removing.has(selectedTokenId.value)) {
       selectedTokenId.value = null;
+      selectedRoleInfo.value = null;
     }
-    gameDataByToken.delete(tokenId);
-
-    // 与角色列表一并删除对应的 BIN 登录凭据
-    await deleteArrayBuffer(tokenId);
-
+    gameTokens.value = result.roles;
+    if (tokenGroups.value.length) tokenGroups.value = result.groups;
     return true;
   };
+  const removeToken = (tokenId: string) => removeRoles([tokenId]);
 
   const selectToken = (tokenId: string, forceReconnect = false) => {
     const token = gameTokens.value.find((t) => t.id === tokenId);
@@ -1502,35 +1526,88 @@ export const useTokenStore = defineStore("tokens", () => {
     };
   };
 
-  const importTokens = (data: any) => {
-    try {
-      if (data.tokens && Array.isArray(data.tokens)) {
-        gameTokens.value = data.tokens;
-        return {
-          success: true,
-          message: `成功导入 ${data.tokens.length} 个Token`,
-        };
-      } else {
-        return { success: false, message: "导入数据格式错误" };
-      }
-    } catch (error) {
-      return { success: false, message: `导入失败：${error.message}` };
-    }
-  };
-
-  const clearAllTokens = async () => {
-    // 关闭所有WebSocket连接
-    Object.keys(wsConnections.value).forEach((tokenId) => {
-      closeWebSocketConnection(tokenId);
+  const importTokens = async (data: any, expected?: string[]) => {
+    const added = await commitRoleEdit((records: Map<string, string>) => {
+      const preview = previewTokenImport(data, gameTokens.value, records);
+      const ids = preview.added.map((r) => r.id);
+      if (
+        !ids.length ||
+        (expected && JSON.stringify(ids) !== JSON.stringify(expected))
+      )
+        throw new Error("角色范围已变更，请重新预览");
+      const now = new Date().toISOString();
+      const roles = [
+        ...gameTokens.value,
+        ...preview.added.map((r) => ({
+          ...r,
+          name: r.name.trim(),
+          token: r.token.trim(),
+          lastUsed: now,
+          createdAt: r.createdAt || now,
+        })),
+      ];
+      records.set("gameTokens", JSON.stringify(roles));
+      for (const [key, value] of preview.settings) records.set(key, value);
+      if (preview.tasks.length)
+        records.set(
+          "scheduledTasks",
+          JSON.stringify([
+            ...JSON.parse(records.get("scheduledTasks") ?? "[]"),
+            ...preview.tasks,
+          ]),
+        );
+      return roles;
     });
-
-    gameTokens.value = [];
-    selectedTokenId.value = null;
-    gameDataByToken.clear();
-
-    // 清空工作台中的 BIN
-    await clearAll();
+    gameTokens.value = added;
   };
+  const saveImportedRoles = async (
+    incoming: TokenData[],
+    bins: Map<string, string | null>,
+  ) => {
+    const saved = await commitRoleEdit((records: Map<string, string>) => {
+      const roles = [...gameTokens.value];
+      const seen = new Set();
+      const now = new Date().toISOString();
+      for (const role of incoming) {
+        validateRole(role);
+        if (seen.has(role.id)) throw new Error("角色重复，请重新选择");
+        seen.add(role.id);
+        const idx = roles.findIndex((r) => r.id === role.id);
+        if (idx >= 0) {
+          if (
+            roles[idx].roleId &&
+            role.roleId &&
+            String(roles[idx].roleId) !== String(role.roleId)
+          )
+            throw new Error("凭据与原角色不符，请重新选择");
+          roles[idx] = {
+            ...roles[idx],
+            ...role,
+            combUser: role.combUser ?? null,
+            updatedAt: now,
+            lastUsed: now,
+          };
+        } else
+          roles.push({
+            ...role,
+            createdAt: now,
+            lastUsed: now,
+            isActive: true,
+          });
+        const bin = bins.get(role.id);
+        if (bin === null) records.delete(`bin:${role.id}`);
+        else if (bin) records.set(`bin:${role.id}`, bin);
+      }
+      records.set("gameTokens", JSON.stringify(roles));
+      return roles;
+    });
+    gameTokens.value = saved;
+  };
+  const clearAllTokens = () =>
+    removeRoles(
+      gameTokens.value.map((t) => t.id),
+      true,
+    );
 
   const cleanExpiredTokens = async () => {
     const now = new Date();
@@ -1547,9 +1624,8 @@ export const useTokenStore = defineStore("tokens", () => {
     const cleanedCount = tokensToRemove.length;
 
     // 逐个删除，触发清理逻辑（WebSocket断开、BIN 删除等）
-    for (const token of tokensToRemove) {
-      await removeToken(token.id);
-    }
+    if (cleanedCount)
+      await removeRoles(tokensToRemove.map((token) => token.id));
 
     return cleanedCount;
   };
@@ -1753,7 +1829,9 @@ export const useTokenStore = defineStore("tokens", () => {
   // 初始化
   const initTokenStore = () => {
     // 清理过期token
-    cleanExpiredTokens();
+    void cleanExpiredTokens().catch(() =>
+      tokenLogger.warn("未能确认过期角色清理，保留原记录"),
+    );
     startCoordination();
 
     // 设置限流等待回调
@@ -1935,6 +2013,7 @@ export const useTokenStore = defineStore("tokens", () => {
     // 工具方法
     exportTokens,
     importTokens,
+    saveImportedRoles,
     clearAllTokens,
     cleanExpiredTokens,
     upgradeTokenToPermanent,

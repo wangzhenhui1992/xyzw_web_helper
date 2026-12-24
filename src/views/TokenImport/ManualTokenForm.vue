@@ -95,10 +95,10 @@ import {
   useMessage,
 } from "naive-ui";
 import { reactive, ref } from "vue";
-import { flushWorkspace } from "@/persistence/store";
+
 import { useTokenStore } from "@/stores/tokenStore";
 
-const $emit = defineEmits(["cancel", "ok"]);
+const $emit = defineEmits(["cancel", "ok", "saving"]);
 
 const cancel = () => {
   $emit("cancel");
@@ -130,28 +130,36 @@ const importRules = {
   ],
 };
 const handleImport = async () => {
-  isImporting.value = true;
+  if (isImporting.value) return;
+  importForm.name = importForm.name.trim();
+  importForm.base64Token = importForm.base64Token.trim();
   try {
-    tokenStore.addToken({
-      name: importForm.name,
-      token: importForm.base64Token,
-      server: importForm.server,
-      wsUrl: importForm.wsUrl,
+    await importFormRef.value.validate();
+  } catch {
+    return;
+  }
+  isImporting.value = true;
+  $emit("saving", true);
+  try {
+    const id = `token_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    await tokenStore.importTokens({
+      tokens: [
+        {
+          id,
+          name: importForm.name,
+          token: importForm.base64Token,
+          server: importForm.server.trim(),
+          wsUrl: importForm.wsUrl.trim(),
+          importMethod: "manual",
+        },
+      ],
     });
-    await flushWorkspace().then(
-      () => message.success("Token添加成功"),
-      () => message.warning("已加入当前页，数据库保存失败，请使用重试"),
-    );
-
-    importForm.name = "";
-    importForm.base64Token = "";
-    importForm.server = "";
-    importForm.wsUrl = "";
-    $emit("ok");
-  } catch (error: any) {
-    message.error(`添加Token失败: ${error.message || error}`);
+    $emit("ok", [id]);
+  } catch (e: any) {
+    message.error(e.message || "未能确认保存，资料已保留，请重试");
   } finally {
     isImporting.value = false;
+    $emit("saving", false);
   }
 };
 </script>

@@ -80,6 +80,7 @@ declare module 'vue' {
     StarUpgradeCard: typeof import('./src/components/cards/StarUpgradeCard.vue')['default']
     StudyChallengeCard: typeof import('./src/components/cards/StudyChallengeCard.vue')['default']
     TaskCatalog: typeof import('./src/components/Today/TaskCatalog.vue')['default']
+    TaskInbox: typeof import('./src/components/Today/TaskInbox.vue')['default']
     TeamFormation: typeof import('./src/components/Team/TeamFormation.vue')['default']
     TeamStatus: typeof import('./src/components/Team/TeamStatus.vue')['default']
     ThemeToggle: typeof import('./src/components/Common/ThemeToggle.vue')['default']

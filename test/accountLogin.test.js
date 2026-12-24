@@ -177,3 +177,88 @@ test("QR requires a session and same-site request marker even without HTTP fetch
   assert.equal((await qr(admin)).status, 200);
   assert.equal(calls(), 1);
 });
+
+test("普通用户找回、跨设备下线、停用和恢复按管理员所见版本生效", async (t) => {
+  const { request, restart } = await fixture(t);
+  const admin = cookie(await request("login", { ...login, remember: true }));
+  const { temporaryPassword } = await (
+    await request("create-user", { username: "new-member" }, admin)
+  ).json();
+  const username = "new-member";
+  const original = "member-password-active";
+  const first = cookie(
+    await request("login", {
+      username,
+      password: temporaryPassword,
+      newPassword: original,
+      remember: true,
+    }),
+  );
+  const second = cookie(
+    await request("login", { username, password: original }),
+  );
+  assert.equal((await request("sign-out-others", {}, second, 2)).status, 200);
+  assert.equal((await request("workspace", {}, first, 2)).status, 401);
+  const member = async () =>
+    (await (await request("users", {}, admin)).json()).users[1];
+  const data = await member();
+  assert.equal((await request("reset-member", data, second, 2)).status, 403);
+  assert.equal(
+    (await request("set-disabled", { ...data, disabled: true }, second, 2))
+      .status,
+    403,
+  );
+  assert.equal(
+    (await request("reset-member", { id: 1, version: 1 }, admin)).status,
+    400,
+  );
+  const reset = await (await request("reset-member", data, admin)).json();
+  assert.notEqual(reset.temporaryPassword, temporaryPassword);
+  assert.equal((await request("workspace", {}, second, 2)).status, 401);
+  assert.equal(
+    (await request("login", { username, password: original })).status,
+    401,
+  );
+  assert.equal((await request("reset-member", data, admin)).status, 400);
+  const loginReset = { username, password: reset.temporaryPassword };
+  assert.equal(
+    (await (await request("login", loginReset)).json()).requireChange,
+    true,
+  );
+  const restored = cookie(
+    await request("login", {
+      ...loginReset,
+      newPassword: original,
+      remember: true,
+    }),
+  );
+  assert.ok(restored);
+  assert.equal(
+    (
+      await request(
+        "set-disabled",
+        { ...(await member()), disabled: true },
+        admin,
+      )
+    ).status,
+    200,
+  );
+  await restart();
+  assert.equal((await request("workspace", {}, restored, 2)).status, 401);
+  assert.equal(
+    (await request("login", { username, password: original })).status,
+    401,
+  );
+  assert.equal(
+    (
+      await request(
+        "set-disabled",
+        { ...(await member()), disabled: false },
+        admin,
+      )
+    ).status,
+    200,
+  );
+  assert.equal((await request("workspace", {}, restored, 2)).status, 401);
+  assert.ok(cookie(await request("login", { username, password: original })));
+});

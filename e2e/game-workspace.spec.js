@@ -60,9 +60,9 @@ test("旧 Token 管理链接进入同页管理并能直接添加角色", async (
   await page.getByRole("button", { name: "添加Token", exact: true }).click();
   await expect(page.getByPlaceholder("粘贴Token字符串...")).not.toBeVisible();
   await expect(
-    sidebar.getByRole("button", { name: "切换到 新测试角色" }),
+    manager.getByRole("button", { name: "切换到 新测试角色" }),
   ).toBeVisible();
-  await sidebar.getByRole("button", { name: "切换到 测试小号" }).click();
+  await manager.getByRole("button", { name: "切换到 测试小号" }).click();
   await expect(manager).not.toBeVisible();
   await expect(page.locator(".page-subtitle")).toHaveText("测试小号");
 });

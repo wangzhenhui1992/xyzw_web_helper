@@ -86,10 +86,9 @@ import {
 } from "naive-ui";
 import { reactive, ref } from "vue";
 
-import { flushWorkspace } from "@/persistence/store";
 import { useTokenStore } from "@/stores/tokenStore";
 
-const $emit = defineEmits(["cancel", "ok"]);
+const $emit = defineEmits(["cancel", "ok", "saving"]);
 const tokenStore = useTokenStore();
 const message = useMessage();
 const urlFormRef = ref();
@@ -123,7 +122,9 @@ const urlRules = {
 };
 
 const handleUrlImport = async () => {
-  if (!urlFormRef.value) return;
+  if (!urlFormRef.value || isImporting.value) return;
+  urlForm.name = urlForm.name.trim();
+  urlForm.url = urlForm.url.trim();
 
   try {
     await urlFormRef.value.validate();
@@ -133,6 +134,7 @@ const handleUrlImport = async () => {
   }
 
   isImporting.value = true;
+  $emit("saving", true);
   try {
     const response = await axios.get(urlForm.url);
     if (response.status === 200 && response.data && response.data.token) {
@@ -145,17 +147,18 @@ const handleUrlImport = async () => {
         sourceUrl: urlForm.url,
         importMethod: "url",
       };
-      tokenStore.addToken(newToken);
-      await flushWorkspace().then(
-        () => message.success("Token添加成功"),
-        () => message.warning("已加入当前页，数据库保存失败，请使用重试"),
-      );
+      try {
+        await tokenStore.importTokens({ tokens: [newToken] });
+      } catch (e: any) {
+        message.error(e.message || "未能确认保存，请重试");
+        return;
+      }
       // 重置表单
       urlForm.name = "";
       urlForm.url = "";
       urlForm.server = "";
       urlForm.wsUrl = "";
-      $emit("ok");
+      $emit("ok", [newToken.id]);
     } else {
       message.error("接口返回数据格式不正确，未找到token字段");
     }
@@ -163,6 +166,7 @@ const handleUrlImport = async () => {
     message.error("获取Token失败，请检查URL地址或网络连接");
   } finally {
     isImporting.value = false;
+    $emit("saving", false);
   }
 };
 </script>

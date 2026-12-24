@@ -154,6 +154,7 @@ test("真实后台配合模拟游戏，逐个角色授权，关闭页面后定�
     expect(scheduler.status().roles[0].plan.enabled).toBe(true);
     await answerInitialRole(page);
     await page.getByRole("button", { name: "全部上线" }).click();
+    await page.getByRole("button", { name: "确认常驻", exact: true }).click();
     await expect
       .poll(() => scheduler.status().roles[0].plan.keepOnline)
       .toBe(true);
@@ -720,15 +721,23 @@ test("今日进度按角色显示托管在线、重连序号和跨日冷却，�
     });
   });
   await page.goto("/");
-  await expect(page.getByText("23:40:15 重连 · 3/5")).toBeVisible();
-  await expect(page.getByText("5 次失败 · 明天 00:40:00 再试")).toBeVisible();
+  await expect(
+    page.locator(".matrix").getByText("23:40:15 重连 · 3/5"),
+  ).toBeVisible();
+  await expect(
+    page.locator(".matrix").getByText("5 次失败 · 明天 00:40:00 再试"),
+  ).toBeVisible();
   await expect(page.locator(".matrix")).toContainText("登录凭据已过期");
   await expect(page.getByText("托管在线", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "同步进度" }).click();
   await expect
     .poll(() => selected)
     .toEqual([{ id: "role-c", mode: "overview-sync" }]);
-  await page.getByRole("button", { name: "详情" }).nth(1).click();
+  await page
+    .locator(".matrix tbody tr")
+    .filter({ hasText: "测试小号" })
+    .getByRole("button", { name: "详情", exact: true })
+    .click();
   await expect(page.getByText(/后台会自动重连/)).toBeVisible();
   await expect(page.getByText(/最近一次失败 · 登录凭据已过期/)).toBeVisible();
   await expect(page.getByText(/再到「托管计划」更新凭据/)).toBeVisible();

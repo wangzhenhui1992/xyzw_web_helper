@@ -6,6 +6,7 @@ import { TaskError } from "../src/tasks/run.js";
 
 import { callbackPath, createDouyin, serveDouyinCallback } from "./douyin.js";
 import { forwardLogin, loginRoute } from "./login.js";
+import { PlanConflict } from "./scheduler.js";
 import { createUsers } from "./users.js";
 import { WorkspaceConflict } from "./workspace.js";
 
@@ -202,7 +203,7 @@ export function createApp({
           req,
           action === "workspace-save"
             ? 32 * 1024 * 1024
-            : action === "renewal"
+            : action === "renewal" || action === "run-batch"
               ? 132 * 1024
               : undefined,
         );
@@ -236,22 +237,42 @@ export function createApp({
           await hashJob(() => users.change(user, data));
           return logout();
         }
-        if (action === "users" || action === "create-user") {
+        if (action === "sign-out-others") {
+          users.signOutOthers(user.id, digest);
+          return json(200, { ok: true });
+        }
+        if (
+          ["users", "create-user", "reset-member", "set-disabled"].includes(
+            action,
+          )
+        ) {
           if (user.role !== "admin")
             return json(403, { error: "仅管理员可管理用户" });
           if (action === "users")
             return json(200, {
               users: users.list().map((row) => ({
                 ...row,
-                roles: row.pending ? [] : forUser(row.id).roleSummaries(),
+                roles:
+                  row.disabled || (row.pending && !row.lastLogin)
+                    ? []
+                    : forUser(row.id).roleSummaries(),
               })),
             });
           if (!schedulers) return json(403, { error: "未启用多用户存储" });
+          if (action === "set-disabled") {
+            users.setDisabled(data, (id) => forUser(id).suspendAll());
+            return json(200, { ok: true });
+          }
           if (busy()) return json(429, { error: "请稍后再试" });
           return json(
             200,
             await hashJob(() =>
-              users.create(data?.username, () => current()?.role === "admin"),
+              action === "reset-member"
+                ? users.resetMember(data, () => current()?.role === "admin")
+                : users.create(
+                    data?.username,
+                    () => current()?.role === "admin",
+                  ),
             ),
           );
         }
@@ -279,6 +300,7 @@ export function createApp({
             "stop",
             "run",
             "hold",
+            "release",
           ].includes(action) &&
           typeof id !== "string"
         )
@@ -289,31 +311,38 @@ export function createApp({
           case "authorize":
             return json(200, {
               gameId: await scheduler.authorize(data),
+              revision: scheduler.revision(id),
               ...(data.startFree === true ? { freeEnabled: true } : {}),
             });
           case "plan":
-            scheduler.configure(id, data.plan);
+            scheduler.configure(data, data.plan);
             break;
           case "batch-plan":
-            scheduler.batchPlan(id, data);
+            scheduler.batchPlan(data, data.changes);
             break;
           case "presence":
-            scheduler.presence(id, data.enabled);
+            scheduler.presence(data, data.enabled);
             break;
           case "renewal":
             scheduler.renewal(id, data);
             break;
           case "revoke":
-            scheduler.revoke(id);
+            scheduler.revoke(data);
             break;
           case "stop":
             scheduler.stop(id);
             break;
           case "run":
-            scheduler.enqueue(id, data.mode);
-            break;
+            return json(200, {
+              ok: true,
+              n: scheduler.enqueue(data, data.mode, data.once),
+            });
+          case "run-batch":
+            return json(200, scheduler.enqueueBatch(data ?? {}));
+          case "release":
+            return json(200, scheduler.release(id, data.owner, data.uncertain));
           case "hold":
-            scheduler.hold(id);
+            scheduler.hold(id, data.owner, data.renew);
             break;
           default:
             return json(404, {});
@@ -356,7 +385,7 @@ export function createApp({
     } catch (e) {
       if (!res.headersSent)
         json(
-          e instanceof WorkspaceConflict
+          e instanceof WorkspaceConflict || e instanceof PlanConflict
             ? 409
             : e instanceof TaskError
               ? 400
@@ -369,7 +398,8 @@ export function createApp({
   });
   server.startSchedulers = () => {
     for (const user of users.list())
-      if (user.id === 1 || !user.pending) forUser(user.id);
+      if (!user.disabled && (user.id === 1 || !user.pending || user.lastLogin))
+        forUser(user.id);
     schedulers.tick();
   };
   server.once("close", () => users.close());

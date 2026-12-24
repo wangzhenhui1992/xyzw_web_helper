@@ -128,6 +128,8 @@ export default defineConfig(async () => {
 
   return {
     plugins,
+    // 让按需加载的游戏工具和工作台共用同一份 Vue 运行时。
+    optimizeDeps: { include: ["vue", "@arco-design/web-vue"] },
     resolve: {
       alias: {
         "@": path.resolve(__dirname, "src"),

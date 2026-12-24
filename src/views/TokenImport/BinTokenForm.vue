@@ -36,9 +36,15 @@
       :data="serverListData"
       max-height="50vh"
       @add="addSelectedRole"
-      @download="handleDownload"
+      @download="
+        (role) => confirmCredentialExport(dialog, () => handleDownload(role))
+      "
     />
 
+    <strong v-if="roleList.length"
+      >已选 {{ roleList.length }} 个角色 ·
+      尚未保存。提交将更新已存在角色的凭据。</strong
+    >
     <a-list>
       <a-list-item v-for="(role, roleIndex) in roleList" :key="roleIndex">
         <div
@@ -51,9 +57,7 @@
         >
           <div>
             <strong>角色名称:</strong> {{ role.name || "未命名角色" }}<br />
-            <strong>Token:</strong>
-            <span style="word-break: break-all">{{ role.token }}</span
-            ><br />
+            <span>登录资料已读取，待保存</span><br />
             <strong>服务器:</strong> {{ role.server || "未指定" }}<br />
             <strong>角色序号:</strong> {{ role.roleIndex }}
           </div>
@@ -89,12 +93,21 @@
 
 <script lang="ts" setup>
 import { CloudUpload } from "@vicons/ionicons5";
-import { NButton, NForm, NFormItem, NIcon, NInput, useMessage } from "naive-ui";
+import {
+  NButton,
+  NForm,
+  NFormItem,
+  NIcon,
+  NInput,
+  useDialog,
+  useMessage,
+} from "naive-ui";
 import PQueue from "p-queue";
 
 import { reactive, ref } from "vue";
 
 import { useCredentialImport } from "@/persistence/importCredentials";
+import { confirmCredentialExport } from "@/persistence/importDialogs";
 import { useTokenStore } from "@/stores/tokenStore";
 import {
   buildRoleBin,
@@ -104,12 +117,11 @@ import {
 import { g_utils } from "@/utils/bonProtocol";
 import { getServerList, getTokenId, transformToken } from "@/utils/token";
 
-const $emit = defineEmits(["cancel", "ok"]);
+const $emit = defineEmits(["cancel", "ok", "staged", "saving"]);
 
 const { stageBin, commitRoles } = useCredentialImport();
 
 const cancel = () => {
-  roleList.value = [];
   $emit("cancel");
 };
 
@@ -118,6 +130,7 @@ const removeRole = (index: number) => {
 };
 
 const tokenStore = useTokenStore();
+const dialog = useDialog();
 const message = useMessage();
 const isImporting = ref(false);
 const importForm = reactive({
@@ -132,6 +145,7 @@ const roleList = ref<
     id: string;
     name: string;
     roleId: string;
+    serverId: number;
     token: string;
     server: string;
     roleIndex?: number;
@@ -194,9 +208,9 @@ const addSelectedRole = async (roleInfo: any) => {
       .replace(/\{id\}/g, () => String(roleInfo.roleId))
       .replace(/\{server\}/g, () => `${String(serverNum)}服`);
 
-    // 检查是否已存在相同配置 (根据角色名称和roleId)
+    // 同一角色仅可添加一次
     const exists = roleList.value.some(
-      (r) => r.roleId === roleInfo.roleId && r.name === finalName,
+      (r) => r.id === tokenId || String(r.roleId) === String(roleInfo.roleId),
     );
 
     if (exists) {
@@ -207,6 +221,7 @@ const addSelectedRole = async (roleInfo: any) => {
     roleList.value.push({
       id: tokenId,
       roleId: roleInfo.roleId,
+      serverId: roleInfo.serverId,
       token: roleToken,
       name: finalName,
       server: `${String(serverNum)}服`,
@@ -215,7 +230,7 @@ const addSelectedRole = async (roleInfo: any) => {
       importMethod: "bin",
     });
 
-    message.success(`已添加角色: ${finalName}`);
+    message.success(`已选中，尚未保存 · ${finalName}`);
   } catch (e: any) {
     console.error("添加角色失败", e);
     message.error(`添加角色失败: ${e.message}`);
@@ -273,19 +288,28 @@ const uploadBin = (binFile: File) => {
 };
 
 const handleImport = async () => {
+  if (isImporting.value) return;
   if (roleList.value.length === 0) {
     message.error("请先上传bin文件！");
     return;
   }
   try {
-    await commitRoles(roleList.value);
-  } catch {
-    return message.error("角色未保存，请检查数据库连接后重试");
+    isImporting.value = true;
+    const saved = await commitRoles(roleList.value);
+    roleList.value = [];
+    $emit("ok", saved);
+  } catch (e: any) {
+    return message.error(e.message || "角色未保存，请检查数据库连接后重试");
+  } finally {
+    isImporting.value = false;
   }
-  message.success("Token添加成功");
-  roleList.value = [];
-  $emit("ok");
 };
+watch(
+  () => roleList.value.length,
+  (n) => $emit("staged", n),
+  { flush: "sync" },
+);
+watch(isImporting, (value) => $emit("saving", value), { flush: "sync" });
 </script>
 
 <style scoped lang="scss">

@@ -145,6 +145,7 @@ export function createTasksLegacy(deps) {
 
       const token = tokens.value.find((t) => t.id === tokenId);
       let consecutiveErrors = 0;
+      let giftIssued = false;
       const maxRetries = 2;
 
       while (consecutiveErrors <= maxRetries && !shouldStop.value) {
@@ -184,7 +185,9 @@ export function createTasksLegacy(deps) {
             );
             giftConfig.serverName = rankroleinfo?.roleInfo?.serverName || "";
             giftConfig.name = rankroleinfo?.roleInfo?.name || "";
-            if (!rankroleinfo?.roleInfo?.roleId) {
+            if (
+              Number(rankroleinfo?.roleInfo?.roleId) !== giftConfig.recipientId
+            ) {
               addLog({
                 time: new Date().toLocaleTimeString(),
                 message: `=== ${token.name} 赠送功法残卷失败: 接收者${giftConfig.recipientId}不存在`,
@@ -249,6 +252,8 @@ export function createTasksLegacy(deps) {
             type: "info",
           });
 
+          if (shouldStop.value) return;
+          giftIssued = true;
           const legacySendGiftResp = await tokenStore.sendMessageWithPromise(
             tokenId,
             "legacy_sendgift",
@@ -276,6 +281,17 @@ export function createTasksLegacy(deps) {
           totalSuccess++;
           break;
         } catch (error) {
+          // A lost acknowledgement may still mean that the gift was delivered.
+          if (giftIssued) {
+            tokenStatus.value[tokenId] = "pending";
+            totalFailed++;
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 赠送结果待核实，未重复发送`,
+              type: "warning",
+            });
+            break;
+          }
           consecutiveErrors++;
           console.error(`赠送失败: ${error.message}`);
 
@@ -325,12 +341,12 @@ export function createTasksLegacy(deps) {
 
     addLog({
       time: new Date().toLocaleTimeString(),
-      message: `=== 批量赠送功法残卷完成: 成功 ${totalSuccess} 个，失败 ${totalFailed} 个 ===`,
-      type: "success",
+      message: `=== 批量赠送功法残卷结束: 成功 ${totalSuccess} 个，失败或待确认 ${totalFailed} 个 ===`,
+      type: totalFailed ? "warning" : "success",
     });
 
-    message.success(
-      `批量赠送功法残卷结束，成功 ${totalSuccess} 个，失败 ${totalFailed} 个`,
+    message[totalFailed ? "warning" : "success"](
+      `批量赠送功法残卷结束，成功 ${totalSuccess} 个，失败或待确认 ${totalFailed} 个`,
     );
   };
 

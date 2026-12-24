@@ -24,7 +24,8 @@
 - [README 使用指南](../README.md#-使用指南)：Token 导入、连接与游戏功能基础说明。
 - [个人数据库与扫码导入](guides/database-workspace.md)说明管理员首次改密、创建普通用户、查看全部用户、重新扫码、数据范围、跨设备保存、冲突与备份。
 - [多角色今日进度与后台托管](guides/automation.md)介绍逐角色授权、单行查看进度、分组补领、全部上线、[后台长连接与断线恢复](guides/automation.md#后台长连接与断线恢复)和 [3000 端口白名单部署](guides/automation.md#启动常驻服务)。查看[自动排程](guides/automation.md#自动排程)了解各玩法执行和补领时间，两塔的领奖和挑战权限见[咸将塔和变异咸将塔](guides/automation.md#咸将塔和变异咸将塔)，参赛权限见[功法探索、篝火营地和竞猜](guides/automation.md#功法探索篝火营地与竞猜)。
-- [每日任务](guides/daily-tasks.md)：竞技场当天累计三次、只补差及状态说明。
+- [复制单项托管策略](guides/task-copy.md)说明如何检查来源、目标角色的差异和各自保留的权限。
+- [每日任务](guides/daily-tasks.md)说明补差确认、免费项目、批量范围、本页定时任务和停止条件。
 - [周期奖励与月度核验](guides/periodic-tasks.md)：游戏功能中的当前角色卡片、周常与活动领奖、月度明细，以及批量和独立调用入口。
 
 ### 开发流程
@@ -41,6 +42,8 @@
 - [Android APK 样本](../AGENTS.md#安卓互通版-apk-参考样本)：版本、下载来源和校验值。
 
 ### 验证报告
+
+- [手动与托管交接验收（2026-12-24）](reports/task-control-2026-12-24.md)记录 work-new 的专项问题、回归用例、上线前核验和未覆盖范围。
 
 - [游戏日、周、月事项与助手覆盖盘点（2026-12-06）](reports/periodic-feature-inventory-2026-12-06.md)：全量事项目录、助手支持情况、周期边界与待核实项。
 - [公共代码审查与清理记录（2026-10-02）](reports/code-review-2026-10-02.md)。

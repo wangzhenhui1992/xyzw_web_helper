@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { gameConfig } from "../src/tasks/config.js";
 import {
@@ -22,10 +23,15 @@ import { runTower } from "../src/tasks/tower.js";
 import { roleLevels, taskLocks } from "../src/tasks/unlocks.js";
 import { createConnections } from "./connections.js";
 import { createRenewals } from "./renewal.js";
-import { connect } from "./session.js";
+import { connect, ConnectionError, expiredLogin } from "./session.js";
 import { createTimetable } from "./timetable.js";
 import { open, seal } from "./vault.js";
 import { createWorkspace } from "./workspace.js";
+
+export class PlanConflict extends TaskError {}
+const changed = "托管角色或计划已变化，请刷新并重新核对授权";
+const validOwner = (owner) =>
+  typeof owner === "string" && /^[\w.:-]{1,128}$/.test(owner);
 
 const requireValue = (ok, reason) => {
   if (!ok) throw new TaskError(reason);
@@ -106,6 +112,29 @@ export function createScheduler({
  CREATE INDEX IF NOT EXISTS history ON runs(id,n DESC);
  UPDATE runs SET status='failed',note='服务重启，请重新同步' WHERE status IN ('running','queued');`);
   addTowerRewards(db);
+  // Revisions survive a restart but are never reused after reauthorisation.
+  db.exec(`CREATE TABLE IF NOT EXISTS foreground(
+    id TEXT PRIMARY KEY REFERENCES roles(id) ON DELETE CASCADE, until INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS batch_receipts(
+      batchId TEXT NOT NULL, id TEXT NOT NULL, day TEXT NOT NULL, start INTEGER NOT NULL,
+      mode TEXT NOT NULL, n INTEGER, error TEXT, PRIMARY KEY(batchId,id));
+    CREATE INDEX IF NOT EXISTS batch_history ON batch_receipts(day,start DESC);`);
+  const ensureColumn = (table, column, type) => {
+    if (
+      !db
+        .prepare(`PRAGMA table_info(${table})`)
+        .all()
+        .some((c) => c.name === column)
+    )
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  };
+  ensureColumn("roles", "revision", "TEXT");
+  ensureColumn("roles", "needsSync", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn("runs", "batchId", "TEXT");
+  ensureColumn("foreground", "owner", "TEXT");
+  db.exec(
+    "UPDATE roles SET revision=hex(randomblob(16)) WHERE revision IS NULL",
+  );
   const renewals = createRenewals({ db, key, now, exchange });
   const dial = (account, signal, candidate) =>
     transport(
@@ -139,9 +168,8 @@ export function createScheduler({
   let closed = false;
   const toConnect = new Set();
   // A service restart must not take a role away from an active browser.
-  db.exec(`CREATE TABLE IF NOT EXISTS foreground(
-    id TEXT PRIMARY KEY REFERENCES roles(id) ON DELETE CASCADE, until INTEGER NOT NULL)`);
-  const heldUntil = db.prepare("SELECT until FROM foreground WHERE id=?");
+  const heldUntil = db.prepare("SELECT until,owner FROM foreground WHERE id=?");
+  let suspension = 0;
   const authorizing = new Set();
   let active = false;
   const row = (id) => db.prepare("SELECT * FROM roles WHERE id=?").get(id);
@@ -202,14 +230,64 @@ export function createScheduler({
   function inUse(id) {
     return heldUntil.get(id)?.until > now();
   }
-  function hold(id) {
+  function confirmed(proof) {
+    const account = typeof proof?.id === "string" && row(proof.id);
+    if (
+      !account ||
+      account.gameId !== proof.gameId ||
+      account.revision !== proof.revision
+    )
+      throw new PlanConflict(changed);
+    return account;
+  }
+  function revision(id) {
+    return db.prepare("SELECT revision FROM roles WHERE id=?").get(id)
+      ?.revision;
+  }
+  function hold(id, owner, renew = false) {
     if (!row(id) && !authorizing.has(id)) return;
     ensureIdle(id);
-    db.prepare("INSERT OR REPLACE INTO foreground VALUES(?,?)").run(
-      id,
-      now() + 90000,
+    requireValue(
+      validOwner(owner) && typeof renew === "boolean",
+      "请刷新页面后重新接管",
     );
+    const lease = heldUntil.get(id);
+    const held = lease?.until > now();
+    if (held && lease.owner !== owner)
+      throw new PlanConflict("其他页面正在操作此角色，请先在原页面交还托管");
+    if (renew && !held) throw new PlanConflict("前台接管已结束，请重新连接");
+    db.prepare(
+      "INSERT OR REPLACE INTO foreground(id,until,owner) VALUES(?,?,?)",
+    ).run(id, now() + 90000, owner);
     links.release(id);
+  }
+  function release(id, owner, uncertain = false) {
+    requireValue(typeof uncertain === "boolean", "请核对本次交还状态");
+    const account = row(id);
+    if (!account) return { ok: true, synced: false };
+    const lease = heldUntil.get(id);
+    if (!validOwner(owner) || lease?.owner !== owner)
+      throw new PlanConflict("接管状态已变化，不能交还其他页面的角色");
+    ensureIdle(id);
+    // Gate scheduling durably before releasing the lease. A failed read or
+    // service restart leaves the gate in place until the next verified sync.
+    db.prepare("UPDATE roles SET needsSync=1 WHERE id=?").run(id);
+    db.prepare("DELETE FROM foreground WHERE id=?").run(id);
+    try {
+      const { results } = submit(
+        [account],
+        "overview-sync",
+        false,
+        null,
+        null,
+        uncertain,
+      );
+      const n = results[0].n;
+      return { ok: true, synced: true, n };
+    } catch (error) {
+      if (!(error instanceof TaskError)) throw error;
+      return { ok: true, synced: false, error: error.message };
+    }
   }
   async function authorize({
     id,
@@ -240,6 +318,7 @@ export function createScheduler({
         );
     }
     requireValue(!inUse(id), "请断开前台游戏连接，等待接管保护结束");
+    const epoch = suspension;
     authorizing.add(id);
     links.release(id);
     let session;
@@ -247,7 +326,7 @@ export function createScheduler({
       session = await transport(token);
       const { role } = await session.send("role_getroleinfo");
       const gameId = getIdentity(role);
-      requireValue(!closed, "服务已停止");
+      requireValue(!closed && epoch === suspension, "服务已停止或账号已停用");
       const previous = row(id);
       requireValue(
         (!roleId || String(roleId) === gameId) &&
@@ -266,8 +345,8 @@ export function createScheduler({
       plan.enabled = startFree;
       plan.keepOnline = startFree;
       db.prepare(
-        `INSERT INTO roles(id,gameId,name,server,secret,plan) VALUES(?,?,?,?,?,?)
-       ON CONFLICT(id) DO UPDATE SET secret=excluded.secret,name=excluded.name,server=excluded.server,plan=excluded.plan`,
+        `INSERT INTO roles(id,gameId,name,server,secret,plan,revision) VALUES(?,?,?,?,?,?,?)
+       ON CONFLICT(id) DO UPDATE SET secret=excluded.secret,name=excluded.name,server=excluded.server,plan=excluded.plan,revision=excluded.revision`,
       ).run(
         id,
         gameId,
@@ -275,6 +354,7 @@ export function createScheduler({
         clean(server),
         seal(key, `${id}:${gameId}`, token),
         encode(plan),
+        randomUUID(),
       );
       remember(id, role);
       renewals.clear(id);
@@ -289,7 +369,8 @@ export function createScheduler({
       authorizing.delete(id);
     }
   }
-  function configure(id, plan) {
+  function configure(proof, plan) {
+    const { id, gameId, revision } = confirmed(proof);
     ensureIdle(id);
     requireValue(validPlan(plan), "任务设置无效");
     const {
@@ -301,40 +382,51 @@ export function createScheduler({
       campSettings,
       cupPick,
     } = plan;
-    requireValue(
-      db.prepare("UPDATE roles SET plan=? WHERE id=?").run(
-        encode({
-          enabled,
-          keepOnline,
-          tasks,
-          spend,
-          weekdays,
-          campSettings,
-          cupPick,
-        }),
-        id,
-      ).changes,
-      "角色未授权",
-    );
+    if (
+      !db
+        .prepare(
+          "UPDATE roles SET plan=?,revision=? WHERE id=? AND gameId=? AND revision=?",
+        )
+        .run(
+          encode({
+            enabled,
+            keepOnline,
+            tasks,
+            spend,
+            weekdays,
+            campSettings,
+            cupPick,
+          }),
+          randomUUID(),
+          id,
+          gameId,
+          revision,
+        ).changes
+    )
+      throw new PlanConflict(changed);
     if (!wantsConnection(plan)) links.release(id);
   }
-  function presence(id, enabled) {
+  function presence(proof, enabled) {
     requireValue(typeof enabled === "boolean", "在线设置无效");
-    const account = row(id);
-    requireValue(account, "角色未授权");
-    configure(id, { ...JSON.parse(account.plan), keepOnline: enabled });
+    const account = confirmed(proof);
+    configure(account, { ...JSON.parse(account.plan), keepOnline: enabled });
   }
-  // Merge only explicit changes into each role's current plan.
-  function batchPlan(id, { gameId, changes }) {
-    const account = row(id);
-    requireValue(
-      account && account.gameId === gameId,
-      "托管角色已变化，请刷新",
-    );
+  // Merge only explicit changes into each role's confirmed plan.
+  function batchPlan(proof, changes) {
+    const account = confirmed(proof);
     requireValue(
       changes && typeof changes === "object" && Object.keys(changes).length,
       "批量设置无效",
     );
+    // The explicit pause action is safe while the foreground owner is
+    // disconnecting. Other batch changes must match the previewed scope.
+    if (inUse(account.id))
+      requireValue(
+        Object.entries(changes).every(
+          ([k, v]) => ["enabled", "keepOnline"].includes(k) && v === false,
+        ),
+        "前台正在使用此角色，请交还后重新设置",
+      );
     const plan = JSON.parse(account.plan);
     const tasks = new Set(plan.tasks);
     const spend = new Set(plan.spend);
@@ -379,7 +471,7 @@ export function createScheduler({
       !spend.has("recruit") || tasks.has("4"),
       "招募令需要开启招募任务，请一并设置",
     );
-    configure(id, { ...plan, tasks: [...tasks], spend: [...spend] });
+    configure(account, { ...plan, tasks: [...tasks], spend: [...spend] });
   }
   function renewal(id, data) {
     requireValue(!authorizing.has(id), "正在核验授权，请稍后再试");
@@ -395,7 +487,7 @@ export function createScheduler({
       job.cancelled = true;
       job.resume?.();
       job.controller.abort();
-      if (job.persistent) links.release(id);
+      if (job.persistent || job.temporaryLink) links.release(id);
       else job.session?.close();
       if (!job.started) {
         finish(job, "stopped", "已取消排队");
@@ -403,10 +495,22 @@ export function createScheduler({
       }
     } else if (links.status(id).state === "connecting") links.release(id);
   }
-  function revoke(id) {
+  function suspendAll() {
+    // Invalidate pending authorizations before they can install a new login.
+    suspension++;
+    db.exec(`UPDATE roles SET
+        plan=json_set(plan,'$.enabled',json('false'),'$.keepOnline',json('false')),
+        revision=hex(randomblob(16))`);
+    for (const id of jobs.keys()) stop(id);
+    toConnect.clear();
+    links.close();
+  }
+  function revoke(proof) {
+    const { id } = confirmed(proof);
     requireValue(!authorizing.has(id), "正在核验授权，请稍后再试");
     stop(id);
     links.release(id);
+    db.prepare("DELETE FROM batch_receipts WHERE id=?").run(id);
     db.prepare("DELETE FROM roles WHERE id=?").run(id);
     toConnect.delete(id);
   }
@@ -443,14 +547,27 @@ export function createScheduler({
         .run(gameId, day, kind, count, max).changes === 1
     );
   }
-  function enqueue(id, mode, slot = null) {
-    const account = row(id);
+  function prepareJob(proof, mode, once, slot) {
+    const account = confirmed(proof);
+    const { id } = account;
     requireValue(
-      account && allowed(JSON.parse(account.plan), mode),
+      typeof once === "boolean" && (!once || mode === "camp-attack"),
+      "该项目不支持临时授权",
+    );
+    requireValue(
+      once || allowed(JSON.parse(account.plan), mode),
       "请先授权并启用该任务",
     );
     ensureIdle(id);
-    requireValue(!inUse(id), "前台正在使用此角色，请断开连接并等待保护结束");
+    const lease = heldUntil.get(id);
+    requireValue(
+      !lease || lease.until <= now(),
+      "前台正在使用此角色，请断开连接并等待保护结束",
+    );
+    requireValue(
+      (!account.needsSync && !lease) || mode === "overview-sync",
+      "交还后请先同步进度再恢复托管",
+    );
     const day = gameDay(now());
     const connection = links.status(id);
     requireValue(
@@ -461,31 +578,126 @@ export function createScheduler({
       !connection.retryAt || connection.retryAt <= now(),
       "正在等待重连，请查看下次重连时间",
     );
-    const job = { id, day, mode, slot, controller: new AbortController() };
+    return {
+      id,
+      day,
+      mode,
+      slot,
+      once,
+      revision: account.revision,
+      controller: new AbortController(),
+    };
+  }
+  const insertRun = db.prepare(
+    "INSERT INTO runs(id,day,mode,kind,start,status,note,results,batchId) VALUES(?,?,?,?,?,'queued','等待执行','{}',?)",
+  );
+  const receipt = db.prepare(
+    "INSERT INTO batch_receipts(batchId,id,day,start,mode,n,error) VALUES(?,?,?,?,?,?,?)",
+  );
+  // Admit a single request or a full batch synchronously. Nothing is sent
+  // until all accepted jobs and individual rejections have been committed.
+  function submit(roles, mode, once, batchId, slot = null, uncertain = false) {
+    const accepted = [];
+    const start = now();
+    const results = [];
     db.exec("BEGIN IMMEDIATE");
     try {
-      job.n = db
-        .prepare(
-          "INSERT INTO runs(id,day,mode,kind,start,status,note,results) VALUES(?,?,?,?,?,'queued','等待执行','{}')",
+      for (const proof of roles) {
+        const id = proof?.id;
+        let job;
+        try {
+          job = prepareJob(proof, mode, once, slot);
+        } catch (e) {
+          if (!batchId || !(e instanceof TaskError)) throw e;
+          results.push({ id, ok: false, error: e.message });
+          receipt.run(
+            batchId,
+            id,
+            gameDay(start),
+            start,
+            mode,
+            null,
+            e.message,
+          );
+          continue;
+        }
+        job.uncertain = uncertain;
+        // A timed-out lease is itself a durable barrier. Transfer it to
+        // needsSync in the same transaction as the read, including when
+        // the user requests a sync before the next scheduler tick.
+        if (
+          mode === "overview-sync" &&
+          db.prepare("DELETE FROM foreground WHERE id=?").run(id).changes
         )
-        .run(id, day, mode, slot ? "auto" : "manual", now()).lastInsertRowid;
+          db.prepare("UPDATE roles SET needsSync=1 WHERE id=?").run(id);
+        job.n = insertRun.run(
+          id,
+          job.day,
+          mode,
+          slot ? "auto" : "manual",
+          start,
+          batchId,
+        ).lastInsertRowid;
+        accepted.push(job);
+        results.push({ id, ok: true, n: job.n });
+        if (batchId)
+          receipt.run(batchId, id, job.day, start, mode, job.n, null);
+      }
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
       throw error;
     }
-    jobs.set(id, job);
+    for (const job of accepted) jobs.set(job.id, job);
     void drain();
+    return { batchId, results };
+  }
+  function enqueue(proof, mode, once = false) {
+    return submit([proof], mode, once, null).results[0].n;
+  }
+  function enqueueBatch({ roles, mode, once = false } = {}) {
+    requireValue(
+      Array.isArray(roles) &&
+        roles.length > 0 &&
+        roles.length <= 500 &&
+        roles.every(
+          (r) => typeof r?.id === "string" && /^[\w.-]{1,128}$/.test(r.id),
+        ) &&
+        new Set(roles.map((r) => r.id)).size === roles.length,
+      "请核对本批角色，最多 500 个且不能重复",
+    );
+    requireValue(
+      typeof mode === "string" && /^[\w-]{1,64}$/.test(mode),
+      "任务无效",
+    );
+    return submit(roles, mode, once, randomUUID());
+  }
+  function batches(day) {
+    const byId = new Map();
+    for (const { batchId, id, start, mode, n, error } of db
+      .prepare(
+        "SELECT * FROM batch_receipts WHERE day=? ORDER BY start DESC,rowid",
+      )
+      .all(day)) {
+      if (!byId.has(batchId))
+        byId.set(batchId, { batchId, mode, start, results: [] });
+      byId
+        .get(batchId)
+        .results.push(error ? { id, ok: false, error } : { id, ok: true, n });
+    }
+    return [...byId.values()];
   }
   function finish(job, status, note) {
     if (job.slot && status !== "failed" && !closed && row(job.id)) {
       for (const slot of job.slot) timetable.record(job.id, slot);
     }
-    db.prepare("UPDATE runs SET status=?,end=?,note=? WHERE n=?").run(
+    // A revoke can free a SQLite rowid before a cancelled job unwinds.
+    db.prepare("UPDATE runs SET status=?,end=?,note=? WHERE n=? AND id=?").run(
       status,
       now(),
       note,
       job.n,
+      job.id,
     );
   }
   async function perform(job) {
@@ -504,11 +716,24 @@ export function createScheduler({
       ).run(n);
       const { raw, battleVersion } = await configuration();
       check();
-      const plan = JSON.parse(account.plan);
-      job.persistent = wantsConnection(plan);
-      job.session = job.persistent
-        ? await links.acquire(account)
-        : await dial(account, job.controller.signal);
+      if (account.revision !== job.revision || revision(id) !== job.revision)
+        throw new PlanConflict(changed);
+      const saved = JSON.parse(account.plan);
+      const plan = job.once
+        ? {
+            ...defaults(),
+            tasks: ["camp-attack"],
+            campSettings: saved.campSettings ?? defaults().campSettings,
+          }
+        : saved;
+      job.persistent = wantsConnection(saved);
+      // A paused account may renew during a user-requested read. Reuse the
+      // identity-checked renewal path, never changing its persistent plan.
+      job.temporaryLink = !job.persistent && renewals.status(id).pending;
+      job.session =
+        job.persistent || job.temporaryLink
+          ? await links.acquire(account)
+          : await dial(account, job.controller.signal);
       requireValue(job.session, "游戏连接中断，等待后台重连");
       check();
       if (job.slot) {
@@ -578,10 +803,30 @@ export function createScheduler({
           );
         },
       });
+      check();
       const { status, note } = runSummary(mode, outcome.results);
+      if (account.needsSync && mode === "overview-sync") {
+        // The role and game day were verified. An inconclusive camp read
+        // must not restore automatic challenges for that role.
+        const camp = outcome.results["camp-attack"];
+        if (
+          job.uncertain ||
+          (camp &&
+            ["deferred", "sent", "failed", "blocked"].includes(camp.status))
+        )
+          return finish(job, "partial", "营地挑战结果待核实，请重新同步进度");
+        db.prepare("UPDATE roles SET needsSync=0 WHERE id=?").run(id);
+      }
       finish(job, status, note);
     } catch (e) {
       if (closed) return;
+      if (
+        !job.cancelled &&
+        !job.persistent &&
+        e instanceof ConnectionError &&
+        e.message === expiredLogin
+      )
+        renewals.expired(id);
       const reason = taskFailure(e);
       finish(
         job,
@@ -589,7 +834,8 @@ export function createScheduler({
         job.cancelled ? "已停止" : reason,
       );
     } finally {
-      if (!job.persistent) job.session?.close();
+      if (job.temporaryLink) links.release(id);
+      else if (!job.persistent) job.session?.close();
       jobs.delete(id);
     }
   }
@@ -612,16 +858,23 @@ export function createScheduler({
   function eligible(id, schedule) {
     return wantsConnection(schedule) && !inUse(id) && !authorizing.has(id);
   }
-  function scheduleDue({ id, plan }) {
+  function scheduleDue({ id, plan, needsSync }) {
     const schedule = JSON.parse(plan);
     if (
       jobs.has(id) ||
       planning.has(id) ||
+      needsSync ||
       !schedule.enabled ||
       !scheduledToday(schedule, now()) ||
       !eligible(id, schedule)
     )
       return;
+    // On a lost tab the lease expires without an explicit release. Use the
+    // normal verified connection for one read before resuming the schedule.
+    if (heldUntil.get(id)) {
+      enqueue(row(id), "overview-sync");
+      return;
+    }
     if (!timetable.ready()) {
       planning.add(id);
       const link = links.current(id);
@@ -635,7 +888,8 @@ export function createScheduler({
       return;
     }
     const { due } = timetable.select(id, schedule);
-    if (due.length) enqueue(id, due.length === 1 ? due[0].id : "all", due);
+    if (due.length)
+      submit([row(id)], due.length === 1 ? due[0].id : "all", false, null, due);
   }
   // Limit concurrent handshakes, not the number of accounts served in one tick.
   function fillConnections() {
@@ -659,8 +913,9 @@ export function createScheduler({
     const day = gameDay(now());
     db.prepare("DELETE FROM spend WHERE day<?").run(day);
     db.prepare("DELETE FROM runs WHERE start<?").run(now() - 14 * 86400000);
+    db.prepare("DELETE FROM batch_receipts WHERE day<?").run(day);
     for (const account of db
-      .prepare("SELECT id,plan FROM roles ORDER BY rowid")
+      .prepare("SELECT id,plan,needsSync FROM roles ORDER BY rowid")
       .all()) {
       const { id } = account;
       if (jobs.has(id)) continue;
@@ -685,7 +940,7 @@ export function createScheduler({
     const day = gameDay(now());
     const roles = db
       .prepare(
-        "SELECT id,name,server,gameId,plan,view FROM roles ORDER BY rowid",
+        "SELECT id,name,server,gameId,plan,view,revision,needsSync FROM roles ORDER BY rowid",
       )
       .all()
       .map((r) => {
@@ -699,7 +954,9 @@ export function createScheduler({
         const plan = JSON.parse(r.plan);
         delete plan.times;
         delete plan.legacyExtra;
-        const held = inUse(r.id);
+        const lease = heldUntil.get(r.id);
+        const held = lease?.until > now();
+        const needsSync = Boolean(r.needsSync || (lease && !held));
         const state = links.status(r.id);
         const connection = held
           ? { state: "held" }
@@ -711,8 +968,11 @@ export function createScheduler({
           ...profile,
           locks,
           plan,
+          needsSync,
+          heldUntil: held ? lease.until : undefined,
+          scheduleError: plan.enabled ? timetable.error : undefined,
           upcoming:
-            plan.enabled && timetable.ready()
+            plan.enabled && !needsSync && timetable.ready()
               ? timetable.select(r.id, plan).upcoming
               : {},
           connection,
@@ -739,7 +999,7 @@ export function createScheduler({
       .prepare("SELECT * FROM runs WHERE day=? ORDER BY n DESC")
       .all(day)
       .map((r) => ({ ...r, results: JSON.parse(r.results) }));
-    return { day, roles, runs };
+    return { day, roles, runs, batches: batches(day) };
   }
   const workspace = createWorkspace(db, key);
   function roleSummaries() {
@@ -780,8 +1040,12 @@ export function createScheduler({
     revoke,
     stop,
     enqueue,
+    enqueueBatch,
+    revision,
+    suspendAll,
     tick,
     hold,
+    release,
     close() {
       if (closed) return;
       closed = true;

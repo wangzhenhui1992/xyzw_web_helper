@@ -2,7 +2,7 @@ import {
   compareBlackMarketPurchaseLists,
   normalizeBlackMarketPurchaseList,
   toStorePurchaseItemList,
-} from "./blackMarketConfig";
+} from "./blackMarketConfig.js";
 /**
  * 商店类任务
  * 包含: legion_storebuygoods, legionStoreBuySkinCoins, store_purchase,
@@ -493,6 +493,17 @@ export function createTasksStore(deps) {
         });
 
         if (!(await connectTask(deps, tokenId, "purchase"))) return;
+
+        const config = await readBlackMarketPurchaseConfig(tokenId);
+        if (
+          !Number.isInteger(config.purchaseCnt) ||
+          config.purchaseCnt < 1 ||
+          config.purchaseCnt > 15 ||
+          !config.purchaseItemList.length
+        ) {
+          throw new Error("请先检查游戏黑市采购清单和采购次数（1～15）");
+        }
+        if (shouldStop.value) return;
 
         addLog({
           time: new Date().toLocaleTimeString(),

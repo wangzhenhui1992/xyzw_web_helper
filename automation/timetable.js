@@ -27,6 +27,7 @@ export function createTimetable(db, configuration, now) {
   const failed = db.prepare(`SELECT COALESCE(end,start) AS stamp FROM runs
     WHERE id=? AND kind='auto' AND status='failed' ORDER BY n DESC LIMIT 1`);
   let calendar = [];
+  let error;
   let rules;
   let expires = 0;
   let loading;
@@ -38,6 +39,7 @@ export function createTimetable(db, configuration, now) {
         .then(({ raw }) => {
           const time = now();
           calendar = buildCalendar(raw, time);
+          error = undefined;
           rules = {
             ModuleConf: raw.ModuleConf,
             ActivityConf: raw.ActivityConf,
@@ -50,6 +52,7 @@ export function createTimetable(db, configuration, now) {
         .catch(() => {
           // Do not plan from a stale calendar when the official feed is unavailable.
           calendar = [];
+          error = "排程配置暂不可用，后台将在 1 分钟后重试";
           expires = now() + 60000;
         })
         .finally(() => {
@@ -78,6 +81,9 @@ export function createTimetable(db, configuration, now) {
   }
   return {
     ready,
+    get error() {
+      return error;
+    },
     get rules() {
       return rules;
     },

@@ -328,9 +328,10 @@ test("camp reads only the selected preset, including empty live maps and flat te
   await assert.rejects(readCampFormation(request, 3, role), /出战阵容 3/);
 });
 
-function hostedCamp(f) {
+function hostedCamp(f, singleRound = false) {
   return campAttacks({
     ...f.options,
+    singleRound,
     role: f.role,
     config: {
       ClubWarScheduleConf: {
@@ -436,4 +437,40 @@ test("同一角色只有预设归属信息时，篝火默认一队使用当前�
       /出战阵容 1/,
     );
   }
+});
+
+test("手动第九场核实胜负，再交还只补足基础次数", async () => {
+  for (const won of [true, false]) {
+    const f = fixture();
+    Object.assign(f.record, { attackCnt: 8, aSuccessCnt: 2 });
+    const send = f.options.send;
+    f.options.send = async (cmd, args) => {
+      const data = await send(cmd, args);
+      if (cmd === "club_attack" && !won && f.record.attackCnt === 9)
+        f.record.aSuccessCnt--;
+      return data;
+    };
+    const manual = await hostedCamp(f, true);
+    assert.equal(manual.status, "completed");
+    assert.equal(f.record.attackCnt, 9);
+    f.defenders[13].challengeCnt = 5;
+    await hostedCamp(f);
+    assert.equal(f.record.attackCnt, won ? 9 : 10);
+    assert.equal(
+      f.calls.filter((c) => c.cmd === "club_attack").length,
+      won ? 1 : 2,
+    );
+  }
+});
+test("手动挑战写后未核实不再发送", async () => {
+  const f = fixture();
+  const send = f.options.send;
+  f.options.send = async (cmd, args) => {
+    const data = await send(cmd, args);
+    if (cmd === "club_getinfo" && f.record.attackCnt) data.siege.attackMap = {};
+    return data;
+  };
+  const result = await hostedCamp(f, true);
+  assert.equal(result.status, "deferred");
+  assert.equal(f.calls.filter((c) => c.cmd === "club_attack").length, 1);
 });

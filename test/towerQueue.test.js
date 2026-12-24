@@ -8,6 +8,7 @@ import { setImmediate } from "node:timers/promises";
 import { createScheduler } from "../automation/scheduler.js";
 import { defaults, goals } from "../src/tasks/plan.js";
 import { buildCalendar } from "../src/tasks/schedule.js";
+import { currentRole } from "./helpers/currentRole.js";
 
 const day = Date.parse("2026-12-21T00:00:00+08:00");
 const raw = {
@@ -99,7 +100,11 @@ async function fixture(t, enabled = false) {
   });
   for (const id of Object.keys(roles)) {
     await service.authorize({ id, token: `synthetic-tower-${id}`, name: id });
-    service.configure(id, { ...defaults(), enabled, tasks: ["tower"] });
+    service.configure(currentRole(service, id), {
+      ...defaults(),
+      enabled,
+      tasks: ["tower"],
+    });
   }
   return {
     roles,
@@ -131,8 +136,8 @@ async function drain(service) {
 
 test("普通塔每五战轮转，两个角色串行用完鱼干，每个角色只写一条记录", async (t) => {
   const { service, fights, roles, peak } = await fixture(t);
-  service.enqueue("a", "tower");
-  service.enqueue("b", "tower");
+  service.enqueue(currentRole(service, "a"), "tower");
+  service.enqueue(currentRole(service, "b"), "tower");
   const numbers = service.status().runs.map((r) => r.n);
   const runs = await drain(service);
   assert.equal(peak(), 1);
@@ -158,8 +163,8 @@ test("另一角色开始挑战时停止已让出队列的角色，不恢复扣�
   watch((id) => {
     if (id === "b" && roles.b.tower.energy === 6) service.stop("a");
   });
-  service.enqueue("a", "tower");
-  service.enqueue("b", "tower");
+  service.enqueue(currentRole(service, "a"), "tower");
+  service.enqueue(currentRole(service, "b"), "tower");
   const runs = await drain(service);
   assert.equal(runs.length, 2);
   assert.equal(runs.find((r) => r.id === "a").status, "stopped");
@@ -197,8 +202,8 @@ test("轮转期间另一角色的战斗不能覆盖先前角色的余额变化",
   watch((id) => {
     if (id === "b" && roles.b.tower.energy === 6) roles.a.tower.energy = 0;
   });
-  service.enqueue("a", "tower");
-  service.enqueue("b", "tower");
+  service.enqueue(currentRole(service, "a"), "tower");
+  service.enqueue(currentRole(service, "b"), "tower");
   const runs = await drain(service);
   const first = runs.find((r) => r.id === "a");
   assert.equal(first.status, "partial");

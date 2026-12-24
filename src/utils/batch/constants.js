@@ -118,14 +118,14 @@ export const defaultSettings = {
   bossFormation: 1,
   bossTimes: 2,
   claimBottle: true,
-  payRecruit: true,
-  openBox: true,
+  payRecruit: false,
+  openBox: false,
   arenaEnable: true,
   apexGuessEnable: false,
   apexVoteEnable: false,
   claimHangUp: true,
   claimEmail: true,
-  blackMarketPurchase: true,
+  blackMarketPurchase: false,
 };
 
 // 默认批量设置

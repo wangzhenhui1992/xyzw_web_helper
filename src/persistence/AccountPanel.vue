@@ -8,7 +8,14 @@
       <button class="text-btn" @click="editing = !editing">
         {{ editing ? "取消修改" : "修改密码" }}
       </button>
-      <button class="btn" @click="logout">退出登录</button>
+      <button
+        class="text-btn"
+        :disabled="busy"
+        @click="confirmAccess('sign-out-others')"
+      >
+        退出其他设备
+      </button>
+      <button class="btn" :disabled="busy" @click="logout">退出登录</button>
     </div>
     <PasswordForm v-if="editing" />
     <template v-if="admin">
@@ -62,12 +69,33 @@
                 }}</small
               >
             </span>
-            <span class="stats"
+            <span v-if="user.disabled" class="stats">已停用</span
+            ><span v-else class="stats"
               >{{ user.roles.length }} 个角色 ·
               {{ user.roles.filter((r) => r.managed).length }} 个托管</span
             >
           </summary>
-          <p v-if="!user.roles.length">尚未添加角色</p>
+          <div v-if="user.role === 'user'" class="tools">
+            <button
+              v-if="!user.disabled"
+              class="text-btn"
+              :disabled="busy"
+              @click="confirmAccess('reset-member', user)"
+            >
+              补发临时密码
+            </button>
+            <button
+              class="btn"
+              :disabled="busy"
+              @click="confirmAccess('set-disabled', user)"
+            >
+              {{ user.disabled ? "恢复登录" : "停用账号" }}
+            </button>
+          </div>
+          <p v-if="user.disabled">
+            登录和后台计划均已暂停。恢复登录后仍需本人手动恢复计划。
+          </p>
+          <p v-else-if="!user.roles.length">尚未添加角色</p>
           <div v-for="(r, i) in user.roles" :key="i" class="role">
             <span
               >{{ r.name }} <small>{{ r.server }}</small></span
@@ -87,12 +115,13 @@
   </div>
 </template>
 <script setup>
-import { useMessage } from "naive-ui";
+import { useDialog, useMessage } from "naive-ui";
 import { computed, onMounted, ref } from "vue";
 import { account, api } from "../tasks/api";
 import PasswordForm from "./PasswordForm.vue";
 import { flushWorkspace, notifyLogout } from "./store";
 const message = useMessage();
+const dialog = useDialog();
 const admin = computed(() => account.value?.role === "admin");
 const users = ref([]);
 const editing = ref(false);
@@ -153,6 +182,59 @@ async function createUser() {
   } finally {
     busy.value = false;
   }
+}
+function confirmAccess(action, user) {
+  const other = action === "sign-out-others";
+  const reset = action === "reset-member";
+  const title = other
+    ? "退出其他设备"
+    : reset
+      ? "补发临时密码"
+      : user.disabled
+        ? "恢复登录"
+        : "停用账号";
+  const content = other
+    ? "仅保留本次会话。其他设备下次请求需重新登录，后台托管继续执行。"
+    : reset
+      ? "请先核实本人身份。将使旧密码和所有设备的登录失效，现有托管继续执行。临时密码只显示一次。"
+      : user.disabled
+        ? "本人可重新登录。托管计划和常驻仍保持暂停。"
+        : "将退出全部设备、暂停托管和常驻并禁止登录，保留账号与数据。已经发出的操作无法撤回。";
+  dialog.warning({
+    title: other ? title : `${title} · ${user.username}`,
+    content,
+    positiveText: title,
+    negativeText: "取消",
+    async onPositiveClick() {
+      if (busy.value) return false;
+      busy.value = true;
+      error.value = "";
+      created.value = null;
+      try {
+        const result = await api(
+          action,
+          other
+            ? {}
+            : { id: user.id, version: user.version, disabled: !user.disabled },
+        );
+        if (reset) created.value = result;
+        else
+          message.success(
+            other
+              ? "其他设备已退出"
+              : user.disabled
+                ? "已恢复登录，托管仍保持暂停"
+                : "账号已停用",
+          );
+        if (!other) await load();
+      } catch (e) {
+        message.error(e.message || "操作未确认，请刷新后检查账号状态");
+        if (!other) await load();
+      } finally {
+        busy.value = false;
+      }
+    },
+  });
 }
 async function logout() {
   try {

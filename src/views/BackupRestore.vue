@@ -21,7 +21,7 @@
               <n-button
                 type="primary"
                 :loading="backingUp"
-                @click="handleBackup"
+                @click="confirmCredentialExport(dialog, handleBackup)"
               >
                 备份
               </n-button>
@@ -40,7 +40,7 @@
                 accept=".json"
                 :custom-request="handleRestoreFile"
               >
-                <n-button type="info" :loading="restoring">恢复</n-button>
+                <n-button type="info">恢复</n-button>
               </n-upload>
             </div>
           </div>
@@ -53,23 +53,14 @@
 <script setup>
 import { useDialog, useMessage } from "naive-ui";
 import { ref } from "vue";
-import { useGameRolesStore } from "@/stores/gameRoles";
-import { useLocalTokenStore } from "@/stores/localTokenManager";
 import {
-  collectFullBackup,
-  downloadBackupFile,
-  restoreFullBackup,
-  validateBackup,
-} from "@/utils/fullBackup";
-
+  confirmBackupRestore,
+  confirmCredentialExport,
+} from "@/persistence/importDialogs";
+import { collectFullBackup, downloadBackupFile } from "@/utils/fullBackup";
 const message = useMessage();
 const dialog = useDialog();
-const gameRolesStore = useGameRolesStore();
-const localTokenStore = useLocalTokenStore();
-
 const backingUp = ref(false);
-const restoring = ref(false);
-
 // Export the full backup (workspace settings and BIN credentials)
 // and trigger a file download.
 const handleBackup = async () => {
@@ -92,63 +83,13 @@ const handleBackup = async () => {
   }
 };
 
-// Refresh in-memory stores after a restore so the UI reflects the new data.
-const reloadAllStores = async () => {
-  await localTokenStore.initTokenManager();
-  await gameRolesStore.fetchGameRoles();
-};
-
-// Read the picked file, validate it, then ask the user for the restore mode.
-const handleRestoreFile = ({ file }) => {
-  const reader = new FileReader();
-  reader.onload = (e) => {
-    let data;
-    try {
-      data = JSON.parse(e.target.result);
-    } catch (error) {
-      message.error("备份文件解析失败，请确认文件未损坏");
-      return;
-    }
-
-    const invalid = validateBackup(data);
-    if (invalid) {
-      message.error(invalid);
-      return;
-    }
-
-    dialog.warning({
-      title: "恢复备份",
-      content:
-        "合并会保留已有记录。覆盖会替换数据库中的账号与配置。两种方式均不改变已授权的托管计划。",
-      positiveText: "覆盖",
-      negativeText: "合并",
-      onPositiveClick: () => runRestore(data, "replace"),
-      onNegativeClick: () => runRestore(data, "merge"),
-    });
-  };
-  reader.readAsText(file.file);
-};
-
-// Execute the restore and reload the page so every store re-reads fresh data.
-const runRestore = async (data, mode) => {
-  restoring.value = true;
+const handleRestoreFile = async ({ file }) => {
+  if (file.file.size > 32 * 1024 * 1024)
+    return message.error("文件超过 32 MiB");
   try {
-    const result = await restoreFullBackup(data, mode);
-    const idbSummary = Object.entries(result.indexedDB)
-      .map(([name, count]) => `${name} ${count} 条`)
-      .join("，");
-    await reloadAllStores();
-    message.success(
-      `恢复完成，工作台配置 ${result.localStorageKeys} 项${
-        idbSummary ? `，凭据 ${idbSummary}` : ""
-      }。页面将刷新以生效`,
-    );
-    window.setTimeout(() => window.location.reload(), 800);
-  } catch (error) {
-    console.error("恢复失败:", error);
-    message.error(`恢复失败：${error.message}`);
-  } finally {
-    restoring.value = false;
+    confirmBackupRestore(dialog, message, JSON.parse(await file.file.text()));
+  } catch {
+    message.error("备份文件解析失败，请确认文件未损坏");
   }
 };
 </script>

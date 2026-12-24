@@ -57,6 +57,13 @@ export function createUsers({
  must_change INTEGER NOT NULL,version INTEGER DEFAULT 1,created INTEGER NOT NULL,last_login INTEGER);
  CREATE TABLE IF NOT EXISTS sessions(
  id TEXT PRIMARY KEY,user_id INTEGER REFERENCES users(id),version INTEGER,expires INTEGER NOT NULL);`);
+  if (
+    !db
+      .prepare("PRAGMA table_info(users)")
+      .all()
+      .some((col) => col.name === "disabled")
+  )
+    db.exec("ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0");
   const byId = db.prepare("SELECT * FROM users WHERE id=?");
   const byName = db.prepare("SELECT * FROM users WHERE username=?");
   const insert = db.prepare(
@@ -91,6 +98,7 @@ export function createUsers({
     const row = byId.get(record.user_id);
     if (
       !row ||
+      row.disabled ||
       record.expires <= clock() ||
       row.version !== record.version ||
       row.must_change
@@ -145,7 +153,12 @@ export function createUsers({
       data?.password,
       (row ?? byId.get(firstId)).digest,
     );
-    if (!valid || !row || row.version !== byId.get(row.id)?.version)
+    if (
+      !valid ||
+      !row ||
+      row.disabled ||
+      row.version !== byId.get(row.id)?.version
+    )
       return null;
     if (!row.must_change) return row;
     if (!data.newPassword) return { requireChange: true };
@@ -170,7 +183,51 @@ export function createUsers({
     insert.run(username, "user", digest, 1, clock());
     return { username, temporaryPassword };
   }
+  function signOutOthers(userId, except) {
+    for (const [id, record] of ephemeral)
+      if (id !== except && record.user_id === userId) ephemeral.delete(id);
+    db.prepare("DELETE FROM sessions WHERE user_id=? AND id<>?").run(
+      userId,
+      except ?? "",
+    );
+  }
+  function member(data) {
+    const row = Number.isSafeInteger(data?.id) && byId.get(data.id);
+    if (!row || row.role !== "user" || row.version !== data.version)
+      throw new TaskError("账号不存在或已变更，请刷新用户列表");
+    return row;
+  }
+  async function resetMember(data, stillAdmin) {
+    const row = member(data);
+    if (row.disabled) throw new TaskError("请先恢复账号登录");
+    const temporaryPassword = randomBytes(15).toString("base64url");
+    const digest = await passwordDigest(temporaryPassword);
+    if (!stillAdmin()) throw new TaskError("请重新登录管理员");
+    const update = db
+      .prepare(
+        "UPDATE users SET digest=?,must_change=1,version=version+1 WHERE id=? AND version=?",
+      )
+      .run(digest, row.id, row.version);
+    if (!update.changes) throw new TaskError("账号状态已变更，请刷新用户列表");
+    signOutOthers(row.id);
+    return { username: row.username, temporaryPassword };
+  }
+  function setDisabled(data, suspend) {
+    const row = member(data);
+    if (typeof data.disabled !== "boolean" || !!row.disabled === data.disabled)
+      throw new TaskError("请刷新并检查当前账号状态");
+    // Pause jobs before blocking login. An already sent game action is irreversible.
+    if (data.disabled) suspend(row.id);
+    db.prepare("UPDATE users SET disabled=?,version=version+1 WHERE id=?").run(
+      Number(data.disabled),
+      row.id,
+    );
+    signOutOthers(row.id);
+  }
   return {
+    signOutOthers,
+    resetMember,
+    setDisabled,
     identify,
     current,
     revoke,
@@ -181,7 +238,7 @@ export function createUsers({
     list: () =>
       db
         .prepare(
-          "SELECT id,username,role,created,last_login AS lastLogin,must_change AS pending FROM users ORDER BY id",
+          "SELECT id,username,role,created,last_login AS lastLogin,must_change AS pending,disabled,version FROM users ORDER BY id",
         )
         .all(),
     close: () => db.close(),

@@ -3,9 +3,10 @@ import { computed, inject, onUnmounted, ref } from "vue";
 import { useRoleOnline } from "@/composables/useRoleOnline";
 import { appStorage } from "@/persistence/store";
 import { useTokenStore } from "@/stores/tokenStore";
-import { api, authorizeRole, knownRole, session } from "@/tasks/api";
+import { api, authorizeRole, knownRole, roleProof, session } from "@/tasks/api";
 import { gameConfig } from "@/tasks/config.js";
 import { canRunCycle, taskReview } from "@/tasks/cycleProgress";
+import { cacheKey, localCache } from "@/tasks/foreground";
 import {
   allowed,
   clock,
@@ -20,22 +21,17 @@ import {
 } from "@/tasks/plan.js";
 import { reviewRun, runSummary } from "@/tasks/results.js";
 import { currentStep, runPlan, TaskError, taskFailure } from "@/tasks/run.js";
-import { runWithDailyTaskLock } from "@/utils/dailyTaskState.js";
 
-const cacheKey = "xyzw:local-task-report:v1";
+import { readReceipts } from "@/utils/batch/receipts";
+import { runWithDailyTaskLock } from "@/utils/dailyTaskState.js";
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const localCache = () => {
-  try {
-    return JSON.parse(appStorage.getItem(cacheKey)) || [];
-  } catch {
-    return [];
-  }
-};
 // The server owns the schedule. Display its dates in the game timezone, even
 // when the browser uses another zone or a role is waiting to reconnect.
 const taskNames = new Map([...goals, ...extras].map((t) => [t.id, t.name]));
 function roleSchedule(row, now) {
   if (!row.managed || !row.plan?.enabled) return null;
+  if (row.scheduleError)
+    return { label: "排程异常", title: row.scheduleError, byTask: {} };
   const entries = Object.entries(row.upcoming ?? {})
     .filter(
       ([id, at]) =>
@@ -83,6 +79,8 @@ function roleStatus(
   if (busy) return last?.status === "running" ? "执行中" : "排队中";
   if (blocked) return "请连接后台";
   if (row.held) return "前台使用中";
+  if (row.needsSync) return "请先同步";
+  if (row.scheduleError) return "排程异常";
   if (action) return "需处理";
   if (issue) return "待确认";
   if (unclaimed) return "待领取";
@@ -96,7 +94,8 @@ export function useToday() {
   const store = useTokenStore();
   const online = useRoleOnline();
   const message = useMessage();
-  const { state, refresh, unreachable, connect } = inject("automation");
+  const { state, refresh, unreachable, connect, todayContext, lastRefresh } =
+    inject("automation");
   const now = ref(Date.now());
   const day = computed(() => gameDay(now.value));
   const timer = setInterval(() => {
@@ -118,8 +117,9 @@ export function useToday() {
     clearInterval(timer);
     pending.value.clear();
   });
+  const receipts = readReceipts();
   const runs = computed(() =>
-    [...local.value, ...state.value.runs]
+    [...local.value, ...receipts, ...state.value.runs]
       .filter((r) => r.day === day.value)
       .sort((a, b) => b.start - a.start),
   );
@@ -127,7 +127,13 @@ export function useToday() {
     const list = new Map(
       store.gameTokens.map((t) => [
         t.id,
-        { id: t.id, name: t.name, server: t.server, local: true },
+        {
+          id: t.id,
+          name: t.name,
+          server: t.server,
+          gameId: t.roleId,
+          local: true,
+        },
       ]),
     );
     for (const remote of state.value.roles)
@@ -155,13 +161,33 @@ export function useToday() {
       ).length;
       const freshWeek =
         weekView?.updated >= weekStart(now.value) ? weekView : null;
-      const busy = row.busy || pending.value.has(id);
+      const busy =
+        row.busy ||
+        pending.value.has(id) ||
+        todayContext.value.submitting?.includes(id);
       const review = taskReview(
         { history, view, weekView: freshWeek, locks, busy },
         now.value,
       );
+      const round = history.find(
+        (r) =>
+          r.mode === "camp-attack" &&
+          r.kind === "local" &&
+          r.results?.["camp-attack"]?.at,
+      )?.results["camp-attack"];
+      if (
+        round &&
+        !locks["camp-attack"] &&
+        round.at > (review.passes["camp-attack"]?.at ?? 0) &&
+        (!round.until || round.until > now.value)
+      )
+        review.passes["camp-attack"] = round;
       const action = Object.keys(review.actions).length > 0;
-      const issue = action || Object.keys(review.issues).length > 0;
+      const issue =
+        !!row.needsSync ||
+        !!row.scheduleError ||
+        action ||
+        Object.keys(review.issues).length > 0;
       const unclaimed =
         (locks.points
           ? 0
@@ -178,7 +204,8 @@ export function useToday() {
       const blocked =
         waiting ||
         connection.state === "connecting" ||
-        (row.managed ? unreachable.value : knownRole(id));
+        (session.value && (!lastRefresh.value || unreachable.value)) ||
+        (!row.managed && knownRole(id));
       const label = roleStatus(
         { ...row, connection },
         {
@@ -228,7 +255,13 @@ export function useToday() {
   async function manual(row, mode) {
     const id = row.id;
     const token = store.gameTokens.find((t) => t.id === id);
-    if (!token || knownRole(id)) throw new TaskError("请连接后台核对角色");
+    if (
+      !token ||
+      token.roleId !== row.gameId ||
+      knownRole(id) ||
+      (session.value && (!lastRefresh.value || unreachable.value))
+    )
+      throw new TaskError("请连接后台核对角色");
     let owned = false;
     const check = () => {
       if (!pending.value.has(id) || disposed)
@@ -314,10 +347,15 @@ export function useToday() {
         store.getWebSocketClient(id) === client
       )
         await store.closeWebSocketConnectionAsync(id);
+      log.end = Date.now();
       save();
     }
   }
-  async function run(list, mode) {
+  const localPending = ref(new Map());
+  const manualPending = computed(() =>
+    Array.from(localPending.value.values()).join("、"),
+  );
+  async function run(list, mode, once = false) {
     // A role may be refreshed or revoked while the confirmation is open.
     // Require a new confirmation if an action can spend or compete that could not before.
     const sameConsent = (old, row) =>
@@ -336,6 +374,7 @@ export function useToday() {
             r.id === old.id &&
             !!r.managed === !!old.managed &&
             r.gameId === old.gameId &&
+            r.revision === old.revision &&
             sameConsent(old, r),
         ),
       )
@@ -346,30 +385,89 @@ export function useToday() {
           !r.blocked &&
           !r.held &&
           !pending.value.has(r.id) &&
-          canRunCycle(r, mode),
+          (!r.needsSync || mode === "overview-sync") &&
+          (canRunCycle(r, mode) ||
+            (once &&
+              r.managed &&
+              mode === "camp-attack" &&
+              !r.locks[mode] &&
+              r.revision)),
       );
     if (!chosen.length)
       return message.warning("没有可执行的角色，请检查解锁条件、计划和连接");
     for (const row of chosen) pending.value.add(row.id);
-    let queued = 0;
-    for (const row of chosen.toSorted(
-      (a, b) => Number(!!b.managed) - Number(!!a.managed),
-    )) {
-      if (disposed || !pending.value.has(row.id)) continue;
+    const remote = chosen.filter((r) => r.managed);
+    const localRows = chosen.filter((r) => !r.managed);
+    for (const row of localRows)
+      localPending.value.set(
+        row.id,
+        [row.name, row.server].filter(Boolean).join(" · "),
+      );
+    const ctx = todayContext.value;
+    if (chosen.length !== list.length)
+      message.warning("部分角色状态已变化，已跳过。请重新核对范围和授权。");
+    if (remote.length) {
+      const ids = remote.map((r) => r.id);
+      ctx.submitting = [...(ctx.submitting ?? []), ...ids];
+      const flags = once ? { once: true } : {};
       try {
-        if (row.managed) {
-          await api("run", { id: row.id, mode });
-          queued++;
-        } else await manual(row, mode);
+        // A single submission survives route changes. Older status endpoints
+        // only support individual requests; dispatch all before yielding.
+        let results;
+        if (remote.length > 1 && remote.every((r) => r.revision != null)) {
+          ({ results } = await api(
+            "run-batch",
+            { mode, roles: remote.map(roleProof), ...flags },
+            true,
+          ));
+        } else {
+          results = await Promise.all(
+            remote.map(async (row) => {
+              try {
+                await api("run", { ...roleProof(row), mode, ...flags }, true);
+                return { id: row.id, ok: true };
+              } catch (e) {
+                return {
+                  id: row.id,
+                  ok: false,
+                  error: e.status ? e.message : "接收结果未知，请核实执行记录",
+                };
+              }
+            }),
+          );
+        }
+        const accepted = results.filter((item) => item.ok).length;
+        if (accepted) message.success(`后台已接收 ${accepted} 个角色`);
+        const failures = results.filter((item) => !item.ok);
+        if (failures.length)
+          message.warning(
+            failures
+              .map(
+                (item) =>
+                  `${remote.find((r) => r.id === item.id)?.name ?? "角色"} · ${
+                    item.error
+                  }`,
+              )
+              .join("，"),
+          );
+      } catch {
+        message.warning("批次接收结果未知，请先查看执行记录，避免重复提交");
+      } finally {
+        await refresh();
+        ctx.submitting = ctx.submitting.filter((id) => !ids.includes(id));
+        for (const id of ids) pending.value.delete(id);
+      }
+    }
+    for (const row of localRows) {
+      try {
+        if (disposed || !pending.value.has(row.id)) continue;
+        await manual(row, mode);
       } catch (e) {
         message.error(`${row.name} · ${e.message}`);
       } finally {
+        localPending.value.delete(row.id);
         pending.value.delete(row.id);
       }
-    }
-    if (queued) {
-      message.success(`后台已接收 ${queued} 个角色`);
-      await refresh();
     }
   }
   async function stop(row) {
@@ -394,6 +492,10 @@ export function useToday() {
   return {
     rows,
     runs: computed(() => runs.value.map(reviewRun)),
+    batches: computed(() => state.value.batches ?? []),
+    todayContext,
+    lastRefresh,
+    manualPending,
     now,
     day,
     unreachable,

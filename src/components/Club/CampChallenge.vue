@@ -1350,6 +1350,39 @@ const rawClubData = ref<any>(null);
 const rawSiegeData = ref<any>(null);
 const cachedAttackRecords = ref<any[]>([]);
 
+// The action panel already re-reads the role after a fight. Use the same
+// snapshot for the scorecard and ignore older in-flight board requests.
+let panelRevision = 0;
+function applySnapshot(tokenId: string, info: any) {
+  if (
+    tokenStore.selectedToken?.id !== tokenId ||
+    !info?.club ||
+    !info.siege?.attackMap
+  )
+    return;
+  panelRevision++;
+  rawClubData.value = info.club;
+  rawSiegeData.value = info.siege;
+  for (const item of matchDayList.value) {
+    const fresh = info.club.oppoMap?.[item.day]?.defenders;
+    if (fresh) item.defenders = fresh;
+  }
+}
+defineExpose({ applySnapshot });
+
+async function readBoard(tokenId: string) {
+  const revision = panelRevision;
+  const info = await tokenStore.sendMessageWithPromise(
+    tokenId,
+    "club_getinfo",
+    {},
+    8000,
+  );
+  return revision === panelRevision
+    ? info
+    : { club: rawClubData.value, siege: rawSiegeData.value };
+}
+
 // 防竞态标识（比赛日数据一律实时拉取接口，不做本地缓存）
 let currentFetchToken = 0;
 
@@ -2432,12 +2465,8 @@ const fetchCampChallengeData = async () => {
     const ownLegionId = ownClubData.id;
 
     // 2. 调用 club_getinfo 获取营地挑战全量活动数据
-    const clubInfoRes: any = await tokenStore.sendMessageWithPromise(
-      tokenId,
-      "club_getinfo",
-      {},
-      8000,
-    );
+    const clubInfoRes: any = await readBoard(tokenId);
+    if (tokenStore.selectedToken?.id !== tokenId) return;
     const clubData = clubInfoRes?.club || {};
     rawClubData.value = clubData;
     rawSiegeData.value = clubInfoRes?.siege || {};
@@ -2454,7 +2483,9 @@ const fetchCampChallengeData = async () => {
         days.push({
           day: dayNum,
           label: dayNames[dayNum] || `周${dayKey}`,
-          name: oppo.name || `俱乐部${oppo.legionId}`,
+          name:
+            oppo.name ||
+            (oppo.legionId ? `俱乐部${oppo.legionId}` : "对手俱乐部"),
           legionId: oppo.legionId,
           power: oppo.power || 0,
           viewId: oppo.viewId,
@@ -3061,12 +3092,8 @@ const handleMatchDayChange = async (day: number) => {
 
   try {
     // 1. 实时重拉 club_getinfo，刷新我方成员当日 challengeCnt/failCnt/score/defeated
-    const clubInfoRes: any = await tokenStore.sendMessageWithPromise(
-      tokenId,
-      "club_getinfo",
-      {},
-      8000,
-    );
+    const clubInfoRes: any = await readBoard(tokenId);
+    if (tokenStore.selectedToken?.id !== tokenId) return;
     if (currentFetchToken !== fetchId || selectedMatchDay.value !== day) return;
     const clubData = clubInfoRes?.club || {};
     rawClubData.value = clubData;

@@ -9,10 +9,15 @@ import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { createApp } from "../automation/http.js";
 import { createScheduler } from "../automation/scheduler.js";
-import { connect } from "../automation/session.js";
+import {
+  connect,
+  ConnectionError,
+  expiredLogin,
+} from "../automation/session.js";
 import { defaults, gameDay, goals, validPlan } from "../src/tasks/plan.js";
 import { runPlan } from "../src/tasks/run.js";
 import { g_utils } from "../src/utils/bonProtocol.js";
+import { currentRole } from "./helpers/currentRole.js";
 
 const morning = Date.parse("2026-12-21T08:15:00+08:00");
 const dayStart = Date.parse("2026-12-21T00:00:00+08:00") / 1000;
@@ -264,7 +269,7 @@ test("逐角色授权，凭据不出现在数据库明文或响应，按期去�
   );
   service.tick();
   assert.equal(service.status().runs.length, 0);
-  service.configure(credentials.id, {
+  service.configure(currentRole(service, credentials.id), {
     ...defaults(),
     enabled: true,
     tasks: ["2"],
@@ -272,7 +277,10 @@ test("逐角色授权，凭据不出现在数据库明文或响应，按期去�
   });
   service.tick();
   service.tick();
-  assert.throws(() => service.enqueue(credentials.id, "sync"), /排队/);
+  assert.throws(
+    () => service.enqueue(currentRole(service, credentials.id), "sync"),
+    /排队/,
+  );
   await idle(service);
   assert.equal(service.status().runs.length, 1);
   assert.equal(service.status().runs[0].status, "done");
@@ -305,14 +313,21 @@ test("使用中的角色顺延，撤销授权后不再发起任何请求", async
   const { service, advance, count } = backend(t);
   const { id } = credentials;
   await service.authorize(credentials);
-  service.configure(id, { ...defaults(), enabled: true, tasks: ["2"] });
-  service.hold(id);
+  service.configure(currentRole(service, id), {
+    ...defaults(),
+    enabled: true,
+    tasks: ["2"],
+  });
+  service.hold(id, "test-tab");
   service.tick();
-  assert.throws(() => service.enqueue(id, "sync"), /前台/);
+  assert.throws(
+    () => service.enqueue(currentRole(service, id), "sync"),
+    /前台/,
+  );
   assert.equal(service.status().runs.length, 0);
   advance(91000);
   service.tick();
-  service.revoke(id);
+  service.revoke(currentRole(service, id));
   await setImmediate();
   assert.equal(service.status().roles.length, 0);
   assert.equal(service.status().runs.length, 0);
@@ -324,15 +339,15 @@ test("同日重启、撤销再授权与手动重做都不重置消耗上限", as
   const plan = { ...defaults(), spend: ["recruit"] };
   role.statistics["recruit:one:free"] = dayStart;
   await service.authorize(credentials);
-  service.configure(id, plan);
-  service.enqueue(id, "4");
+  service.configure(currentRole(service, id), plan);
+  service.enqueue(currentRole(service, id), "4");
   await idle(service);
   assert.equal(count("hero_recruit"), 1);
-  service.revoke(id);
+  service.revoke(currentRole(service, id));
   const s = restart();
   await s.authorize(credentials);
-  s.configure(id, plan);
-  s.enqueue(id, "4");
+  s.configure(currentRole(s, id), plan);
+  s.enqueue(currentRole(s, id), "4");
   await idle(s);
   assert.equal(count("hero_recruit"), 1);
   assert.match(s.status().runs[0].results["4"].note, /额度/);
@@ -387,6 +402,38 @@ test("托管 HTTP API 拒绝无身份、外部来源与退出后的请求", asyn
   const status = await (await request("status", {}, session)).json();
   assert.equal(status.roles[0].gameId, "813");
   assert.equal(status.roles[0].secret, undefined);
+  const { id, gameId, revision } = status.roles[0];
+  const proof = { id, gameId, revision };
+  assert.equal(
+    (await request("run", { id, mode: "all" }, session)).status,
+    409,
+  );
+  assert.equal(
+    (await request("plan", { ...proof, plan: defaults() }, session)).status,
+    200,
+  );
+  for (const op of ["run", "plan", "batch-plan", "presence", "revoke"]) {
+    const res = await request(
+      op,
+      {
+        ...proof,
+        mode: "all",
+        enabled: true,
+        changes: { boxes: "box" },
+        plan: defaults(),
+      },
+      session,
+    );
+    assert.equal(res.status, 409);
+  }
+  const batch = await (
+    await request("run-batch", { roles: [proof], mode: "all" }, session)
+  ).json();
+  assert.deepEqual(
+    batch.results.map((r) => r.ok),
+    [false],
+  );
+  assert.equal(service.status().runs.length, 0);
   assert.equal((await request("logout", {}, session)).status, 200);
   assert.equal((await request("status", {}, session)).status, 401);
 });
@@ -678,16 +725,16 @@ test("跨日保留本周快照与角色计划，周一零点过期。旧版日�
   const { service, advance, count, restart } = backend(t);
   await service.authorize(credentials);
   const { id } = credentials;
-  service.configure(id, {
+  service.configure(currentRole(service, id), {
     enabled: false,
     times: ["08:00"],
     tasks: ["points"],
     spend: [],
   });
-  service.enqueue(id, "weekly-points");
+  service.enqueue(currentRole(service, id), "weekly-points");
   await idle(service);
   assert.equal(count("task_claimweekreward"), 1);
-  service.configure(id, {
+  service.configure(currentRole(service, id), {
     ...defaults(),
     tasks: ["deep-sea"],
     weekdays: [2, 5],
@@ -894,7 +941,7 @@ test("只有周任务的角色在未选中日不登录，下一次执行按所�
     weekdays: [3],
   };
 
-  service.configure(credentials.id, plan);
+  service.configure(currentRole(service, credentials.id), plan);
   service.tick();
   await idle(service);
   assert.equal(service.status().runs.length, 0);
@@ -1211,7 +1258,7 @@ test("功法显示基础容量和实际到账，单独加收跨重启不重跑�
   };
   assert.equal(validPlan({ ...plan, legacyExtra: true, tasks: ["2"] }), false);
   await service.authorize(credentials);
-  service.configure(credentials.id, plan);
+  service.configure(currentRole(service, credentials.id), plan);
   service.tick();
   await idle(service);
   assert.equal(collections, 1);
@@ -1353,17 +1400,17 @@ test("空闲保持长连接并复用，前台接管、暂停、撤销和重新�
   await tick();
   assert.equal(status().state, "paused");
   assert.equal(sockets[0].closed, true);
-  s.configure(id, managedPlan);
+  s.configure(currentRole(s, id), managedPlan);
   await tick();
   await tick();
   assert.equal(status().state, "online");
   assert.equal(s.status().runs.length, 0);
-  s.enqueue(id, "sync");
+  s.enqueue(currentRole(s, id), "sync");
   await idle(s);
   assert.equal(s.status().runs[0].status, "done");
   assert.equal(dials.length, 2);
   assert.ok(!sockets[1].closed);
-  s.hold(id);
+  s.hold(id, "test-tab");
   assert.equal(sockets[1].closed, true);
   advance(89999);
   await tick();
@@ -1372,18 +1419,18 @@ test("空闲保持长连接并复用，前台接管、暂停、撤销和重新�
   await tick();
   assert.equal(status().state, "online");
   assert.equal(dials.length, 3);
-  s.configure(id, { ...managedPlan, enabled: false });
+  s.configure(currentRole(s, id), { ...managedPlan, enabled: false });
   assert.equal(sockets[2].closed, true);
   await tick();
   assert.equal(dials.length, 3);
-  s.configure(id, managedPlan);
+  s.configure(currentRole(s, id), managedPlan);
   await tick();
   await s.authorize(credentials);
   assert.equal(status().state, "paused");
   assert.equal(sockets[3].closed, true);
-  s.configure(id, managedPlan);
+  s.configure(currentRole(s, id), managedPlan);
   await tick();
-  s.revoke(id);
+  s.revoke(currentRole(s, id));
   assert.equal(sockets.at(-1).closed, true);
   advance(3600000);
   await tick();
@@ -1404,7 +1451,7 @@ test("长连接断开后重连 5 次，身份不符也计失败，重启后仍�
   } = managedGame(t, beforeShare);
   const { id } = credentials;
   await s.authorize(credentials);
-  s.configure(id, managedPlan);
+  s.configure(currentRole(s, id), managedPlan);
   await tick();
   sockets.at(-1).onerror();
   sockets.at(-1).onclose();
@@ -1442,7 +1489,10 @@ test("长连接断开后重连 5 次，身份不符也计失败，重启后仍�
   advance(3599999);
   await tick();
   assert.equal(after.status().runs.length, 0);
-  assert.throws(() => after.enqueue(id, "sync"), /等待重连/);
+  assert.throws(
+    () => after.enqueue(currentRole(after, id), "sync"),
+    /等待重连/,
+  );
   assert.equal(dials.length, 7);
   advance(1);
   await tick();
@@ -1458,7 +1508,7 @@ test("长连接断开后重连 5 次，身份不符也计失败，重启后仍�
 test("升级旧重连表保留冷却时间，不为历史失败编造原因", async (t) => {
   const { service, path, restart, advance } = backend(t);
   await service.authorize(credentials);
-  service.presence(credentials.id, true);
+  service.presence(currentRole(service, credentials.id), true);
   const db = new DatabaseSync(path);
   db.exec("ALTER TABLE reconnect DROP COLUMN reason");
   const retryAt = morning + 3600000;
@@ -1499,7 +1549,7 @@ test("单角色连接失败不阻塞其他角色，握手期间暂停会取消�
     token: "second-test-token",
   });
   for (const id of [credentials.id, "second"])
-    s.configure(id, { ...managedPlan, times: ["08:00"] });
+    s.configure(currentRole(s, id), { ...managedPlan, times: ["08:00"] });
   failure("network");
   await tick();
   assert.equal(status().state, "waiting");
@@ -1514,7 +1564,10 @@ test("单角色连接失败不阻塞其他角色，握手期间暂停会取消�
   s.tick();
   assert.equal(status().state, "connecting");
   assert.equal(dials.length, 5);
-  s.configure(credentials.id, { ...managedPlan, enabled: false });
+  s.configure(currentRole(s, credentials.id), {
+    ...managedPlan,
+    enabled: false,
+  });
   await setImmediate();
   assert.equal(sockets.at(-1).closed, true);
   advance(3600000);
@@ -1525,7 +1578,10 @@ test("单角色连接失败不阻塞其他角色，握手期间暂停会取消�
 test("已发送的分享回执丢失，重连仅重新核验身份，不重放本轮写请求", async (t) => {
   const { service: s, advance, tick, drop, status, count } = managedGame(t);
   await s.authorize(credentials);
-  s.configure(credentials.id, { ...managedPlan, times: ["08:00"] });
+  s.configure(currentRole(s, credentials.id), {
+    ...managedPlan,
+    times: ["08:00"],
+  });
   drop("system_mysharecallback");
   await tick();
   assert.equal(s.status().runs[0].status, "failed");
@@ -1569,9 +1625,9 @@ test("心跳与空闲探测能发现无响应连接，主动关闭不留定时�
 test("托管服务重启后仍让出使用中的角色，前台保护结束只恢复一次", async (t) => {
   const { service: s, dials, tick, advance, status, restart } = managedGame(t);
   await s.authorize(credentials);
-  s.configure(credentials.id, managedPlan);
+  s.configure(currentRole(s, credentials.id), managedPlan);
   await tick();
-  s.hold(credentials.id);
+  s.hold(credentials.id, "test-tab");
   restart();
   advance(89999);
   await tick();
@@ -1607,11 +1663,14 @@ test("多个托管角色分批连接，排队时暂停的角色不会补连", as
       id,
       token: credentials.token + i,
     });
-    service.configure(id, managedPlan);
+    service.configure(currentRole(service, id), managedPlan);
   }
   service.tick();
   assert.equal(started, 9);
-  service.configure("4", { ...managedPlan, enabled: false });
+  service.configure(currentRole(service, "4"), {
+    ...managedPlan,
+    enabled: false,
+  });
   await setImmediate();
   assert.equal(started, 11);
   assert.equal(
@@ -1729,7 +1788,7 @@ test("九个已授权角色只保持在线，关闭计划不执行任务，掉�
   for (let i = 1; i <= 9; i++) {
     const id = String(i);
     await s.authorize({ ...credentials, id, token: credentials.token + i });
-    s.presence(id, true);
+    s.presence(currentRole(s, id), true);
   }
   s.tick();
   await setImmediate();
@@ -1744,12 +1803,12 @@ test("九个已授权角色只保持在线，关闭计划不执行任务，掉�
   s.tick();
   await setImmediate();
   assert.equal(online(), 9);
-  s.presence("1", false);
+  s.presence(currentRole(s, "1"), false);
   s.tick();
   await setImmediate();
   assert.equal(online(), 8);
   assert.equal(s.status().runs.length, 0);
-  assert.throws(() => s.presence("missing", true), /授权/);
+  assert.throws(() => s.presence(currentRole(s, "missing"), true), /授权/);
 });
 
 test("九个角色收到短帧仍在线，系统拒绝不丢原因，冷却结束后独立核验", async (t) => {
@@ -1790,7 +1849,7 @@ test("九个角色收到短帧仍在线，系统拒绝不丢原因，冷却结�
   for (let i = 1; i <= 9; i++) {
     const id = String(i);
     await s.authorize({ ...credentials, id, token: credentials.token + i });
-    s.presence(id, true);
+    s.presence(currentRole(s, id), true);
   }
   const tick = async () => {
     s.tick();
@@ -1927,7 +1986,7 @@ test("已启用角色每个时段只核对到期项，按挂机次数分时领�
   const { service: s, count, role, advance, daily } = backend(t);
   await s.authorize(credentials);
   role.items[2001].quantity = 6;
-  s.configure(credentials.id, {
+  s.configure(currentRole(s, credentials.id), {
     ...defaults(),
     enabled: true,
     spend: ["box"],
@@ -1970,7 +2029,7 @@ test("限流后暂停五分钟并跨重启续做未开始项，不重复发已�
     return ret;
   };
   await s.authorize(credentials);
-  s.configure(credentials.id, {
+  s.configure(currentRole(s, credentials.id), {
     ...defaults(),
     enabled: true,
     tasks: ["2", "3"],
@@ -2166,7 +2225,7 @@ test("完整的旧免费托管只升级一次两塔章奖，自定义、暂停�
     assert.deepEqual([...plan.tasks].sort(), defaults().tasks.sort());
     assert.deepEqual(plan.spend, []);
     assert.equal(plan.keepOnline, true);
-    updated.configure(credentials.id, original);
+    updated.configure(currentRole(updated, credentials.id), original);
     assert.deepEqual(restart().status().roles[0].plan, original);
   } finally {
     db.close();
@@ -2177,7 +2236,7 @@ test("重连验证补齐当天缺失的普通塔进度，不重放任务或多�
   const f = addTowers(backend(t));
   const { service, role, count, restart } = f;
   await service.authorize(credentials);
-  service.configure(credentials.id, {
+  service.configure(currentRole(service, credentials.id), {
     ...defaults(),
     enabled: true,
     keepOnline: true,
@@ -2206,7 +2265,7 @@ test("核验的游戏日不匹配时保留待确认的普通塔记录", async (t
   const f = addTowers(backend(t));
   const { service, role, count, restart } = f;
   await service.authorize(credentials);
-  service.configure(credentials.id, {
+  service.configure(currentRole(service, credentials.id), {
     ...defaults(),
     enabled: true,
     keepOnline: true,
@@ -2231,7 +2290,7 @@ test("核验的游戏日不匹配时保留待确认的普通塔记录", async (t
 test("连接核验会修正旧快照里多章待领的普通塔，不发送任何历史领奖", async (t) => {
   const { role, service, restart, path, count } = addTowers(backend(t));
   await service.authorize(credentials);
-  service.configure(credentials.id, {
+  service.configure(currentRole(service, credentials.id), {
     ...defaults(),
     enabled: true,
     keepOnline: true,
@@ -2373,7 +2432,7 @@ test("长连接托管按执行时关卡判断，无需升级后重连或手动�
   const { service, role, count } = backend(t);
   role.levelId = 4000;
   await service.authorize({ ...credentials, startFree: true });
-  service.configure(credentials.id, {
+  service.configure(currentRole(service, credentials.id), {
     ...defaults(),
     enabled: true,
     tasks: ["collection"],
@@ -2396,7 +2455,11 @@ test("整批未解锁共用一次检查，重启不重复，下一时段达标�
   role.levelId = 50;
   await service.authorize({ ...credentials, startFree: true });
   const tasks = ["collection", "tower-rewards"];
-  service.configure(credentials.id, { ...defaults(), enabled: true, tasks });
+  service.configure(currentRole(service, credentials.id), {
+    ...defaults(),
+    enabled: true,
+    tasks,
+  });
   calls.length = 0;
   service.tick();
   await idle(service);
@@ -2440,7 +2503,7 @@ test("整批未解锁共用一次检查，重启不重复，下一时段达标�
 test("同批按实时状态跳过尚未开放的玩法，继续处理其余项目", async (t) => {
   const { service, role, count } = backend(t);
   await service.authorize({ ...credentials, startFree: true });
-  service.configure(credentials.id, {
+  service.configure(currentRole(service, credentials.id), {
     ...defaults(),
     enabled: true,
     tasks: ["2", "collection"],
@@ -2485,7 +2548,7 @@ test("同批其他任务失败不会重查已跳过的未解锁时段", async (t
   const { service, session, role, advance } = backend(t);
   role.levelId = 4000;
   await service.authorize({ ...credentials, startFree: true });
-  service.configure(credentials.id, {
+  service.configure(currentRole(service, credentials.id), {
     ...defaults(),
     enabled: true,
     tasks: ["2", "collection"],
@@ -2558,13 +2621,16 @@ test("一批开箱超时后即使换授权、换箱种、增加库存并重启�
   };
   await f.service.authorize(credentials);
   const plan = { ...defaults(), tasks: [], enabled: true, spend: ["box"] };
-  f.service.configure(credentials.id, plan);
-  f.service.enqueue(credentials.id, "7");
+  f.service.configure(currentRole(f.service, credentials.id), plan);
+  f.service.enqueue(currentRole(f.service, credentials.id), "7");
   await idle(f.service);
   const next = f.restart();
-  next.configure(credentials.id, { ...plan, spend: ["box-all"] });
+  next.configure(currentRole(next, credentials.id), {
+    ...plan,
+    spend: ["box-all"],
+  });
   f.role.items = { 2002: { quantity: 20 } };
-  next.enqueue(credentials.id, "7");
+  next.enqueue(currentRole(next, credentials.id), "7");
   await idle(next);
   assert.equal(f.count("item_openbox"), 1);
   assert.equal(next.status().runs[0].results[7].status, "skipped");
@@ -2711,7 +2777,7 @@ test("黑市购买响应丢失，跨重启不重复花费也不改买第二件",
     return reply;
   };
   await s.authorize(credentials);
-  s.configure(credentials.id, {
+  s.configure(currentRole(s, credentials.id), {
     ...defaults(),
     tasks: [],
     enabled: true,
@@ -2721,7 +2787,7 @@ test("黑市购买响应丢失，跨重启不重复花费也不改买第二件",
   await idle(s);
   assert.equal(f.count("store_buy"), 1);
   const next = f.restart();
-  next.enqueue(credentials.id, "12");
+  next.enqueue(currentRole(next, credentials.id), "12");
   await idle(next);
   assert.equal(f.count("store_buy"), 1);
 });
@@ -3270,12 +3336,15 @@ async function bossRecheck(t, task) {
   };
   f.raw.BossLoopConfig = { 1: { id: 1, monsters: [9905] } };
   await f.service.authorize(credentials);
-  f.service.configure(credentials.id, { ...defaults(true), tasks: [task] });
+  f.service.configure(currentRole(f.service, credentials.id), {
+    ...defaults(true),
+    tasks: [task],
+  });
   return {
     ...f,
     async run() {
       const s = f.restart();
-      s.enqueue(credentials.id, task);
+      s.enqueue(currentRole(s, credentials.id), task);
       await idle(s);
       return s.status().runs[0].results[task];
     },
@@ -3372,7 +3441,7 @@ test("21:40 只补缺失的免费礼包，重启后仍识别已确认回执和�
     return response;
   };
   await service.authorize({ ...credentials, startFree: true });
-  service.configure(credentials.id, {
+  service.configure(currentRole(service, credentials.id), {
     ...defaults(true),
     enabled: true,
     tasks: ["gift", "cards", "collection"],
@@ -3444,14 +3513,18 @@ test("盐杯按角色保存选项，活动同步与补领只读，后台只提�
     cupPick: 3,
   };
   assert.throws(
-    () => service.configure(credentials.id, { ...plan, cupPick: undefined }),
+    () =>
+      service.configure(currentRole(service, credentials.id), {
+        ...plan,
+        cupPick: undefined,
+      }),
     /无效/,
   );
-  service.configure(credentials.id, plan);
+  service.configure(currentRole(service, credentials.id), plan);
   const next = f.restart();
   assert.equal(next.status().roles[0].plan.cupPick, 3);
   for (const mode of ["events-sync", "overview-sync", "events", "rewards"]) {
-    next.enqueue(credentials.id, mode);
+    next.enqueue(currentRole(next, credentials.id), mode);
     await idle(next);
   }
   assert.equal(count("saltcup26_placebet"), 0);
@@ -3487,12 +3560,12 @@ test("深海灯神同一周重启和跨天不重发未确认场次，周一重�
     return response;
   };
   await service.authorize({ ...credentials, startFree: true });
-  service.configure(credentials.id, {
+  service.configure(currentRole(service, credentials.id), {
     ...defaults(true),
     enabled: true,
     tasks: ["deep-auto", "weekly-points"],
   });
-  service.enqueue(credentials.id, "weekly");
+  service.enqueue(currentRole(service, credentials.id), "weekly");
   await idle(service);
   assert.equal(count("fight_startgenie"), 0);
   f.advance(3 * 3600000);
@@ -3515,4 +3588,289 @@ test("深海灯神同一周重启和跨天不重发未确认场次，周一重�
   next.tick();
   await idle(next);
   assert.equal(count("fight_startgenie"), 2);
+});
+
+test("旧计划、旧操作和缺少版本的请求都不能恢复消费授权，撤销再绑定也不复用版本", async (t) => {
+  const { service: s, count, restart } = backend(t);
+  const { id } = credentials;
+  await s.authorize(credentials);
+  const first = currentRole(s, id);
+  const plan = { ...defaults(), tasks: ["2"], spend: ["box"] };
+  s.configure(first, plan);
+  const old = currentRole(s, id);
+  s.batchPlan(old, { boxes: "off" });
+  const free = currentRole(s, id);
+  assert.notEqual(old.revision, free.revision);
+  for (const invalid of [old, first, { id }, { ...free, gameId: "814" }]) {
+    assert.throws(
+      () => s.configure(invalid, { ...plan, tasks: ["2", "3"] }),
+      /重新核对/,
+    );
+    assert.throws(() => s.batchPlan(invalid, { boxes: "box" }), /重新核对/);
+    assert.throws(() => s.presence(invalid, true), /重新核对/);
+    assert.throws(() => s.revoke(invalid), /重新核对/);
+    assert.throws(() => s.enqueue(invalid, "all"), /重新核对/);
+  }
+  assert.deepEqual(s.status().roles[0].plan.spend, []);
+  s.batchPlan(free, { boxes: "box" });
+  assert.throws(() => s.enqueue(free, "all"), /重新核对/);
+  assert.equal(s.status().runs.length, 0);
+  const confirmed = currentRole(s, id);
+  const next = restart();
+  assert.deepEqual(currentRole(next, id), confirmed);
+  next.revoke(confirmed);
+  await next.authorize(credentials);
+  assert.throws(() => next.enqueue(confirmed, "all"), /重新核对/);
+  assert.equal(count("item_openbox"), 0);
+});
+
+test("托管批次在一个事务接收，拒绝项与已排队项在重启后均可核对", async (t) => {
+  const { service: s, restart } = managedGame(t);
+  await s.authorize(credentials);
+  await s.authorize({ ...credentials, id: "two", token: "second-test-token" });
+  const [a, b] = s.status().roles;
+  s.batchPlan(b, { boxes: "box" });
+  assert.throws(() => s.enqueueBatch({ roles: [a, a], mode: "sync" }), /重复/);
+  assert.equal(s.status().runs.length, 0);
+  const result = s.enqueueBatch({
+    roles: [a, b, { id: "removed" }],
+    mode: "sync",
+  });
+  assert.deepEqual(
+    result.results.map((x) => x.ok),
+    [true, false, false],
+  );
+  assert.match(result.results[1].error, /重新核对/);
+  assert.throws(() => s.hold(a.id, "tab-a"), /排队/);
+  await idle(s);
+  const after = restart().status();
+  assert.equal(after.runs.length, 1);
+  assert.equal(after.runs[0].id, a.id);
+  assert.equal(after.runs[0].batchId, result.batchId);
+  assert.equal(after.runs[0].n, result.results[0].n);
+  assert.deepEqual(after.batches[0].results, result.results);
+});
+
+test("只有原页面能交还，过期续租不夺回连接，回执未明时只读、跨重启等用户核实", async (t) => {
+  const { service: s, count, restart } = backend(t);
+  const { id } = credentials;
+  await s.authorize(credentials);
+  s.configure(currentRole(s, id), managedPlan);
+  s.hold(id, "tab-a");
+  assert.throws(() => s.hold(id, "tab-b"), /其他页面/);
+  assert.throws(() => s.release(id, "tab-b"), /其他页面/);
+  assert.equal(s.status().roles[0].held, true);
+  s.hold(id, "tab-a", true);
+  assert.equal(s.release(id, "tab-a", true).synced, true);
+  await idle(s);
+  assert.throws(() => s.hold(id, "tab-a", true), /已结束/);
+  const next = restart();
+  next.tick();
+  await idle(next);
+  assert.equal(next.status().roles[0].needsSync, true);
+  assert.equal(next.status().runs[0].mode, "overview-sync");
+  assert.throws(() => next.enqueue(currentRole(next, id), "all"), /请先同步/);
+  assert.equal(count("system_mysharecallback"), 0);
+  next.enqueue(currentRole(next, id), "overview-sync");
+  await idle(next);
+  assert.equal(next.status().roles[0].needsSync, false);
+  next.tick();
+  await idle(next);
+  assert.equal(count("system_mysharecallback"), 1);
+});
+test("接管页意外关闭，重启后到期先只读回查，再按原计划执行一次", async (t) => {
+  const { service: s, restart, count, advance } = backend(t);
+  const { id } = credentials;
+  await s.authorize(credentials);
+  s.configure(currentRole(s, id), managedPlan);
+  s.hold(id, "closed-tab");
+  advance(90000);
+  const next = restart();
+  const role = next.status().roles[0];
+  assert.equal(role.held, false);
+  assert.equal(role.needsSync, true);
+  assert.throws(() => next.enqueue(role, "all"), /请先同步/);
+  next.tick();
+  await idle(next);
+  assert.deepEqual(
+    next.status().runs.map((r) => r.mode),
+    ["overview-sync"],
+  );
+  assert.equal(next.status().roles[0].needsSync, false);
+  assert.equal(count("system_mysharecallback"), 0);
+  next.tick();
+  await idle(next);
+  assert.equal(count("system_mysharecallback"), 1);
+  next.tick();
+  await idle(next);
+  assert.equal(count("system_mysharecallback"), 1);
+});
+test("暂停角色接管过期不自行登录，主动核实失败后开启托管也不自动重试", async (t) => {
+  const { service: s, advance, count, role, restart } = backend(t);
+  const { id } = credentials;
+  await s.authorize(credentials);
+  s.hold(id, "closed-tab");
+  advance(90000);
+  const reads = count("role_getroleinfo");
+  s.tick();
+  await idle(s);
+  assert.equal(count("role_getroleinfo"), reads);
+  assert.equal(s.status().roles[0].needsSync, true);
+  role.dailyTask.dailyTime -= 86400;
+  s.enqueue(currentRole(s, id), "overview-sync");
+  await idle(s);
+  assert.equal(s.status().runs[0].status, "failed");
+  s.configure(currentRole(s, id), managedPlan);
+  role.dailyTask.dailyTime += 86400;
+  const next = restart();
+  next.tick();
+  await idle(next);
+  assert.equal(next.status().runs.length, 1);
+  assert.equal(next.status().roles[0].needsSync, true);
+  assert.equal(count("system_mysharecallback"), 0);
+});
+test("交还读取失败保留待同步，不发起原计划的写操作", async (t) => {
+  const { service: s, role, count } = backend(t);
+  await s.authorize(credentials);
+  const { id } = credentials;
+  s.configure(currentRole(s, id), managedPlan);
+  s.hold(id, "active");
+  role.dailyTask.dailyTime -= 86400;
+  s.release(id, "active");
+  await idle(s);
+  assert.equal(s.status().roles[0].needsSync, true);
+  assert.equal(s.status().runs[0].status, "failed");
+  s.tick();
+  await idle(s);
+  assert.equal(count("system_mysharecallback"), 0);
+});
+test("营地交还只补基础次数缺口，单次执行不会扩大已保存的托管授权", async (t) => {
+  for (const wins of [3, 2]) {
+    const f = contestFixture();
+    const service = createScheduler({
+      path: ":memory:",
+      key: Buffer.alloc(32, 8),
+      now: () => f.day * 1000 + 12 * 3600000,
+      configuration: async () => ({ raw: f.raw }),
+      sleep,
+      transport: async () => f.session,
+    });
+    t.after(() => service.close());
+    await service.authorize(credentials);
+    const { id } = credentials;
+    service.configure(currentRole(service, id), {
+      ...f.plan,
+      enabled: true,
+      tasks: ["camp-attack"],
+    });
+    service.hold(id, "current");
+    Object.assign(f.record, { attackCnt: 9, aSuccessCnt: wins });
+    service.release(id, "current");
+    await idle(service);
+    assert.equal(f.count("club_attack"), 0);
+    assert.equal(service.status().roles[0].needsSync, false);
+    service.tick();
+    await idle(service);
+    assert.equal(f.count("club_attack"), wins === 3 ? 0 : 1);
+    const saved = { ...f.plan, tasks: ["2"], enabled: false };
+    service.configure(currentRole(service, id), saved);
+    const frozen = currentRole(service, id);
+    assert.throws(() => service.enqueue(frozen, "camp-attack"), /先授权/);
+    assert.throws(() => service.enqueue(frozen, "all", true), /临时授权/);
+    Object.assign(f.record, { attackCnt: 9, aSuccessCnt: 2 });
+    const previous = f.count("club_attack");
+    service.enqueue(frozen, "camp-attack", true);
+    await idle(service);
+    assert.equal(f.count("club_attack"), previous + 1);
+    assert.equal(f.count("club_taskclaim"), 0);
+    assert.equal(service.status().roles[0].connection.state, "paused");
+    assert.deepEqual(service.status().roles[0].plan, saved);
+    assert.deepEqual(currentRole(service, id), frozen);
+  }
+});
+
+test("排程配置失败有独立提示，下一轮成功后清除；管理员停用阻止旧计划", async (t) => {
+  const f = fixture();
+  let now = morning;
+  let unavailable = true;
+  const service = createScheduler({
+    path: ":memory:",
+    key: Buffer.alloc(32, 8),
+    now: () => now,
+    configuration: async () => {
+      if (unavailable) throw new Error("private");
+      return { raw: f.raw };
+    },
+    sleep,
+    transport: async () => f.session,
+  });
+  t.after(() => service.close());
+  await service.authorize(credentials);
+  service.configure(currentRole(service, credentials.id), managedPlan);
+  service.tick();
+  await idle(service);
+  await setImmediate();
+  const before = service.status().roles[0];
+  assert.match(before.scheduleError, /排程配置/);
+  assert.equal(f.count("system_mysharecallback"), 0);
+  now += 60000;
+  unavailable = false;
+  service.tick();
+  await setImmediate();
+  await idle(service);
+  assert.equal(service.status().roles[0].scheduleError, undefined);
+  service.suspendAll();
+  const paused = service.status().roles[0];
+  assert.equal(paused.plan.enabled, false);
+  assert.equal(paused.plan.keepOnline, false);
+  assert.equal(paused.connection.state, "paused");
+  assert.throws(() => service.configure(before, managedPlan), /重新核对/);
+});
+test("已授权自动续期的暂停角色只在主动同步时换证，核验后保持暂停", async (t) => {
+  const f = fixture();
+  let expired = false;
+  let exchanges = 0;
+  const s = createScheduler({
+    path: ":memory:",
+    key: Buffer.alloc(32, 16),
+    now: () => morning,
+    configuration: async () => ({ raw: f.raw }),
+    sleep,
+    transport: async (token) => {
+      if (expired && token === credentials.token)
+        throw new ConnectionError(expiredLogin);
+      return f.session;
+    },
+    exchange: async () => {
+      exchanges++;
+      return { roleToken: "renewed-fixture" };
+    },
+  });
+  t.after(() => s.close());
+  const { id } = credentials;
+  await s.authorize(credentials);
+  s.renewal(id, {
+    gameId: "813",
+    enabled: true,
+    bin: Buffer.from("synthetic").toString("base64"),
+  });
+  expired = true;
+  s.enqueue(currentRole(s, id), "sync");
+  await idle(s);
+  assert.equal(s.status().roles[0].renewal.pending, true);
+  s.tick();
+  await setImmediate();
+  assert.equal(exchanges, 0);
+  s.enqueue(currentRole(s, id), "overview-sync");
+  await idle(s);
+  const { roles, runs } = s.status();
+  assert.equal(exchanges, 1);
+  assert.equal(roles[0].renewal.pending, false);
+  assert.equal(roles[0].renewal.lastAt, morning);
+  assert.equal(roles[0].connection.state, "paused");
+  assert.equal(roles[0].plan.keepOnline, false);
+  assert.equal(roles[0].plan.enabled, false);
+  assert.equal(runs[0].mode, "overview-sync");
+  assert.ok(roles[0].view);
+  assert.equal(f.count("item_openbox"), 0);
 });

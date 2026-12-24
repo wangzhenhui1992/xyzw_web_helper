@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as blackMarketConfig from "../src/utils/batch/blackMarketConfig.js";
 import * as connect from "../src/utils/batch/connectTask.js";
+import { createTasksLegacy } from "../src/utils/batch/tasksLegacy.js";
 import { loadModule } from "./helpers/loadModule.js";
 
 const batch = (file) =>
@@ -56,7 +58,7 @@ async function fixture(roles) {
     batch("tasksStore"),
     {
       ...dependencies,
-      "./blackMarketConfig": {},
+      "./blackMarketConfig.js": blackMarketConfig,
     },
     { console: { error() {} } },
   );
@@ -134,4 +136,80 @@ test("角色核对中切换连接，不可用旧快照初始化新会话", async
   await f.tasks.climbTower();
   assert.deepEqual(f.calls, [["a", "role_getroleinfo"]]);
   assert.ok(f.logs.some((text) => /会话|连接.*变化/.test(text)));
+});
+
+test("赠送已发出但未收到响应时不再重试或提示成功", async () => {
+  const f = await fixture({
+    a: { levelId: 9001, level: 6000, items: { 37007: { quantity: 20 } } },
+  });
+  Object.assign(f.deps, {
+    recipientIdInput: { value: 123 },
+    recipientInfo: { value: { roleId: 123 } },
+    securityPassword: { value: "fixture" },
+    giftQuantity: { value: 1 },
+    delayConfig: { long: 0 },
+  });
+  const send = f.deps.tokenStore.sendMessageWithPromise;
+  f.deps.tokenStore.sendMessageWithPromise = async (id, cmd) => {
+    const result = await send(id, cmd);
+    if (cmd === "role_commitpassword")
+      return { role: { statistics: { "que:wh:tm": 1 } } };
+    if (cmd === "legacy_sendgift") throw new Error("timeout");
+    return result;
+  };
+  await createTasksLegacy(f.deps).batchLegacyGiftSendEnhanced();
+  assert.equal(
+    f.calls.filter(([, cmd]) => cmd === "legacy_sendgift").length,
+    1,
+  );
+  assert.equal(f.deps.tokenStatus.value.a, "pending");
+  assert.ok(f.logs.some((text) => /未重复发送/.test(text)));
+});
+
+test("黑市采购清单为空或次数超出确认范围时不提交购买", async () => {
+  const f = await fixture({ a: { levelId: 9001, level: 6000 } });
+  const send = f.deps.tokenStore.sendMessageWithPromise;
+  for (const config of [
+    { purchaseCnt: 1, purchaseItemList: [] },
+    { purchaseCnt: 16, purchaseItemList: [{ itemId: 2002 }] },
+  ]) {
+    f.deps.tokenStore.sendMessageWithPromise = async (id, cmd) => {
+      const result = await send(id, cmd);
+      return cmd === "store_getpurchase" ? config : result;
+    };
+    await f.tasks.store_purchase();
+    assert.equal(f.deps.tokenStatus.value.a, "failed");
+    assert.equal(
+      f.calls.some(([, cmd]) => cmd === "store_purchase"),
+      false,
+    );
+    assert.ok(f.calls.some(([, cmd]) => cmd === "store_getpurchase"));
+  }
+});
+
+test("扫荡券未按本次请求扣减时立即停止并保留待核实", async () => {
+  const f = await fixture({
+    a: {
+      levelId: 9001,
+      level: 6000,
+      items: { 1021: { quantity: 40 } },
+      genie: { 1: 1 },
+    },
+  });
+  const { createTasksItem } = await loadModule(batch("tasksItem"), {
+    "./connectTask.js": connect,
+    "@/tasks/cycles": {},
+    "@/utils/HeroList": { HERO_DICT: {} },
+    "@/utils/periodicTaskConfig": {},
+  });
+  const send = f.deps.tokenStore.sendMessageWithPromise;
+  f.deps.tokenStore.sendMessageWithPromise = async (id, cmd) => {
+    const result = await send(id, cmd);
+    return cmd === "genie_sweep"
+      ? { role: { items: { 1021: { quantity: 40 } } } }
+      : result;
+  };
+  await createTasksItem(f.deps).batchGenieSweep();
+  assert.equal(f.calls.filter(([, cmd]) => cmd === "genie_sweep").length, 1);
+  assert.equal(f.deps.tokenStatus.value.a, "pending");
 });

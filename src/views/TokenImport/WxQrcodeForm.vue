@@ -104,10 +104,18 @@
         server-column-title="区服ID"
         max-height="50vh"
         @add="addSelectedRole"
-        @download="handleDownload"
+        @download="
+          (role) => confirmCredentialExport(dialog, () => handleDownload(role))
+        "
       />
 
       <div v-if="roleList.length" class="enrollment">
+        <strong
+          >已选 {{ roleList.length }} 个角色 ·
+          {{
+            Object.keys(failures).length ? "资料已保存，托管待确认" : "尚未保存"
+          }}</strong
+        >
         <p v-if="loginAvailable && session">
           勾选后该角色全天在线，后台按各玩法的开放时间自动做免费任务并领奖。
           默认不消耗库存，不参加营地挑战或竞猜。
@@ -126,6 +134,13 @@
             :disabled="isImporting"
             @click="removeRole(roleIndex)"
             >移除</NButton
+          >
+          <small
+            v-if="
+              tokenStore.gameTokens.some((r) => r.id === role.id) &&
+              !failures[role.id]
+            "
+            >已存在，保存时更新工作台凭据。</small
           >
           <small v-if="alreadyHosted(role)"
             >已托管，保留原计划。请在托管计划中更新凭据。</small
@@ -192,10 +207,12 @@ import {
   NFormItem,
   NIcon,
   NInput,
+  useDialog,
   useMessage,
 } from "naive-ui";
 import { inject, onUnmounted, reactive, ref, watch } from "vue";
 import { useCredentialImport } from "@/persistence/importCredentials";
+import { confirmCredentialExport } from "@/persistence/importDialogs";
 import { databasePage } from "@/persistence/store";
 import { useTokenStore } from "@/stores/tokenStore";
 import {
@@ -214,10 +231,11 @@ import {
 import { g_utils } from "@/utils/bonProtocol";
 import { ScanError, scanGame } from "@/utils/qrLogin";
 import { getServerList, getTokenId, transformToken } from "@/utils/token";
+
 import { isQrMethod } from "@/utils/tokenImport";
 // TokenImport keys the component by channel. All scan data is local to that instance.
 const { method = "wxQrcode" } = defineProps<{ method?: ScanMethod }>();
-const emit = defineEmits(["cancel", "ok"]);
+const emit = defineEmits(["cancel", "ok", "staged", "saving"]);
 const douyin = method === "dyQrcode";
 const title = {
   wxQrcode: "微信扫码登录",
@@ -226,7 +244,7 @@ const title = {
 }[method];
 const tokenStore = useTokenStore();
 const { stageBin, commitRoles } = useCredentialImport();
-
+const dialog = useDialog();
 const message = useMessage();
 const isImporting = ref(false);
 const isAdding = ref(false);
@@ -394,7 +412,7 @@ const addSelectedRole = async (roleInfo: any) => {
       ...(useComb ? { combUser: currentCombUser.value } : {}),
     });
 
-    message.success(`已添加角色: ${finalName}`);
+    message.success(`已选中，尚未保存 · ${finalName}`);
   } catch {
     if (!scan.signal.aborted)
       message.error("未能取得该角色的游戏凭据，请重新扫码");
@@ -506,6 +524,9 @@ async function generateQRCode() {
   }
 }
 
+const savedIds = new Set<string>();
+const savedRows = new WeakSet<object>();
+const hostedIds = new Set<string>();
 const handleImport = async () => {
   if (isImporting.value || isAdding.value || !session.value) return;
   if (!roleList.value.length) return message.warning("请先选择要导入的角色");
@@ -516,9 +537,14 @@ const handleImport = async () => {
   const batch = [...roleList.value];
   try {
     try {
-      await commitRoles(batch);
-    } catch {
-      return message.error("角色未保存，未开启托管。请检查数据库连接后重试");
+      const pending = batch.filter((r) => !savedRows.has(r));
+      if (pending.length)
+        for (const id of await commitRoles(pending)) savedIds.add(id);
+      for (const r of pending) savedRows.add(r);
+    } catch (e: any) {
+      return message.error(
+        e.message || "角色未保存，未开启托管。请检查数据库连接后重试",
+      );
     }
     for (const role of batch) {
       if (!session.value || !active || active.signal.aborted) return;
@@ -527,6 +553,7 @@ const handleImport = async () => {
         if (alreadyHosted(role)) throw new Error("已托管，请在计划中更新凭据");
         if (!role.roleId) throw new Error("缺少角色 ID，请重新扫码");
         await authorizeRole(tokenStore, role, true);
+        hostedIds.add(role.id);
         hosted++;
       } catch (error) {
         failures.value[role.id] =
@@ -544,16 +571,17 @@ const handleImport = async () => {
       );
       return;
     }
-    message.success(
-      hosted
-        ? `已导入 ${batch.length} 个角色，${hosted} 个已开启免费托管`
-        : "Token添加成功",
-    );
-    if (!roleList.value.length) emit("ok");
+    if (!roleList.value.length) emit("ok", [...savedIds], [...hostedIds]);
   } finally {
     isImporting.value = false;
   }
 };
+watch(
+  () => roleList.value.length,
+  (n) => emit("staged", n),
+  { flush: "sync" },
+);
+watch(isImporting, (value) => emit("saving", value), { flush: "sync" });
 </script>
 
 <style scoped lang="scss">

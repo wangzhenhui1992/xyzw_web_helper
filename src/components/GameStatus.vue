@@ -213,10 +213,14 @@
       v-if="activeSection === 'campChallengeGroup' && !locks['camp-attack']"
     >
       <CampAutomationPanel
+        @snapshot="applyCampSnapshot"
         :key="tokenStore.selectedToken?.id"
         :token-id="tokenStore.selectedToken?.id"
       />
-      <CampChallenge />
+      <CampChallenge
+        :key="`board-${tokenStore.selectedToken?.id}`"
+        ref="campBoard"
+      />
     </div>
 
     <!-- 盐场分组（包含盐场、周战绩、月战绩） -->
@@ -407,9 +411,10 @@
 
 <script setup>
 import { useMessage } from "naive-ui";
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, inject, onMounted, onUnmounted, ref, watch } from "vue";
 import { appStorage } from "@/persistence/store";
 import { useTokenStore } from "@/stores/tokenStore";
+import { taskSections } from "@/tasks/foreground";
 import { taskLocks } from "@/tasks/unlocks.js";
 
 import ApexChallenge from "./Apex/ApexChallenge.vue";
@@ -460,7 +465,34 @@ const legionMatch = ref({
 
 // 响应式数据
 
+const route = useRoute();
+const { sectionByRole } = inject("automation");
+const campBoard = ref(null);
+function applyCampSnapshot(id, response) {
+  campBoard.value?.applySnapshot(id, response);
+}
 const activeSection = ref("daily");
+// Explicit task navigation wins over this role's most recently used tool.
+watch(
+  () => tokenStore.selectedToken?.id,
+  (id) => {
+    if (!id) return;
+    const requested =
+      route.query.role === id && typeof route.query.task === "string"
+        ? route.query.task
+        : null;
+    activeSection.value = requested
+      ? Object.hasOwn(taskSections, requested)
+        ? taskSections[requested]
+        : "daily"
+      : (sectionByRole.get(id) ?? "daily");
+  },
+  { immediate: true },
+);
+watch(activeSection, (section) => {
+  if (tokenStore.selectedToken)
+    sectionByRole.set(tokenStore.selectedToken.id, section);
+});
 const saltFieldSubTab = ref("warrank");
 const peachSubTab = ref("peach");
 const rankSubTab = ref("serverrank");

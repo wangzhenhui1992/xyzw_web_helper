@@ -119,6 +119,7 @@ test("周期奖励实际周常入口仅执行选中账号，显示回读确认�
     await expect(page.getByRole("button", { name, exact: true })).toBeEnabled();
   }
   await page.getByRole("button", { name: "领取周常奖励", exact: true }).click();
+  await page.getByRole("button", { name: "确认执行", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "检查月度进度", exact: true }),
   ).toBeDisabled();

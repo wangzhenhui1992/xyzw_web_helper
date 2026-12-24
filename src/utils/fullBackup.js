@@ -7,6 +7,7 @@ import {
   stores,
   validRecord,
 } from "../tasks/workspaceSchema.js";
+import { pruneRoleReferences, validateRole } from "./tokenImport.js";
 const BACKUP_APP = "xyzw-web-helper";
 const BACKUP_KIND = "xyzw-full-backup";
 const BACKUP_VERSION = 1;
@@ -130,6 +131,9 @@ export function snapshotFromBackup(data) {
     for (const record of items)
       add(store.prefix + record?.[store.field], JSON.stringify(record));
   }
+  if (records.has("gameTokens"))
+    for (const role of JSON.parse(records.get("gameTokens")))
+      validateRole(role);
   return records;
 }
 
@@ -169,11 +173,21 @@ export async function restoreFullBackup(data, mode = "merge") {
   const records = snapshotFromBackup(data);
   if (!records.size) throw new Error("没有可导入的助手数据");
   const target = mode === "replace" ? new Map() : snapshot();
+  const existingIds = new Set(
+    JSON.parse(target.get("gameTokens") ?? "[]").map((r) => r.id),
+  );
   const stats = { localStorageKeys: 0, indexedDB: {} };
   const now = new Date().toISOString();
   for (const [key, raw] of records) {
     const store = recordStore(key);
+    if (key.startsWith("bin:") && existingIds.has(key.slice(4))) continue;
     let value = raw;
+    if (key === "scheduledTasks")
+      value = JSON.stringify(
+        JSON.parse(raw).map((task) => ({ ...task, enabled: false })),
+      );
+    if (key.startsWith("daily-settings:"))
+      value = JSON.stringify({ ...JSON.parse(raw), costsReviewed: false });
     if (key === "gameTokens")
       value = JSON.stringify(
         JSON.parse(raw).map((role) => ({ ...role, lastUsed: now })),
@@ -188,6 +202,10 @@ export async function restoreFullBackup(data, mode = "merge") {
       stats.indexedDB[name] = (stats.indexedDB[name] ?? 0) + 1;
     } else stats.localStorageKeys++;
   }
+  pruneRoleReferences(
+    target,
+    new Set(JSON.parse(target.get("gameTokens") ?? "[]").map((r) => r.id)),
+  );
   await replaceSnapshot(target);
   return stats;
 }

@@ -1,5 +1,6 @@
 const configsByVersion = new Map();
 const activeTokenRuns = new Set();
+export const isDailyTaskActive = (tokenId) => activeTokenRuns.has(tokenId);
 
 // The official HangUpInviteDialog exposes four help slots, independently of daily tasks.
 const HANG_UP_HELP_SLOTS = 4;

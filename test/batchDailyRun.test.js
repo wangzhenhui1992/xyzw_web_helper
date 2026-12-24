@@ -7,6 +7,14 @@ import {
   defaultSettings,
   defaultTemplate,
 } from "../src/utils/batch/constants.js";
+import {
+  checkActionLimits,
+  dailyCosts,
+  enqueueRole,
+  freeSettings,
+  reviewedSettings,
+  selectedRoleIds,
+} from "../src/utils/batch/runScope.js";
 import { CAMP_DEFAULTS } from "../src/utils/campChallenge.js";
 
 const component = await readFile(
@@ -58,6 +66,7 @@ function fixture({
     isRunning: { value: false },
     shouldStop: { value: false },
     currentRunningTokenId: { value: null },
+    loadSettings: () => ({}),
     connectionQueue: { active: 1 },
     batchSettings: {
       maxActive: 2,
@@ -97,7 +106,7 @@ function fixture({
   };
   vm.createContext(context);
   vm.runInContext(
-    `${declarations}\nglobalThis.api = { startBatch, waitForConnectionSlot, ensureConnection };`,
+    `${declarations}\nglobalThis.api = { startBatch: () => startBatch({...globalThis, ensureConnection, releaseConnectionSlot}), waitForConnectionSlot, ensureConnection };`,
     context,
   );
   return { context, state, logs, ...context.api };
@@ -178,6 +187,7 @@ test("legacy and new batch templates preserve per-account camp selections", () =
   ]);
   const context = vm.createContext({
     defaultSettings,
+    reviewedSettings,
     defaultTemplate,
     CAMP_DEFAULTS,
     appStorage: {
@@ -231,4 +241,74 @@ test("legacy and new batch templates preserve per-account camp selections", () =
   vm.runInContext("openEditTemplateModal(loadTaskTemplates()[0])", context);
   for (const [key, value] of Object.entries(CAMP_DEFAULTS))
     assert.equal(context.currentTemplate[key], value);
+});
+
+test("reject stale automatic spending defaults and keep deliberate consent off for one free run", () => {
+  const previous = {
+    openBox: true,
+    payRecruit: true,
+    blackMarketPurchase: true,
+    bossTimes: 4,
+    apexVoteEnable: true,
+  };
+  const old = reviewedSettings(previous);
+  assert.equal(old.openBox, false);
+  assert.equal(old.payRecruit, false);
+  assert.equal(old.blackMarketPurchase, false);
+  const approved = reviewedSettings({ ...previous, costsReviewed: true });
+  assert.equal(dailyCosts(approved).length, 5);
+  assert.deepEqual(dailyCosts(freeSettings(approved)), []);
+  assert.equal(approved.openBox, true);
+  assert.equal(approved.bossTimes, 4);
+  assert.equal(approved.apexVoteEnable, true);
+  assert.deepEqual(
+    selectedRoleIds(["a", "a", "removed"], [{ id: "a" }, { id: "b" }]),
+    ["a"],
+  );
+  assert.deepEqual(selectedRoleIds("b", [{ id: "a" }, { id: "b" }]), ["b"]);
+});
+
+test("a rejected job releases the same role's queue without blocking another role", async () => {
+  const events = [];
+  let release;
+  const wait = new Promise((resolve) => {
+    release = resolve;
+  });
+  const first = enqueueRole("a", async () => {
+    events.push("a1");
+    await wait;
+    throw new Error("interrupt");
+  });
+  const second = enqueueRole("a", () => {
+    events.push("a2");
+  });
+  await enqueueRole("b", () => {
+    events.push("b1");
+  });
+  assert.deepEqual(events, ["a1", "b1"]);
+  release();
+  await assert.rejects(first, /interrupt/);
+  await second;
+  assert.deepEqual(events, ["a1", "b1", "a2"]);
+});
+
+test("批量计划不接受清空的数量、无效道具或超出客户端上限的参数", () => {
+  const batch = { boxCount: 20, defaultBoxType: 2001 };
+  assert.doesNotThrow(() => checkActionLimits(["batchOpenBox"], batch));
+  assert.throws(
+    () => checkActionLimits(["batchOpenBox"], batch, { count: null }),
+    /数量/,
+  );
+  assert.throws(
+    () => checkActionLimits(["batchOpenBox"], { ...batch, defaultBoxType: 0 }),
+    /宝箱/,
+  );
+  assert.throws(
+    () => checkActionLimits(["batchFish"], { fishCount: 10010 }),
+    /数量/,
+  );
+  assert.throws(
+    () => checkActionLimits(["batchOpenBoxByPoints"], { targetBoxPoints: 0 }),
+    /积分/,
+  );
 });

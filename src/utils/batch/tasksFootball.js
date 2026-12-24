@@ -134,11 +134,11 @@ export function createTasksFootball(deps) {
           await new Promise((r) => setTimeout(r, 500));
         }
 
-        tokenStatus.value[tokenId] = "completed";
+        tokenStatus.value[tokenId] = failCount ? "pending" : "completed";
         addLog({
           time: new Date().toLocaleTimeString(),
           message: `=== ${token.name} 竞猜完成: 成功${successCount} 失败${failCount} ===`,
-          type: "success",
+          type: failCount ? "warning" : "success",
         });
       } catch (error) {
         console.error(error);

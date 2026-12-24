@@ -85,7 +85,15 @@ export function canRunCycle(row, id) {
 }
 
 const unresolved = ["deferred", "sent", "failed"];
-const confirmed = ["completed", "checked"];
+function confirmed(id, item, issue) {
+  // A fresh personal camp count verifies the previous attempt even below the cap.
+  return (
+    ["completed", "checked"].includes(item.status) ||
+    (id === "camp-attack" &&
+      issue?.status === "deferred" &&
+      item.status === "available")
+  );
+}
 // Today's older runs have no structured count. Only use their explicit
 // confirmations, never a reservation or an exhausted assistant budget.
 function bossBattles(id, item, previous) {
@@ -150,7 +158,7 @@ export function taskReview({ history, view, weekView, locks, busy }, now) {
         )
           issues[id] = latest[id];
         affected = true;
-      } else if (confirmed.includes(item.status)) delete issues[id];
+      } else if (confirmed(id, item, issues[id])) delete issues[id];
     }
     // Connection and initial read errors can occur before the first step.
     const mode = run.mode || "all";
@@ -207,7 +215,7 @@ export function taskReview({ history, view, weekView, locks, busy }, now) {
     passes[id] = item;
     if (item.at < latest[owner]?.at) continue;
     if (unresolved.includes(item.status)) issues[owner] ??= item;
-    else if (confirmed.includes(item.status)) delete issues[id];
+    else if (confirmed(id, item, issues[id])) delete issues[id];
   }
   for (const [id, item] of Object.entries(issues)) {
     if (locks[id]) {

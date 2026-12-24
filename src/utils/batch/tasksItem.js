@@ -660,13 +660,13 @@ export function createTasksItem(deps) {
           type: "info",
         });
 
-        if (sweepTicketCount <= 0) {
+        if (!Number.isSafeInteger(sweepTicketCount) || sweepTicketCount <= 0) {
           addLog({
             time: new Date().toLocaleTimeString(),
             message: `${token.name} 扫荡券不足，停止扫荡`,
             type: "warning",
           });
-          tokenStatus.value[tokenId] = "completed";
+          tokenStatus.value[tokenId] = "skipped";
           return;
         }
 
@@ -695,7 +695,7 @@ export function createTasksItem(deps) {
             message: `${token.name} 未找到可扫荡的灯神关卡`,
             type: "warning",
           });
-          tokenStatus.value[tokenId] = "completed";
+          tokenStatus.value[tokenId] = "skipped";
           return;
         }
 
@@ -729,19 +729,22 @@ export function createTasksItem(deps) {
               5000,
             );
 
-            const ok = res && (res.role || res.role.items);
-
-            if (ok) {
+            const remaining = res?.role?.items?.[1021]?.quantity;
+            if (
+              Number.isSafeInteger(remaining) &&
+              remaining >= 0 &&
+              remaining === remainingTickets - sweepCnt
+            ) {
               addLog({
                 time: new Date().toLocaleTimeString(),
                 message: `${token.name} 扫荡成功 ${sweepCnt} 次`,
                 type: "success",
               });
-              remainingTickets = res.role.items?.[1021]?.quantity || 0;
+              remainingTickets = remaining;
             } else {
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `${token.name} 扫荡失败: ${res.hint || "未知错误"}`,
+                message: `${token.name} 未能核实扫荡券扣减，已停止，请检查库存`,
                 type: "error",
               });
               break; // 失败则停止
@@ -758,6 +761,11 @@ export function createTasksItem(deps) {
           if (remainingTickets > 0) {
             await new Promise((r) => setTimeout(r, delayConfig.action));
           }
+        }
+
+        if (remainingTickets > 0) {
+          tokenStatus.value[tokenId] = shouldStop.value ? "stopped" : "pending";
+          return;
         }
 
         // 刷新信息

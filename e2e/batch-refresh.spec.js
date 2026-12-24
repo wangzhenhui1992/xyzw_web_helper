@@ -44,6 +44,7 @@ test("到期提醒保留设置弹窗，推迟后仅在任务结束并确认时�
 
   await page.locator(".token-row").first().getByRole("checkbox").check();
   await page.getByRole("button", { name: "开始执行", exact: true }).click();
+  await page.getByRole("button", { name: "确认执行", exact: true }).click();
   await expect
     .poll(() => page.evaluate(() => typeof window.__finishBatchRequest))
     .toBe("function");

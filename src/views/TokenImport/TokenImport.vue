@@ -22,10 +22,32 @@
         {{ rateLimitMessage }}
       </NAlert>
 
+      <section
+        v-if="renewTarget"
+        ref="renewBanner"
+        class="today-ui saved-roles"
+        tabindex="-1"
+      >
+        <strong
+          >重新验证 · {{ renewTarget.name }} · {{ renewTarget.server }}</strong
+        >
+        <div>
+          请使用原登录方式，核对相同区服和角色。保存后还需在托管计划中更新凭据，并确认是否恢复计划和常驻。
+        </div>
+        <div class="tools">
+          <button class="btn primary" @click="startRenewal">
+            {{ renewLabel }}
+          </button>
+          <button class="btn" @click="showPlan(renewTarget.id)">
+            核对凭据及计划
+          </button>
+        </div>
+      </section>
       <!-- Token导入区域 -->
       <a-modal
         class="token-import-modal"
-        v-model:visible="showImportForm"
+        :visible="showImportForm"
+        @cancel="requestImportChange()"
         width="min(52rem, calc(100vw - 24px))"
         :footer="false"
         :default-visible="!tokenStore.hasTokens"
@@ -35,13 +57,19 @@
             <NIcon>
               <Add />
             </NIcon>
-            添加游戏Token
+            添加角色
           </h2>
         </template>
         <div class="card-header">
-          <!-- 导入方式选择 -->
+          <p v-if="renewing">
+            请重新选择 {{ renewing.name }} ·
+            {{ renewing.server }}，仅更新该角色。
+          </p>
+          <p v-else>平时从哪里登录？</p>
           <n-radio-group
-            v-model:value="importMethod"
+            :value="importMethod"
+            :disabled="!!renewing || submitting"
+            @update:value="requestImportChange"
             class="import-method-tabs"
             size="small"
           >
@@ -49,6 +77,15 @@
             <n-radio-button value="dyWxQrcode"> 抖音版·微信扫 </n-radio-button>
             <n-radio-button value="dyQrcode"> 抖音 App 扫码 </n-radio-button>
             <n-radio-button value="mobile"> 手机号验证码 </n-radio-button>
+          </n-radio-group>
+          <p class="advanced">已有 Token 或登录文件</p>
+          <n-radio-group
+            :value="importMethod"
+            :disabled="!!renewing || submitting"
+            @update:value="requestImportChange"
+            class="import-method-tabs"
+            size="small"
+          >
             <n-radio-button value="manual"> 手动输入 </n-radio-button>
             <n-radio-button value="url"> URL获取 </n-radio-button>
             <n-radio-button value="bin"> BIN多角色获取 </n-radio-button>
@@ -56,7 +93,7 @@
           </n-radio-group>
         </div>
 
-        <div class="config-import-bar">
+        <div v-if="!renewing" class="config-import-bar">
           <span class="config-import-tip">
             {{
               databasePage
@@ -79,42 +116,77 @@
             </n-button>
           </n-upload>
         </div>
-        <div class="card-body">
+        <div v-if="showImportForm" class="card-body">
           <ManualTokenForm
-            @cancel="() => (showImportForm = false)"
-            @ok="() => (showImportForm = false)"
+            @cancel="requestImportChange()"
+            @ok="showImportResult"
+            @staged="staged = $event"
+            @saving="submitting = $event"
             v-if="importMethod === 'manual'"
           />
           <UrlTokenForm
-            @cancel="() => (showImportForm = false)"
-            @ok="() => (showImportForm = false)"
+            @cancel="requestImportChange()"
+            @ok="showImportResult"
+            @staged="staged = $event"
+            @saving="submitting = $event"
             v-if="importMethod === 'url'"
           />
           <WxQrcodeForm
-            v-if="showImportForm && isQrMethod(importMethod)"
+            v-if="isQrMethod(importMethod)"
             :key="importMethod"
             :method="importMethod"
-            @cancel="showImportForm = false"
-            @ok="showImportForm = false"
+            @cancel="requestImportChange()"
+            @ok="showImportResult"
+            @staged="staged = $event"
+            @saving="submitting = $event"
           />
           <MobileTokenForm
-            @cancel="() => (showImportForm = false)"
-            @ok="() => (showImportForm = false)"
+            @cancel="requestImportChange()"
+            @ok="showImportResult"
+            @staged="staged = $event"
+            @saving="submitting = $event"
             v-if="importMethod === 'mobile'"
           />
           <BinTokenForm
-            @cancel="() => (showImportForm = false)"
-            @ok="() => (showImportForm = false)"
+            @cancel="requestImportChange()"
+            @ok="showImportResult"
+            @staged="staged = $event"
+            @saving="submitting = $event"
             v-if="importMethod === 'bin'"
           />
           <SingleBinTokenForm
-            @cancel="() => (showImportForm = false)"
-            @ok="() => (showImportForm = false)"
+            @cancel="requestImportChange()"
+            @ok="showImportResult"
+            @staged="staged = $event"
+            @saving="submitting = $event"
             v-if="importMethod === 'singlebin'"
           />
         </div>
       </a-modal>
 
+      <section
+        v-if="savedRoles.length"
+        class="today-ui saved-roles"
+        aria-live="polite"
+        aria-label="角色保存结果"
+      >
+        <strong
+          >{{ databasePage ? "已保存" : "临时添加" }}
+          {{ savedRoles.length }} 个角色 ·
+          {{
+            databasePage ? "同步只查询进度，不执行任务" : "静态预览，刷新后失效"
+          }}</strong
+        >
+        <div v-for="role of savedRoles" :key="role.id">
+          {{ role.name }} · {{ role.server }} · {{ planSummary(role) }}
+        </div>
+        <div class="tools">
+          <button class="btn primary" @click="syncSaved">
+            同步这 {{ savedRoles.length }} 个角色
+          </button>
+          <button class="text-btn" @click="savedIds = []">收起</button>
+        </div>
+      </section>
       <!-- Token列表 -->
       <div v-if="tokenStore.hasTokens" class="tokens-section">
         <div class="section-header">
@@ -227,7 +299,11 @@
               添加Token
             </n-button>
 
-            <n-dropdown :options="bulkOptions" @select="handleBulkAction">
+            <n-dropdown
+              trigger="click"
+              :options="bulkOptions"
+              @select="handleBulkAction"
+            >
               <n-button>
                 <template #icon>
                   <NIcon>
@@ -240,7 +316,15 @@
           </div>
         </div>
 
-        <OnlineControls :ids="tokenStore.gameTokens.map((t) => t.id)" />
+        <OnlineControls
+          :scoped="!!selectedMultiGameTokens.length"
+          :ids="
+            (selectedMultiGameTokens.length
+              ? selectedMultiGameTokens
+              : tokenStore.gameTokens
+            ).map((t) => t.id)
+          "
+        />
         <div class="tokens-grid" v-if="viewMode === 'card'">
           <a-card
             v-for="(gameToken, tokenIndex) in sortedTokens"
@@ -253,7 +337,6 @@
             :class="{
               active: selectedTokenId === gameToken.id,
             }"
-            @click="selectToken(gameToken)"
           >
             <template #title>
               <a-space class="token-name" align="center">
@@ -303,7 +386,7 @@
                 :options="getTokenActions(gameToken)"
                 @select="(key) => handleTokenAction(key, gameToken)"
               >
-                <n-button text>
+                <n-button text :aria-label="`管理 ${gameToken.name}`">
                   <template #icon>
                     <NIcon>
                       <EllipsisHorizontal />
@@ -414,19 +497,20 @@
               </div>
             </template>
             <template #actions>
+              <n-button @click.stop="showPlan(gameToken.id)">托管计划</n-button>
               <n-button
                 type="primary"
                 size="large"
                 block
-                :loading="connectingTokens.has(gameToken.id)"
-                @click="startTaskManagement(gameToken)"
+                :aria-label="`切换到 ${gameToken.name}`"
+                @click.stop="selectToken(gameToken)"
               >
                 <template #icon>
                   <NIcon>
                     <Home />
                   </NIcon>
                 </template>
-                进入控制台
+                我来操作
               </n-button>
             </template>
           </a-card>
@@ -444,7 +528,6 @@
             size="small"
             style="margin-bottom: 8px"
             hoverable
-            @click="selectToken(gameToken)"
             :class="{ active: selectedTokenId === gameToken.id }"
           >
             <n-space justify="space-between" align="center">
@@ -560,6 +643,9 @@
 
               <!-- Actions -->
               <n-space>
+                <n-button size="small" @click.stop="showPlan(gameToken.id)"
+                  >托管计划</n-button
+                >
                 <!-- 存储类型 -->
                 <n-tag
                   size="small"
@@ -587,15 +673,15 @@
                 <n-button
                   size="small"
                   type="primary"
-                  :loading="connectingTokens.has(gameToken.id)"
-                  @click.stop="startTaskManagement(gameToken)"
+                  :aria-label="`切换到 ${gameToken.name}`"
+                  @click.stop="selectToken(gameToken)"
                 >
                   <template #icon>
                     <NIcon>
                       <Home />
                     </NIcon>
                   </template>
-                  控制台
+                  我来操作
                 </n-button>
                 <n-button
                   size="small"
@@ -613,7 +699,12 @@
                   :options="getTokenActions(gameToken)"
                   @select="(key) => handleTokenAction(key, gameToken)"
                 >
-                  <n-button size="small" circle @click.stop>
+                  <n-button
+                    size="small"
+                    :aria-label="`管理 ${gameToken.name}`"
+                    circle
+                    @click.stop
+                  >
                     <template #icon>
                       <NIcon>
                         <EllipsisHorizontal />
@@ -712,22 +803,29 @@ import {
 import lz4 from "lz4js";
 import { NAlert, NIcon, useDialog, useMessage } from "naive-ui";
 import { computed, h, onMounted, onUnmounted, reactive, ref, watch } from "vue";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import OnlineControls from "@/components/Today/OnlineControls.vue";
 import { useRoleOnline } from "@/composables/useRoleOnline";
 import useIndexedDB from "@/hooks/useIndexedDB";
+import {
+  confirmBackupRestore,
+  confirmCredentialExport,
+  confirmTokenImport,
+} from "@/persistence/importDialogs";
 import { appStorage, databasePage, flushWorkspace } from "@/persistence/store";
-import { launchStorage } from "@/persistence/temporary";
 
+import { launchStorage } from "@/persistence/temporary";
 import { $emit } from "@/stores/events/index.ts";
 import { selectedTokenId, useTokenStore } from "@/stores/tokenStore";
+import { api, roleProof } from "@/tasks/api";
+import { gameTime } from "@/tasks/plan";
 import {
   buildRoleBin,
   downloadBinFile,
   getBinPayload,
   getRoleBinFileName,
 } from "@/utils/binFile";
-import { restoreFullBackup, validateBackup } from "@/utils/fullBackup";
+import { validateBackup } from "@/utils/fullBackup";
 import { prepareMultiGameLaunch } from "@/utils/gameLauncher";
 import {
   pruneTokenSelection,
@@ -766,6 +864,7 @@ const props = defineProps({
 const emit = defineEmits(["select"]);
 const { getArrayBuffer, storeArrayBuffer, deleteArrayBuffer } = useIndexedDB();
 const router = useRouter();
+const route = useRoute();
 const message = useMessage();
 const dialog = useDialog();
 const tokenStore = useTokenStore();
@@ -786,7 +885,135 @@ const importMethod = ref(
   databasePage && !tokenStore.hasTokens ? "wxQrcode" : "manual",
 );
 const refreshingTokens = ref(new Set());
-const connectingTokens = ref(new Set());
+const renewBanner = ref();
+const renewTarget = computed(() => {
+  const id = route.query.renew;
+  if (!id || route.query.manage !== "true") return null;
+  const local = tokenStore.gameTokens.find((r) => r.id === id);
+  const managed = online.managed(id);
+  if (!local && !managed) return null;
+  return {
+    id,
+    name: local?.name || managed?.name || id,
+    server: local?.server || managed?.server || "未标注区服",
+    roleId: local?.roleId ?? managed?.gameId,
+    importMethod: local?.importMethod || "wxQrcode",
+    serverId: local?.serverId,
+  };
+});
+const renewing = ref(null);
+provide("renewingRole", renewing);
+const renewLabel = computed(
+  () =>
+    ({
+      mobile: "用手机重新登录",
+      bin: "重新选择 BIN",
+      manual: "更新原角色 Token",
+      url: "从原地址刷新",
+    })[renewTarget.value?.importMethod] || "重新扫码",
+);
+watch(
+  () => renewTarget.value?.id,
+  async (id) => {
+    if (!id) return;
+    await nextTick();
+    renewBanner.value?.focus();
+  },
+  { immediate: true },
+);
+function startRenewal() {
+  const target = renewTarget.value;
+  if (!target) return;
+  const role = tokenStore.gameTokens.find((r) => r.id === target.id);
+  if (role?.importMethod === "url" && role.sourceUrl) return refreshToken(role);
+  if (
+    role &&
+    (!target.roleId || ["manual", "url"].includes(target.importMethod))
+  )
+    return editToken(role);
+  renewing.value = target;
+  importMethod.value =
+    ["bin", "mobile"].includes(target.importMethod) ||
+    isQrMethod(target.importMethod)
+      ? target.importMethod
+      : "wxQrcode";
+  showImportForm.value = true;
+}
+const staged = ref(0);
+const submitting = ref(false);
+const savedIds = ref([]);
+const enrolledIds = ref([]);
+const savedRoles = computed(() =>
+  tokenStore.gameTokens.filter((r) => savedIds.value.includes(r.id)),
+);
+function planSummary(role) {
+  const managed = online.managed(role.id);
+  if (!databasePage) return "仅本页可用";
+  if (online.backend?.unreachable.value) return "托管状态未知，请稍后核对";
+  if (!managed)
+    return enrolledIds.value.includes(role.id)
+      ? "已授权免费托管，等待排程"
+      : "仅保存资料，未开启托管";
+  const next = Math.min(
+    ...Object.values(managed.upcoming ?? {}).filter(
+      (t) => Number.isSafeInteger(t) && t > 0,
+    ),
+  );
+  return [
+    managed.plan.enabled ? "已开启托管" : "计划已暂停",
+    managed.plan.keepOnline ? "全天常驻" : "非常驻",
+    managed.renewal?.enabled ? "可自动续期" : "未开启续期",
+    managed.plan.enabled
+      ? Number.isFinite(next)
+        ? `下次 ${gameTime(next)}`
+        : managed.scheduleError
+          ? "排程异常"
+          : "等待排程"
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+function showPlan(id) {
+  router.push({ path: "/", query: { plan: id } });
+}
+function syncSaved() {
+  router.push({
+    path: "/",
+    query: { syncIds: savedRoles.value.map((r) => r.id) },
+  });
+}
+function showImportResult(ids, hosted = [], notify = true) {
+  renewing.value = null;
+  savedIds.value = ids;
+  enrolledIds.value = hosted;
+  staged.value = 0;
+  submitting.value = false;
+  showImportForm.value = false;
+  if (notify)
+    message.success(
+      `${(databasePage ? "已保存 " : "已临时添加 ") + ids.length} 个角色`,
+    );
+}
+function requestImportChange(method) {
+  if (submitting.value || method === importMethod.value) return;
+  function proceed() {
+    staged.value = 0;
+    if (method) importMethod.value = method;
+    else {
+      showImportForm.value = false;
+      renewing.value = null;
+    }
+  }
+  if (!staged.value) return proceed();
+  dialog.warning({
+    title: "离开当前导入方式？",
+    content: `未保存的 ${staged.value} 个选择将丢失，已保存资料不受影响。`,
+    positiveText: "放弃待选",
+    negativeText: "继续编辑",
+    onPositiveClick: proceed,
+  });
+}
 // 从工作台读取上次的视图模式，默认为列表视图
 const viewMode = ref(appStorage.getItem("tokenViewMode") || "list");
 const dragIndex = ref(null);
@@ -1039,7 +1266,8 @@ const refreshToken = async (token) => {
         lastRefreshed: Date.now(),
       });
 
-      message.success("Token刷新成功");
+      await flushWorkspace();
+      message.success("工作台凭据已更新，托管凭据需另行核对");
     } else if (
       (!isDouyinMethod(token.importMethod) && token.combUser) ||
       token.importMethod === "wxForceLogout"
@@ -1059,7 +1287,8 @@ const refreshToken = async (token) => {
         roleIndex: roleIndexFromServerId(refreshed.role.serverId),
         lastRefreshed: Date.now(),
       });
-      message.success("combUser Token刷新成功");
+      await flushWorkspace();
+      message.success("工作台凭据已更新，托管凭据需另行核对");
     } else if (usesBinRefresh(token.importMethod)) {
       let userToken = await getArrayBuffer(token.id);
       let usedOldKey = false;
@@ -1079,10 +1308,12 @@ const refreshToken = async (token) => {
         lastRefreshed: Date.now(),
       });
       if (usedOldKey) {
-        await storeArrayBuffer(token.id, userToken);
+        if (!(await storeArrayBuffer(token.id, userToken)))
+          throw new Error("登录资料未保存");
         await deleteArrayBuffer(token.name);
       }
-      message.success("Token刷新成功");
+      await flushWorkspace();
+      message.success("工作台凭据已更新，托管凭据需另行核对");
     } else {
       dialog.info({
         title: "重新获取Token",
@@ -1094,11 +1325,7 @@ const refreshToken = async (token) => {
         positiveText: "重新导入",
         negativeText: "重新连接",
         onPositiveClick: () => {
-          showImportForm.value = true;
-          importMethod.value = "manual";
-          importForm.name = token.name;
-          importForm.server = token.server;
-          importForm.wsUrl = token.wsUrl;
+          editToken(token);
         },
         onNegativeClick: () => {
           // 断开现有连接
@@ -1153,8 +1380,14 @@ const upgradeTokenToPermanent = (token) => {
     content: `确认要将Token "${token.name}" 升级为长期有效吗？升级后该Token将不会因24小时未使用而被自动清理。`,
     positiveText: "确认升级",
     negativeText: "取消",
-    onPositiveClick: () => {
+    onPositiveClick: async () => {
       const success = tokenStore.upgradeTokenToPermanent(token.id);
+      try {
+        await flushWorkspace();
+      } catch {
+        message.error("保存未确认，请重试");
+        return;
+      }
       if (success) {
         message.success(`Token "${token.name}" 已升级为长期有效！`);
       } else {
@@ -1311,6 +1544,12 @@ const getTokenActions = (token) => {
     });
   }
 
+  if (online.managed(token.id)) {
+    actions.push(
+      { label: "暂停托管并下线", key: "suspend" },
+      { label: "撤销托管并移除", key: "revoke" },
+    );
+  }
   actions.push(
     { type: "divider" },
     {
@@ -1333,7 +1572,7 @@ const handleTokenAction = async (key, token) => {
       copyToken(token);
       break;
     case "download-bin":
-      downloadTokenBin(token);
+      confirmCredentialExport(dialog, () => downloadTokenBin(token));
       break;
     case "refresh":
       // 重新获取Token
@@ -1343,8 +1582,10 @@ const handleTokenAction = async (key, token) => {
       // URL获取的Token刷新
       refreshToken(token);
       break;
+    case "suspend":
+    case "revoke":
     case "delete":
-      deleteToken(token);
+      manageRole(token, key);
       break;
   }
 };
@@ -1365,6 +1606,8 @@ const saveEdit = async () => {
   if (!editFormRef.value || !editingToken.value) return;
 
   try {
+    editForm.name = editForm.name.trim();
+    editForm.token = editForm.token.trim();
     await editFormRef.value.validate();
 
     tokenStore.updateToken(editingToken.value.id, {
@@ -1375,11 +1618,12 @@ const saveEdit = async () => {
       remark: editForm.remark,
     });
 
+    await flushWorkspace();
     message.success("Token信息已更新");
     showEditModal.value = false;
     editingToken.value = null;
   } catch (error) {
-    // 验证失败
+    message.error("未确认保存，请检查输入和数据库连接");
   }
 };
 
@@ -1433,7 +1677,7 @@ const startEditRemark = (token) => {
 };
 
 // 保存备注的通用函数
-const saveCurrentRemark = () => {
+const saveCurrentRemark = async () => {
   if (!editingRemark.value) return;
 
   const editingTokenId = editingRemark.value;
@@ -1442,7 +1686,10 @@ const saveCurrentRemark = () => {
     remark,
   });
   editingRemark.value = null;
-  message.success("备注已保存");
+  await flushWorkspace().then(
+    () => message.success("备注已保存"),
+    () => message.error("备注未确认保存，请重试"),
+  );
 };
 
 const saveRemark = () => {
@@ -1453,18 +1700,70 @@ const cancelEditRemark = () => {
   editingRemark.value = null;
 };
 
-const deleteToken = (token) => {
-  dialog.warning({
-    title: "删除Token",
-    content: `确定要删除Token "${token.name}" 吗？此操作无法恢复。`,
-    positiveText: "确定删除",
+function manageRole(token, action) {
+  const role = online.managed(token.id);
+  const remove = action === "delete";
+  const pause = action === "suspend";
+  if (!remove && !role) return message.warning("托管状态已更改，请刷新后重试");
+  const detail = remove
+    ? "仅移除工作台角色、登录凭据和关联的角色设置。不会撤销托管，原计划和续期授权仍可能运行。"
+    : pause
+      ? "关闭定时任务和常驻，保留角色、计划与续期授权。需手动恢复。"
+      : "撤销后台凭据、计划和续期授权，再移除工作台角色与凭据。当日已用额度仍保留。";
+  const card = dialog.warning({
+    title: remove
+      ? "仅移除工作台角色"
+      : pause
+        ? "暂停托管并下线"
+        : "撤销托管并移除",
+    content: [
+      token.name,
+      token.server,
+      planSummary(token),
+      detail,
+      "已发出的操作无法撤回。",
+    ]
+      .filter(Boolean)
+      .join(" · "),
+    positiveText: remove ? "确定删除" : pause ? "确定暂停" : "确认撤销并移除",
     negativeText: "取消",
-    onPositiveClick: async () => {
-      await tokenStore.removeToken(token.id);
-      message.success("Token已删除");
+    async onPositiveClick() {
+      if (card.loading) return false;
+      card.loading = true;
+      let revoked = false;
+      try {
+        if (pause) {
+          await api("batch-plan", {
+            ...roleProof(role),
+            changes: { enabled: false, keepOnline: false },
+          });
+          tokenStore.closeWebSocketConnection(token.id);
+          message.success("已暂停托管，角色与原计划已保留");
+        } else {
+          if (!remove) {
+            await api("revoke", roleProof(role));
+            revoked = true;
+          }
+          await tokenStore.removeToken(token.id);
+          message.success(
+            revoked
+              ? "已撤销托管并移除工作台资料"
+              : "已移除工作台资料，托管授权未更改",
+          );
+        }
+      } catch (e) {
+        message.error(
+          (revoked ? "已撤销托管，工作台资料移除未确认。" : "操作未确认。") +
+            (e.message || "请刷新后重试"),
+        );
+        if (remove) return false;
+      } finally {
+        card.loading = false;
+        if (!remove) void online.backend?.refresh();
+      }
     },
   });
-};
+}
 
 // 批量刷新有自动刷新方式的角色
 const refreshAllTokens = async () => {
@@ -1555,7 +1854,7 @@ const handleBulkAction = (key) => {
       updateAllTokenInfo();
       break;
     case "export":
-      exportTokens();
+      confirmCredentialExport(dialog, exportTokens);
       break;
     case "import":
       importTokenFile();
@@ -1582,7 +1881,7 @@ const exportTokens = () => {
     link.href = URL.createObjectURL(dataBlob);
     link.download = `tokens_backup_${new Date().toISOString().split("T")[0]}.json`;
     link.click();
-
+    URL.revokeObjectURL(link.href);
     message.success("Token数据已导出");
   } catch (error) {
     message.error("导出失败");
@@ -1593,181 +1892,36 @@ const importTokenFile = () => {
   const input = document.createElement("input");
   input.type = "file";
   input.accept = ".json";
-  input.onchange = (e) => {
-    const file = e.target.files[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        try {
-          const data = JSON.parse(e.target.result);
-          const result = tokenStore.importTokens(data);
-          if (result.success) {
-            message.success(result.message);
-          } else {
-            message.error(result.message);
-          }
-        } catch (error) {
-          message.error("文件格式错误");
-        }
-      };
-      reader.readAsText(file);
-    }
+  input.onchange = () => {
+    if (input.files[0])
+      handleImportConfigFile({ file: { file: input.files[0] } });
   };
   input.click();
 };
-
-// Import a config file. Supports three formats, auto-detected:
-//  1. Full backup  (from BackupRestore page / Profile "数据导出")
-//  2. Batch-daily export  { version, tokens, scheduledTasks, ... }
-//  3. Plain token export  { tokens: [...] }
-const handleImportConfigFile = ({ file }) => {
-  const reader = new FileReader();
-  reader.onload = (e) => {
-    let data;
-    try {
-      data = JSON.parse(e.target.result);
-    } catch (error) {
-      message.error("配置文件解析失败，请确认文件未损坏");
-      return;
-    }
-
-    // 1. Full backup file -> let the user pick a restore mode.
-    if (!validateBackup(data)) {
-      dialog.warning({
-        title: "恢复配置",
-        content:
-          "检测到全量备份文件。合并只补充新记录，覆盖会替换数据库中的全部个人资料与配置。两种方式均不改变托管计划。",
-        positiveText: "覆盖",
-        negativeText: "合并",
-        onPositiveClick: () => runFullBackupRestore(data, "replace"),
-        onNegativeClick: () => runFullBackupRestore(data, "merge"),
-      });
-      return;
-    }
-
-    // 2. Batch-daily "导出配置" format.
-    if (
-      data.version &&
-      Array.isArray(data.tokens) &&
-      Array.isArray(data.scheduledTasks)
-    ) {
-      importBatchConfig(data);
-      return;
-    }
-
-    // 3. Plain token export format.
-    if (Array.isArray(data.tokens)) {
-      const result = tokenStore.importTokens(data);
-      if (result.success) {
-        message.success(result.message);
-      } else {
-        message.error(result.message);
-      }
-      return;
-    }
-
-    message.error("无法识别的配置文件格式");
-  };
-  reader.readAsText(file.file);
-};
-
-// Restore a full backup; reload afterwards so all stores re-read fresh data.
-const runFullBackupRestore = async (data, mode) => {
+const handleImportConfigFile = async ({ file }) => {
+  if (staged.value || submitting.value)
+    return message.warning("请先处理当前待选角色");
+  if (file.file.size > 32 * 1024 * 1024)
+    return message.error("文件超过 32 MiB");
   try {
-    const result = await restoreFullBackup(data, mode);
-    const idbSummary = Object.entries(result.indexedDB)
-      .map(([name, count]) => `${name} ${count} 条`)
-      .join("，");
-    message.success(
-      `恢复完成，工作台配置 ${result.localStorageKeys} 项${
-        idbSummary ? `，凭据 ${idbSummary}` : ""
-      }。页面将刷新以生效`,
-    );
-    window.setTimeout(() => window.location.reload(), 800);
-  } catch (error) {
-    console.error("恢复失败:", error);
-    message.error(`恢复失败：${error.message}`);
-  }
-};
-
-// Import a batch-daily config export: tokens, scheduled tasks, batch settings
-// and per-account daily settings. Existing entries are skipped (add-only).
-const importBatchConfig = (data) => {
-  try {
-    let importedTokens = 0;
-    let importedTasks = 0;
-
-    data.tokens.forEach((token) => {
-      const exists = tokenStore.gameTokens.some(
-        (t) => t.token === token.token || t.id === token.id,
+    const data = JSON.parse(await file.file.text());
+    if (!validateBackup(data)) confirmBackupRestore(dialog, message, data);
+    else
+      confirmTokenImport(dialog, message, tokenStore, data, (ids) =>
+        showImportResult(ids, [], false),
       );
-      if (!exists && token.token) {
-        tokenStore.gameTokens.push({
-          id:
-            token.id ||
-            `token_${Date.now()}${Math.random().toString(36).slice(2)}`,
-          name: token.name || "",
-          token: token.token,
-          server: token.server || "",
-          wsUrl: token.wsUrl || null,
-          remark: token.remark || "",
-          importMethod: token.importMethod || "import",
-          sourceUrl: token.sourceUrl || null,
-          upgradedToPermanent: true,
-          upgradedAt: token.upgradedAt || null,
-          updatedAt: token.updatedAt || new Date().toISOString(),
-          createdAt: new Date().toISOString(),
-          lastUsed: new Date().toISOString(),
-        });
-        importedTokens++;
-      }
-    });
-
-    // Scheduled tasks: append only the ones not present locally.
-    const existingTasks = JSON.parse(
-      appStorage.getItem("scheduledTasks") || "[]",
-    );
-    const existingTaskIds = new Set(existingTasks.map((t) => t.id));
-    data.scheduledTasks.forEach((task) => {
-      if (task.id && !existingTaskIds.has(task.id)) {
-        existingTasks.push(task);
-        importedTasks++;
-      }
-    });
-    appStorage.setItem("scheduledTasks", JSON.stringify(existingTasks));
-
-    // Batch settings and per-account daily settings (overwrite if present).
-    if (data.batchSettings) {
-      appStorage.setItem("batchSettings", JSON.stringify(data.batchSettings));
-    }
-
-    if (Array.isArray(data.tokenSettings)) {
-      data.tokenSettings.forEach((item) => {
-        if (item.tokenId && item.settings) {
-          appStorage.setItem(
-            `daily-settings:${item.tokenId}`,
-            JSON.stringify(item.settings),
-          );
-        }
-      });
-    }
-
-    message.success(
-      `导入成功：${importedTokens} 个新账号，${importedTasks} 个新定时任务${
-        data.tokenSettings?.length
-          ? `，${data.tokenSettings.length} 份账号设置`
-          : ""
-      }`,
-    );
-  } catch (error) {
-    console.error("导入配置失败:", error);
-    message.error(`导入失败：${error.message}`);
+  } catch {
+    message.error("配置文件解析失败，请检查文件格式");
   }
 };
 
 const cleanExpiredTokens = async () => {
-  const count = await tokenStore.cleanExpiredTokens();
-  message.success(`已清理 ${count} 个过期Token`);
+  try {
+    const count = await tokenStore.cleanExpiredTokens();
+    message.success(`已清理 ${count} 个过期Token`);
+  } catch {
+    message.error("未确认清理，已保留列表，请重试");
+  }
 };
 
 const disconnectAll = () => {
@@ -1778,14 +1932,48 @@ const disconnectAll = () => {
 };
 
 const clearAllTokens = () => {
-  dialog.error({
-    title: "清除所有Token",
-    content: "确定要清除所有Token吗？此操作无法恢复！",
+  const before = tokenStore.gameTokens.map((t) => t.id);
+  const roles = tokenStore.gameTokens.map((r) =>
+    [r.name, r.server, planSummary(r)].filter(Boolean).join(" · "),
+  );
+  const card = dialog.error({
+    title: `清除工作台全部 ${before.length} 个角色`,
+    content: () =>
+      h(
+        "div",
+        {
+          style: {
+            maxHeight: "50vh",
+            overflow: "auto",
+            whiteSpace: "pre-line",
+            overflowWrap: "anywhere",
+          },
+        },
+        `清除全部角色、工作台登录资料与关联的角色设置，含未选角色。托管计划、常驻和续期不受影响，仍可能继续运行。如需彻底停用，请先逐个撤销托管。\n${roles.join(
+          "\n",
+        )}`,
+      ),
     positiveText: "确定清除",
     negativeText: "取消",
     onPositiveClick: async () => {
-      await tokenStore.clearAllTokens();
-      message.success("所有Token已清除");
+      if (card.loading) return false;
+      if (
+        JSON.stringify(before) !==
+        JSON.stringify(tokenStore.gameTokens.map((t) => t.id))
+      )
+        return message.warning("名单已变更，请重新核对");
+      card.loading = true;
+      try {
+        await tokenStore.clearAllTokens();
+        message.success("工作台角色已清除，托管授权未更改");
+      } catch (e) {
+        message.error(
+          `数据库未确认清除，原列表已保留。${e.message || "请重试"}`,
+        );
+        return false;
+      } finally {
+        card.loading = false;
+      }
     },
   });
 };
@@ -1880,7 +2068,10 @@ const formatTime = (timestamp) => {
 };
 
 const goToDashboard = () => {
-  router.push("/admin/batch-daily-tasks");
+  router.push({
+    path: "/admin/batch-daily-tasks",
+    query: { roles: selectedMultiGameTokens.value.map((t) => t.id) },
+  });
 };
 
 const goToPushingLevels = () => {
@@ -2016,15 +2207,6 @@ const openGame = async () => {
   router.push("/game");
 };
 
-// 开始任务管理 - 直接跳转到控制台
-const startTaskManagement = (token) => {
-  // 选择token
-  tokenStore.selectToken(token.id);
-  // 直接跳转到控制台，不等待连接
-  message.success(`正在进入 ${token.name} 的控制台`);
-  router.push("/admin/dashboard");
-};
-
 // URL参数处理函数
 const handleUrlParams = async () => {
   // 检查是否通过URL传递了token参数
@@ -2156,7 +2338,12 @@ onMounted(async () => {
   await handleUrlParams();
 
   // 如果没有token且没有URL参数，显示导入表单
-  if (!tokenStore.hasTokens && !props.token && !props.api) {
+  if (
+    !tokenStore.hasTokens &&
+    !props.token &&
+    !props.api &&
+    !route.query.renew
+  ) {
     showImportForm.value = true;
   }
 });
@@ -2961,6 +3148,62 @@ onUnmounted(() => {
 @media (max-width: 520px) {
   .card-header .import-method-tabs {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.saved-roles {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 16px;
+  border: 1px solid var(--stroke);
+  border-radius: 12px;
+  background: var(--pond);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.saved-roles .tools {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.card-header:has(.import-method-tabs) {
+  display: grid;
+  gap: 5px;
+  text-align: left;
+}
+.card-header:has(.import-method-tabs) p {
+  margin: 0;
+  font-weight: 600;
+  font-size: 14px;
+}
+.card-header:has(.import-method-tabs) .advanced {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-top: 5px;
+}
+@media (max-width: 760px) {
+  .embedded .tokens-section {
+    max-height: none;
+    padding: 10px;
+  }
+  .embedded .section-header {
+    margin: 0 0 10px;
+    padding: 0 0 10px;
+    position: static;
+  }
+  .embedded .section-title-row {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .embedded .sort-buttons {
+    display: flex;
+    flex-wrap: wrap;
+  }
+  .embedded .header-actions {
+    justify-content: flex-start;
+  }
+  .embedded .tokens-list {
+    overflow: visible;
   }
 }
 </style>

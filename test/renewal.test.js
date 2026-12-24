@@ -16,6 +16,7 @@ import {
 } from "../automation/session.js";
 import { defaults } from "../src/tasks/plan.js";
 import { g_utils } from "../src/utils/bonProtocol.js";
+import { currentRole } from "./helpers/currentRole.js";
 
 const bin = (id) => Buffer.from(`synthetic-refresh-${id}`).toString("base64");
 const plan = { ...defaults(), enabled: false, keepOnline: true, tasks: ["2"] };
@@ -62,7 +63,7 @@ async function fixture(t, count = 1) {
   for (let i = 1; i <= count; i++) {
     const id = String(i);
     await s.authorize({ id, token: `synthetic-old-${id}`, name: `测试${id}` });
-    s.configure(id, plan);
+    s.configure(currentRole(s, id), plan);
   }
   f.expired = true;
   events.length = 0;
@@ -167,7 +168,7 @@ test("续期身份错误不改旧凭据，失败退避，撤销授权删除加�
   f.disable();
   assert.equal(db.prepare("SELECT count(*) n FROM renewals").get().n, 0);
   f.enable();
-  f.service().revoke("1");
+  f.service().revoke(currentRole(f.service(), "1"));
   assert.equal(db.prepare("SELECT count(*) n FROM renewals").get().n, 0);
 });
 
@@ -183,7 +184,7 @@ test("续期期间前台接管会取消请求，迟到结果不能覆盖登录�
   await f.tick();
   await f.tick(15000);
   assert.equal(f.exchanges(), 1);
-  f.service().hold("1");
+  f.service().hold("1", "test-tab");
   assert.equal(signal.aborted, true);
   wait.resolve();
   await setImmediate();
@@ -234,8 +235,9 @@ test("续期排队期间关闭续期或暂停常驻，不留下迟到的会话",
     await f.tick();
     await f.tick(15000);
     if (mode === "disable") f.disable();
-    if (mode === "pause") f.service().presence("1", false);
-    if (mode === "revoke") f.service().revoke("1");
+    if (mode === "pause")
+      f.service().presence(currentRole(f.service(), "1"), false);
+    if (mode === "revoke") f.service().revoke(currentRole(f.service(), "1"));
     if (mode === "restart") f.restart();
     assert.equal(signal.aborted, true);
     wait.resolve();
@@ -322,10 +324,10 @@ test("批量设置只合并指定开关，保留各自阵容、任务、星期�
     spend: ["box"],
     campSettings: { ...defaults().campSettings, campFormation: 4 },
   };
-  s.configure("1", first);
+  s.configure(currentRole(s, "1"), first);
   const second = s.status().roles[1].plan;
   const changes = { enabled: true, keepOnline: true, "tower-rewards": true };
-  for (const id of ["1", "2"]) s.batchPlan(id, { gameId: id, changes });
+  for (const id of ["1", "2"]) s.batchPlan(currentRole(s, id), changes);
   for (const [i, before] of [first, second].entries()) {
     assert.deepEqual(f.state(i).plan, {
       ...before,
@@ -343,10 +345,12 @@ test("批量设置只合并指定开关，保留各自阵容、任务、星期�
     { enabled: "true" },
     { recruit: true },
   ]) {
-    assert.throws(() => s.batchPlan("1", { gameId: "1", changes: invalid }));
+    assert.throws(() => s.batchPlan(currentRole(s, "1"), invalid));
     assert.deepEqual(f.state().plan, saved);
   }
-  assert.throws(() => s.batchPlan("1", { gameId: "2", changes }));
+  assert.throws(() =>
+    s.batchPlan({ ...currentRole(s, "1"), gameId: "2" }, changes),
+  );
   await assert.rejects(
     s.authorize({
       id: "1",
@@ -356,9 +360,10 @@ test("批量设置只合并指定开关，保留各自阵容、任务、星期�
     }),
     /已托管/,
   );
-  s.batchPlan("1", {
-    gameId: "1",
-    changes: { boxes: "box-all", "salt-cup": 0, 2: false },
+  s.batchPlan(currentRole(s, "1"), {
+    boxes: "box-all",
+    "salt-cup": 0,
+    2: false,
   });
   assert.deepEqual(f.state().plan.spend, ["box-all"]);
   assert.equal(f.state().plan.cupPick, undefined);

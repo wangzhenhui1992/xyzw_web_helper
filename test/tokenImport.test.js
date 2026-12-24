@@ -62,3 +62,94 @@ test("恢复备份时两种抖音扫码角色都不受 24 小时清理影响", a
   assert.deepEqual(Object.keys(store.gameTokens), ["dyWxQrcode", "dyQrcode"]);
   assert.deepEqual(deleted, ["manual"]);
 });
+
+test("普通导入只新增可识别角色，忽略重复凭据、跨角色计划和原有设置", () => {
+  const original = {
+    id: "a",
+    name: "角色甲",
+    token: "fixture-token-1",
+    roleId: 1,
+  };
+  const added = {
+    id: "b",
+    name: "角色乙",
+    token: "fixture-token-2",
+    roleId: 2,
+    importMethod: "wxQrcode",
+  };
+  for (const tokens of [
+    [],
+    [null],
+    [{ ...added, token: " " }],
+    [{ ...added, name: " " }],
+    [{ ...added, id: "__proto__" }],
+    [added, added],
+  ])
+    assert.throws(() => tokenImport.previewTokenImport({ tokens }, [original]));
+  const task = {
+    id: "test",
+    name: "测试",
+    enabled: true,
+    selectedTokens: ["b"],
+    selectedTasks: ["send"],
+  };
+  const {
+    added: newRoles,
+    skipped,
+    missing,
+    tasks,
+    settings,
+  } = tokenImport.previewTokenImport(
+    {
+      tokens: [
+        original,
+        { ...added, id: "c", token: original.token },
+        { ...added, id: "d", roleId: 1 },
+        added,
+      ],
+      scheduledTasks: [
+        task,
+        { ...task, id: "mixed", selectedTokens: ["a", "b"] },
+      ],
+      batchSettings: { actions: 4 },
+      tokenSettings: ["a", "b"].map((tokenId) => ({
+        tokenId,
+        settings: { payRecruit: true, costsReviewed: true },
+      })),
+    },
+    [original],
+    new Map([["batchSettings", "{}"]]),
+  );
+  assert.deepEqual(newRoles, [added]);
+  assert.equal(skipped.length, 3);
+  assert.deepEqual(missing, [added]);
+  assert.deepEqual(tasks, [{ ...task, enabled: false }]);
+  assert.deepEqual([...settings.keys()], ["daily-settings:b"]);
+  assert.equal(
+    JSON.parse(settings.get("daily-settings:b")).costsReviewed,
+    false,
+  );
+});
+
+test("删除角色会清理选中项和分组并暂停范围发生变化的前台计划", () => {
+  const records = new Map([
+    ["selectedTokenId", "a"],
+    ["selectedRoleInfo", "{}"],
+    ["tokenGroups", JSON.stringify([{ id: "g", tokenIds: ["a", "b"] }])],
+    [
+      "scheduledTasks",
+      JSON.stringify([
+        { id: "x", enabled: true, selectedTokens: ["a", "b"] },
+        { id: "y", enabled: true, selectedTokens: ["b"] },
+      ]),
+    ],
+  ]);
+  tokenImport.pruneRoleReferences(records, new Set(["b"]));
+  assert.equal(records.has("selectedTokenId"), false);
+  assert.equal(records.has("selectedRoleInfo"), false);
+  assert.deepEqual(JSON.parse(records.get("tokenGroups"))[0].tokenIds, ["b"]);
+  assert.deepEqual(
+    JSON.parse(records.get("scheduledTasks")).map((t) => t.enabled),
+    [false, true],
+  );
+});

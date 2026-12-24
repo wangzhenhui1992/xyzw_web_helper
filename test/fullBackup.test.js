@@ -5,6 +5,7 @@ import { createScheduler } from "../automation/scheduler.js";
 import { base64ToAb, encodeValue } from "../src/persistence/codec.js";
 import {
   appStorage,
+  commitRoleEdit,
   flushWorkspace,
   initializeWorkspace,
   persistence,
@@ -250,4 +251,57 @@ test("static preview stays ephemeral and refuses restore without a database", as
   assert.deepEqual(db.read(), []);
   initializeWorkspace([]);
   assert.equal(appStorage.getItem("theme"), null);
+});
+
+test("角色删除失败不更改内存视图，不在恢复网络后静默重试", async () => {
+  await restoreFullBackup(
+    backup(
+      { gameTokens: JSON.stringify([role]) },
+      { xyzw: { tokens: [credential(role.id, [9])] } },
+    ),
+  );
+  let failed = true;
+  let attempts = 0;
+  initializeWorkspace(db.read(), (changes) => {
+    attempts++;
+    if (failed) throw new Error("暂不可用");
+    return db.write(changes);
+  });
+  const edit = () =>
+    commitRoleEdit((records) => {
+      records.set("gameTokens", "[]");
+      records.delete(`bin:${role.id}`);
+    });
+  await assert.rejects(edit(), /暂不可用/);
+  assert.equal(json("gameTokens").length, 1);
+  assert(json(`bin:${role.id}`));
+  failed = false;
+  await flushWorkspace();
+  assert.equal(attempts, 1);
+  await edit();
+  bind();
+  assert.deepEqual(json("gameTokens"), []);
+  assert.equal(json(`bin:${role.id}`), null);
+});
+test("备份导入不会将旧计划、其他角色的登录资料或消费许可带回当前角色", async () => {
+  await restoreFullBackup(backup({ gameTokens: JSON.stringify([role]) }));
+  await restoreFullBackup(
+    backup(
+      {
+        gameTokens: JSON.stringify([{ ...role, token: "unexpected" }]),
+        scheduledTasks: JSON.stringify([
+          { id: "p", enabled: true, selectedTokens: [role.id] },
+        ]),
+        [`daily-settings:${role.id}`]: JSON.stringify({
+          costsReviewed: true,
+          openBox: true,
+        }),
+      },
+      { xyzw: { tokens: [credential(role.id, [9])] } },
+    ),
+  );
+  assert.equal(json("gameTokens")[0].token, role.token);
+  assert.equal(json(`bin:${role.id}`), null);
+  assert.equal(json("scheduledTasks")[0].enabled, false);
+  assert.equal(json(`daily-settings:${role.id}`).costsReviewed, false);
 });

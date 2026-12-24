@@ -43,6 +43,9 @@
     <div v-if="unreachable" class="server-warning warn">
       托管服务连接异常，当前为上次同步结果。请检查服务后再试。
     </div>
+    <p v-if="manualPending" class="server-warning info" role="status">
+      正在本页执行，请保持页面打开。离开会中断尚未完成的本机任务。
+    </p>
     <div v-if="rows.length" class="stats">
       <section
         class="sheet metric"
@@ -66,7 +69,13 @@
           </p>
         </div>
       </section>
-      <section v-for="item in metrics" :key="item.name" class="sheet metric">
+      <button
+        v-for="item in metrics"
+        :key="item.name"
+        class="sheet metric"
+        :aria-pressed="filter === item.filter && tab === tabs[0]"
+        @click="applyFilter(item.filter)"
+      >
         <span class="metric-icon" :class="item.tone"
           ><NIcon :size="23"><component :is="item.icon" /></NIcon
         ></span>
@@ -76,7 +85,7 @@
             {{ item.count }}<small> {{ item.unit }}</small>
           </p>
         </div>
-      </section>
+      </button>
     </div>
     <section v-else class="welcome">
       <div>
@@ -91,6 +100,19 @@
       </div>
       <PondScene class="pond" />
     </section>
+    <div class="overview" v-if="rows.length && tab === tabs[0] && !tableOnly">
+      <div class="scope-line between">
+        <span
+          >共 {{ rows.length }} 个 · {{ selected.length ? "已选" : "当前范围" }}
+          {{ targets.length }} 个 · 未同步 {{ rows.length - synced }} 个</span
+        >
+        <span v-if="lastRefresh"
+          >后台状态 {{ clock(lastRefresh) }}
+          <button class="text-btn" @click="refresh">刷新状态</button></span
+        >
+      </div>
+      <TaskInbox :rows="visible" @act="act" />
+    </div>
     <section class="sheet board">
       <div class="between board-head">
         <div class="tools tabs" role="group" aria-label="查看进度">
@@ -127,7 +149,9 @@
           <button class="text-btn" @click="showCatalog()">任务图鉴</button>
           <button
             class="text-btn"
-            :disabled="unreachable || !targets.length"
+            :disabled="
+              unreachable || !targets.length || targets.every((r) => r.blocked)
+            "
             @click="openHosting"
           >
             批量设置托管
@@ -152,7 +176,17 @@
       </div>
       <template v-if="tab === tabs[0]">
         <template v-if="rows.length">
-          <OnlineControls class="presence" :ids="rows.map((r) => r.id)" />
+          <p class="server-warning warn" v-if="missingSelection && lastRefresh">
+            所选角色中有
+            {{ missingSelection }}
+            个已不在列表中。请核对剩余角色，未重新选择前不会扩大范围。
+            <button class="text-btn" @click="selected = []">重新选择</button>
+          </p>
+          <OnlineControls
+            class="presence"
+            :ids="targets.map((r) => r.id)"
+            :scoped="!!selected.length || visible.length !== rows.length"
+          />
           <div class="scroll-x" ref="scroller">
             <table class="matrix" ref="matrix" aria-label="角色任务进度">
               <thead>
@@ -439,19 +473,89 @@
         </template>
       </template>
       <template v-else>
-        <div v-if="!runs.length" class="blank">
+        <div class="log-tools tools" v-if="runs.length || batches.length">
+          <b>{{ day }} · 北京时间</b>
+          <select class="field" aria-label="记录角色" v-model="logRole">
+            <option value="">所有角色</option>
+            <option v-for="id in loggedRoles" :key="id" :value="id">
+              {{ roleLabel(id) }}
+            </option>
+          </select>
+          <select class="field" aria-label="记录任务" v-model="logTask">
+            <option value="">所有任务</option>
+            <option v-for="id in loggedTasks" :key="id" :value="id">
+              {{ taskName(id) }}
+            </option>
+          </select>
+          <button
+            v-if="logRole || logTask"
+            class="text-btn"
+            @click="logRole = logTask = ''"
+          >
+            清除记录筛选
+          </button>
+          <small class="muted"
+            >只列已回读的消耗。游戏仅返回总进度时，无法区分操作来源。</small
+          >
+        </div>
+        <details
+          v-for="batchItem in filteredBatches"
+          :key="batchItem.batchId"
+          class="log"
+        >
+          <summary>
+            <time>{{ clock(batchItem.start) }}</time
+            ><b>{{ taskName(batchItem.mode) }}</b>
+            <span
+              >批次 {{ batchItem.batchId }} · 已接收
+              {{ batchItem.results.filter((i) => i.ok).length }} /
+              {{ batchItem.results.length }}</span
+            >
+          </summary>
+          <div
+            v-for="entry in batchItem.results"
+            :key="entry.id"
+            class="log-entry"
+          >
+            <span
+              >{{ roleLabel(entry.id) }} ·
+              {{
+                entry.ok
+                  ? runs.find((r) => r.id === entry.id && r.n === entry.n)
+                      ?.note || "已接收，等待结果"
+                  : entry.error
+              }}</span
+            >
+            <button
+              v-if="rows.some((r) => r.id === entry.id)"
+              class="text-btn"
+              @click="inspectLog(entry.id, batchItem.mode)"
+            >
+              查看角色
+            </button>
+          </div>
+        </details>
+        <div
+          v-if="
+            (runs.length || batches.length) &&
+            !filteredRuns.length &&
+            !filteredBatches.length
+          "
+          class="blank"
+        >
+          今天没有符合筛选条件的记录。
+        </div>
+        <div v-if="!runs.length && !batches.length" class="blank">
           今天还没有执行记录。同步进度或执行任务后，结果会出现在这里。
         </div>
         <details
-          v-for="r of runs"
+          v-for="r of filteredRuns"
           :key="`${r.id}-${r.start}-${r.n}`"
           class="log"
         >
           <summary>
             <time>{{ clock(r.start) }}</time
-            ><b>{{
-              rows.find((row) => row.id === r.id)?.name || "已移除角色"
-            }}</b>
+            ><b>{{ roleLabel(r.id) }}</b>
             <span class="muted"
               >{{
                 r.kind === "auto"
@@ -472,7 +576,17 @@
               >{{ r.note }}</span
             >
           </summary>
-          <div v-for="(v, k) in r.results" :key="k" class="log-entry">
+          <div v-if="rows.some((row) => row.id === r.id)" class="log-entry">
+            <span v-if="r.end" class="muted">结束于 {{ clock(r.end) }}</span>
+            <button class="text-btn" @click="inspectLog(r.id, r.mode)">
+              查看该角色和任务
+            </button>
+            <button class="text-btn" @click="copyReceipt(r)">
+              复制脱敏记录
+            </button>
+          </div>
+          <div v-for="(v, k) in visibleResults(r)" :key="k" class="log-entry">
+            <time v-if="v.at">{{ clock(v.at) }}</time>
             <span
               v-if="resultLabels[v.status]"
               class="tag"
@@ -482,7 +596,14 @@
               }"
               >{{ resultLabels[v.status] }}</span
             >
-            {{ taskName(k) }} ·
+            <button
+              v-if="rows.some((row) => row.id === r.id)"
+              class="text-btn"
+              @click="inspectLog(r.id, k)"
+            >
+              {{ taskName(k) }}
+            </button>
+            <template v-else>{{ taskName(k) }}</template> ·
             {{
               v.status === "running" && r.status !== "running"
                 ? "已中止 · 结果待确认"
@@ -534,7 +655,12 @@
         </div>
       </NDrawerContent>
     </NDrawer>
-    <NDrawer v-model:show="opened" width="min(530px,100vw)" placement="right">
+    <NDrawer
+      :show="opened"
+      @update:show="changeDrawer"
+      width="min(530px,100vw)"
+      placement="right"
+    >
       <NDrawerContent
         v-if="current"
         :title="`${current.name} · ${current.server || '角色详情'}`"
@@ -550,28 +676,31 @@
             </button>
           </div>
           <RolePlan
-            v-if="planning"
+            v-if="planMounted"
+            v-show="planning"
+            @dirty="dirty = $event"
             ref="rolePlan"
             :key="current.id"
             :row="current"
             :connect="connect"
             :authorize="authorize"
             :refresh="refresh"
-            @saved="opened = false"
+            @saved="finishPlan"
           />
           <CycleBoard
-            v-else-if="focusColumn"
+            v-if="!planning && focusColumn"
             :row="current"
             :column="focusColumn"
             :now="now"
             @sync="run"
             @run="confirmRun"
-            @plan="planning = true"
+            @plan="openTaskPlan"
             @play="play"
+            @single-run="confirmRun([current], 'camp-attack', true)"
             @stop="cancel"
             @catalog="showCatalog"
           />
-          <template v-else>
+          <template v-else-if="!planning">
             <div class="between">
               <div>
                 <h2>
@@ -608,11 +737,50 @@
                 v-else
                 class="btn"
                 :disabled="current.held || current.blocked"
-                @click="run([current], 'sync')"
+                @click="
+                  run([current], current.needsSync ? 'overview-sync' : 'sync')
+                "
               >
                 同步进度
               </button>
             </div>
+            <div class="role-summary">
+              <b>{{
+                current.held
+                  ? "前台接管中"
+                  : current.plan.enabled
+                    ? "按计划托管"
+                    : current.managed
+                      ? "托管已暂停"
+                      : "自己操作"
+              }}</b>
+              <span>{{
+                current.schedule?.title ||
+                (current.plan.keepOnline ? "只保持在线" : "没有自动执行安排")
+              }}</span>
+              <button
+                v-if="
+                  current.local &&
+                  !current.locks[focus] &&
+                  (!current.held || current.connection.local)
+                "
+                class="text-btn"
+                :disabled="current.busy || current.blocked"
+                @click="play(current)"
+              >
+                我来做{{ names[focus] ? ` · ${names[focus]}` : "" }}
+              </button>
+              <button
+                v-if="!current.locks['camp-attack']"
+                class="text-btn"
+                @click="focus = 'camp-attack'"
+              >
+                去篝火营地
+              </button>
+            </div>
+            <p v-if="current.needsSync" class="server-warning warn">
+              上次操作尚未核实，请先同步进度再恢复托管。
+            </p>
             <p v-if="current.locks[focus]" class="muted">
               {{ taskName(focus) }}未解锁 · {{ current.locks[focus] }}
             </p>
@@ -647,22 +815,60 @@
               </p>
             </section>
             <p v-if="current.held" class="server-warning info">
-              前台接管中。断开游戏连接后，后台将在 90 秒内恢复。
+              该角色由前台操作。请主动交还，意外退出后最后一次接管最长保留 90
+              秒。
               <button
-                v-if="store.getWebSocketStatus(current.id) === 'connected'"
+                v-if="current.connection.local"
                 class="text-btn"
-                @click="store.closeWebSocketConnection(current.id)"
+                @click="release(current)"
               >
-                断开本机连接
+                交还托管
               </button>
+            </p>
+            <div
+              v-if="
+                current.connection.reason?.includes('过期') ||
+                current.last?.note?.includes('凭据已过期')
+              "
+              class="server-warning warn"
+            >
+              <p>
+                登录过期。请为
+                {{ current.name }} 重新验证，再核对托管凭据、计划和常驻设置。
+              </p>
+              <RouterLink
+                :to="{
+                  path: '/admin/game-features',
+                  query: { manage: 'true', renew: current.id },
+                }"
+                class="text-btn"
+                >重新验证角色</RouterLink
+              >
+              <button class="text-btn" @click="planning = true">
+                核对凭据及计划
+              </button>
+            </div>
+            <p
+              v-if="
+                current.renewal?.pending &&
+                !current.plan.enabled &&
+                !current.plan.keepOnline
+              "
+              class="server-warning info"
+            >
+              已暂停，等待重连限制解除后点「同步进度」进行续期核验。不会自动恢复常驻或原计划。
             </p>
             <p v-if="current.waiting" class="server-warning warn">
               <template v-if="current.connection.reason">
                 最近一次失败 · {{ current.connection.reason }}。<br />
               </template>
               {{ current.connectionLabel }}（北京时间）。{{
-                current.connection.local ? "本机" : "后台"
-              }}会自动重连。
+                current.connection.local
+                  ? "本机会自动重连。"
+                  : current.plan.enabled || current.plan.keepOnline
+                    ? "后台会自动重连。"
+                    : "暂停期间到时可手动同步。"
+              }}
               <template v-if="current.renewal?.pending">
                 已授权自动续期，后台会在下次连接时换取新凭据并核验角色。如续期资料失效，请重新扫码导入后再次授权。
               </template>
@@ -853,14 +1059,23 @@ import {
 } from "@vicons/ionicons5";
 import { useElementSize } from "@vueuse/core";
 import { useDialog, useMessage } from "naive-ui";
-import { computed, h, nextTick, ref, watch } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import {
+  computed,
+  h,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+} from "vue";
+import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
 import BatchHosting from "@/components/Today/BatchHosting.vue";
 import CycleBoard from "@/components/Today/CycleBoard.vue";
 import OnlineControls from "@/components/Today/OnlineControls.vue";
 import PondScene from "@/components/Today/PondScene.vue";
 import RolePlan from "@/components/Today/RolePlan.vue";
 import TaskCatalog from "@/components/Today/TaskCatalog.vue";
+import TaskInbox from "@/components/Today/TaskInbox.vue";
 import { goalState, useToday } from "@/composables/useToday";
 import { useTokenStore } from "@/stores/tokenStore";
 import { towerRoundNotice } from "@/tasks/catalog";
@@ -873,6 +1088,7 @@ import {
   spendTask,
   weekColumns,
 } from "@/tasks/cycleProgress";
+import { handBack } from "@/tasks/foreground";
 import {
   clock,
   costs,
@@ -882,8 +1098,22 @@ import {
   extras,
   goals,
 } from "@/tasks/plan";
-const { rows, runs, now, unreachable, run, stop, authorize, refresh, connect } =
-  useToday();
+const {
+  rows,
+  runs,
+  batches,
+  day,
+  now,
+  unreachable,
+  run,
+  stop,
+  authorize,
+  refresh,
+  connect,
+  todayContext,
+  lastRefresh,
+  manualPending,
+} = useToday();
 const store = useTokenStore();
 const dialog = useDialog();
 const message = useMessage();
@@ -936,7 +1166,8 @@ const bonus = [
   ],
 ];
 const tabs = ["角色进度", "执行记录"];
-const tableOnly = ref(false);
+const memory = todayContext.value;
+const tableOnly = ref(memory.tableOnly ?? false);
 const catalogOpen = ref(false);
 const catalogCode = ref("");
 function showCatalog(code = "") {
@@ -982,7 +1213,33 @@ function openHosting() {
   hosting.value = {
     scope: selected.value.length ? "已选择" : "当前筛选",
     roles: targets.value.map(
-      ({ id, name, server, gameId, managed, plan, busy, held }) => ({
+      ({
+        id,
+        name,
+        server,
+        gameId,
+        managed,
+        plan,
+        busy,
+        held,
+        locks,
+        revision,
+        blocked,
+        needsSync,
+        view,
+        passes,
+        issues,
+        actions,
+      }) => ({
+        revision,
+        blocked,
+        needsSync,
+        view,
+        passes,
+        issues,
+        actions,
+        locks,
+        plan,
         id,
         name,
         server,
@@ -1023,7 +1280,13 @@ const batchGroups = [
   },
 ];
 function eligible(r, mode) {
-  return !r.busy && !r.held && !r.blocked && canRunCycle(r, mode);
+  return (
+    !r.busy &&
+    !r.held &&
+    !r.blocked &&
+    (!r.needsSync || mode === "overview-sync") &&
+    canRunCycle(r, mode)
+  );
 }
 const canTarget = (mode) => targets.value.some((r) => eligible(r, mode));
 function batch(mode) {
@@ -1031,8 +1294,8 @@ function batch(mode) {
   if (mode.endsWith("-sync")) void run(targets.value, mode);
   else confirmRun(targets.value, mode);
 }
-const tab = ref(tabs[0]);
-const query = ref("");
+const tab = ref(memory.tab ?? tabs[0]);
+const query = ref(memory.query ?? "");
 const filters = [
   "全部状态",
   "未同步",
@@ -1042,8 +1305,13 @@ const filters = [
   "需处理",
   "可挑战或竞猜",
 ];
-const filter = ref(filters[0]);
-const selected = ref([]);
+const filter = ref(memory.filter ?? filters[0]);
+const selected = ref(memory.selected ?? []);
+function applyFilter(value) {
+  tab.value = tabs[0];
+  query.value = "";
+  filter.value = filter.value === value ? filters[0] : value;
+}
 const totalDone = computed(() => rows.value.reduce((n, r) => n + r.done, 0));
 const synced = computed(() => rows.value.filter((r) => r.view).length);
 const totalGoals = computed(() =>
@@ -1059,6 +1327,7 @@ const metrics = computed(() => [
     tone: "info",
     icon: CloudDoneOutline,
     name: "自动托管",
+    filter: "已托管",
     count: rows.value.filter((r) => r.plan.enabled).length,
     unit: `/ ${rows.value.length} 个角色`,
   },
@@ -1066,6 +1335,7 @@ const metrics = computed(() => [
     tone: "warn",
     icon: GiftOutline,
     name: "待领取",
+    filter: "待领取",
     count: synced.value ? rows.value.reduce((n, r) => n + r.unclaimed, 0) : "—",
     unit: "项",
   },
@@ -1073,6 +1343,7 @@ const metrics = computed(() => [
     tone: "bad",
     icon: AlertCircleOutline,
     name: "需处理",
+    filter: "需处理",
     count: rows.value.filter((r) => r.issue || r.blocked).length,
     unit: "个角色",
   },
@@ -1102,6 +1373,10 @@ const visible = computed(() =>
 watch([filter, query], () => {
   selected.value = [];
 });
+const missingSelection = computed(
+  () =>
+    selected.value.filter((id) => !rows.value.some((r) => r.id === id)).length,
+);
 const targets = computed(() =>
   selected.value.length
     ? visible.value.filter((r) => selected.value.includes(r.id))
@@ -1139,6 +1414,42 @@ function caption(r, g) {
         ? "待领取"
         : `${s.progress}/${s.required}`;
 }
+const logRole = ref(memory.logRole ?? "");
+const logTask = ref(memory.logTask ?? "");
+const loggedRoles = computed(() => [
+  ...new Set([
+    ...runs.value.map((r) => r.id),
+    ...batches.value.flatMap((b) => b.results.map((r) => r.id)),
+  ]),
+]);
+const loggedTasks = computed(() => [
+  ...new Set(
+    [
+      ...runs.value.flatMap((r) => [r.mode, ...Object.keys(r.results)]),
+      ...batches.value.map((b) => b.mode),
+    ].filter(Boolean),
+  ),
+]);
+function visibleResults(run) {
+  if (!logTask.value || run.mode === logTask.value) return run.results;
+  return { [logTask.value]: run.results[logTask.value] };
+}
+const filteredRuns = computed(() =>
+  runs.value.filter(
+    (r) =>
+      (!logRole.value || logRole.value === r.id) &&
+      (!logTask.value ||
+        r.mode === logTask.value ||
+        Object.hasOwn(r.results, logTask.value)),
+  ),
+);
+const filteredBatches = computed(() =>
+  batches.value.filter(
+    (b) =>
+      (!logRole.value || b.results.some((r) => r.id === logRole.value)) &&
+      (!logTask.value || b.mode === logTask.value),
+  ),
+);
 const resultLabels = {
   blocked: "需处理",
   checked: "已核对",
@@ -1148,6 +1459,8 @@ const resultLabels = {
 };
 function taskName(key) {
   const groups = {
+    batch: "批量任务",
+    "daily-fix": "每日补差",
     rewards: "只领奖",
     "overview-sync": "同步进度",
     weekly: "补领本周奖励",
@@ -1156,6 +1469,7 @@ function taskName(key) {
     "events-sync": "同步活动",
     "weekly-points": "领取周活跃奖励",
   };
+  if (!key) return "任务记录";
   if (Object.hasOwn(groups, key)) return groups[key];
   if (key === "all") return "按计划补做";
   if (key === "sync") return "同步进度";
@@ -1170,6 +1484,155 @@ const focusColumn = computed(() =>
 );
 const planning = ref(false);
 const rolePlan = ref(null);
+const planMounted = ref(false);
+const dirty = ref(false);
+watch(
+  planning,
+  (v) => {
+    if (v) planMounted.value = true;
+  },
+  { flush: "sync" },
+);
+function finishPlan() {
+  dirty.value = false;
+  opened.value = false;
+}
+function mayLeave(editing = dirty.value) {
+  if (!editing && !manualPending.value) return true;
+  return new Promise((resolve) => {
+    dialog.warning({
+      title: editing ? "托管计划还没保存" : "本机任务正在执行",
+      content: editing
+        ? "保存后离开，或放弃这次修改。关闭提示可继续编辑。"
+        : `离开将中断以下角色的本机任务：${manualPending.value}。已经发出的请求无法撤回，回来后请先核实进度。`,
+      positiveText: editing ? "保存并离开" : "留在本页",
+      negativeText: editing ? "放弃修改" : "停止并离开",
+      maskClosable: false,
+      onPositiveClick: async () => {
+        if (!editing) {
+          resolve(false);
+          return;
+        }
+        planning.value = true;
+        const saved = await rolePlan.value?.save();
+        resolve(!!saved);
+      },
+      onNegativeClick: () => resolve(true),
+      onClose: () => resolve(false),
+      onEsc: () => resolve(false),
+    });
+  });
+}
+async function changeDrawer(show) {
+  if (!show && dirty.value && !(await mayLeave())) return;
+  opened.value = show;
+  if (!show) dirty.value = false;
+}
+async function release(r) {
+  try {
+    const response = await handBack(store, r.id, refresh, runs.value);
+    if (response.synced)
+      message.success("已交还，后台正在核实进度，原有计划不变");
+    else message.warning(response.error || "已断开，请先核实进度");
+  } catch (e) {
+    message.warning(e.message);
+  }
+}
+function act({ action, row, task }) {
+  if (action === "交还托管") return release(row);
+  if (
+    ["核实进度", "只读同步"].includes(action) &&
+    eligible(row, "overview-sync")
+  )
+    return run([row], "overview-sync");
+  if (action === "核对领奖" && eligible(row, "rewards"))
+    return confirmRun([row], "rewards");
+  inspect(row, task);
+}
+function roleLabel(id) {
+  const r = rows.value.find((row) => row.id === id);
+  return r ? [r.name, r.server].filter(Boolean).join(" · ") : "已移除角色";
+}
+function inspectLog(id, mode) {
+  const r = rows.value.find((r) => r.id === id);
+  if (r) inspect(r, mode);
+}
+async function copyReceipt(r) {
+  const receipt = [
+    r.day,
+    clock(r.start),
+    r.kind,
+    taskName(r.mode),
+    r.status,
+    r.n ? `#${r.n}` : "",
+    ...Object.entries(r.results).map(
+      ([k, v]) => `${taskName(k)} · ${v.status}`,
+    ),
+  ]
+    .filter(Boolean)
+    .join(" / ");
+  try {
+    await navigator.clipboard.writeText(receipt);
+    message.success("已复制执行摘要，不含登录资料和角色名");
+  } catch {
+    dialog.info({ title: "执行摘要", content: receipt });
+  }
+}
+onBeforeRouteLeave(async () => {
+  if (dirty.value && !(await mayLeave(true))) return false;
+  if (!(await mayLeave(false))) return false;
+  Object.assign(memory, {
+    tab: tab.value,
+    filter: filter.value,
+    query: query.value,
+    selected: [...selected.value],
+    logRole: logRole.value,
+    logTask: logTask.value,
+    tableOnly: tableOnly.value,
+    left: scroller.value?.scrollLeft,
+    top: window.scrollY,
+  });
+  return true;
+});
+function beforeUnload(e) {
+  if (!dirty.value && !manualPending.value) return;
+  e.preventDefault();
+  e.returnValue = "";
+}
+onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
+onMounted(async () => {
+  window.addEventListener("beforeunload", beforeUnload);
+  if (route.query.syncIds) {
+    const ids = [route.query.syncIds].flat();
+    await router.replace({ path: route.path });
+    await refresh();
+    const list = rows.value.filter((r) => ids.includes(r.id));
+    if (!list.length)
+      return message.warning("没有匹配到刚保存的角色，请重新核对");
+    tab.value = tabs[0];
+    query.value = "";
+    filter.value = filters[0];
+    await nextTick();
+    selected.value = list.map((r) => r.id);
+    return run(list, "overview-sync");
+  }
+  if (route.query.plan) return;
+  await nextTick();
+  requestAnimationFrame(() => {
+    if (scroller.value) scroller.value.scrollLeft = memory.left ?? 0;
+    if (memory.top) window.scrollTo({ top: memory.top });
+    const saved = memory.returning;
+    if (saved) {
+      delete memory.returning;
+      inspectLog(saved.id, saved.task);
+    }
+  });
+});
+async function openTaskPlan() {
+  planning.value = true;
+  await nextTick();
+  if (focus.value === "camp-attack") rolePlan.value?.showCamp();
+}
 async function openSpending() {
   planning.value = true;
   await nextTick();
@@ -1186,6 +1649,8 @@ function latest(id) {
   return item?.note ? `${clock(item.at)} · ${item.note}` : "";
 }
 function inspect(r, id = "") {
+  planMounted.value = id === "plan";
+  dirty.value = false;
   currentId.value = r.id;
   focus.value = id;
   planning.value = id === "plan";
@@ -1194,7 +1659,6 @@ function inspect(r, id = "") {
 watch(
   () => rows.value.map((r) => r.id),
   (ids) => {
-    selected.value = selected.value.filter((id) => ids.includes(id));
     if (opened.value && !current.value) opened.value = false;
     if (route.query.plan && ids.includes(route.query.plan)) {
       inspect(
@@ -1206,17 +1670,32 @@ watch(
   },
   { immediate: true },
 );
-function confirmRun(list, mode) {
-  const chosen = list.filter((r) => eligible(r, mode));
+function confirmRun(list, mode, once = false) {
+  const chosen = list.filter(
+    (r) =>
+      eligible(r, mode) ||
+      (once &&
+        mode === "camp-attack" &&
+        r.revision &&
+        !r.busy &&
+        !r.held &&
+        !r.needsSync &&
+        !r.blocked &&
+        !r.locks[mode]),
+  );
   if (!chosen.length)
     return message.warning("没有可执行的角色，请检查解锁条件、计划和连接");
-  const roleNames = (rows) => rows.map((r) => r.name).join("、");
+  const roleNames = (rows) => rows.map((r) => roleLabel(r.id)).join("、");
   const participants = (id) =>
     chosen.filter(
       (r) =>
         (mode === id || (mode === "all" && r.managed)) && canRunCycle(r, id),
     );
   const notice = [`将核对 ${chosen.length} 个角色（${roleNames(chosen)}）。`];
+  if (once)
+    notice.push(
+      "仅本次按当前营地阵容补足基础挑战，最多 10 场或 3 胜即停。不使用道具，不开启排程。",
+    );
   if (mode === "rewards")
     notice.push(
       "只领取已启用的积分、宝箱、礼包、邮件、塔章节和活动奖励，跳过战斗、抽奖和竞猜。不消耗金砖或库存道具。",
@@ -1265,7 +1744,11 @@ function confirmRun(list, mode) {
       notice.push(`已授权 · ${cost.name}（${roleNames(rows)}）· ${cost.note}`);
   }
   if (list.length > chosen.length)
-    notice.push("已跳过占用、等待连接、未解锁或未启用的角色。");
+    notice.push(
+      `已跳过占用、等待连接、未解锁或未启用的角色。${roleNames(
+        list.filter((r) => !chosen.includes(r)),
+      )}`,
+    );
   if (chosen.some((r) => !r.managed)) notice.push("本机角色请保持此页打开。");
   dialog.info({
     title: taskName(mode),
@@ -1278,7 +1761,7 @@ function confirmRun(list, mode) {
     positiveText: "确认执行",
     negativeText: "取消",
     onPositiveClick: () => {
-      void run(chosen, mode);
+      void run(chosen, mode, once);
     },
   });
 }
@@ -1290,8 +1773,17 @@ async function cancel(r) {
   }
 }
 function play(r) {
-  store.selectToken(r.id);
-  router.push("/admin/game-features");
+  if (r.busy || r.blocked || !r.local) return;
+  const task = focus.value;
+  memory.entering = { id: r.id, task: task || "daily" };
+  router
+    .push({
+      path: "/admin/game-features",
+      query: { role: r.id, task: task || "daily" },
+    })
+    .then(() => {
+      delete memory.entering;
+    });
 }
 </script>
 <style scoped lang="scss">
@@ -2118,6 +2610,80 @@ footer {
   }
   footer {
     padding-block: 5px;
+  }
+}
+button.metric {
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+button.metric:hover,
+button.metric[aria-pressed="true"] {
+  border-color: var(--teal);
+  background: var(--pond);
+}
+.log-tools {
+  padding: 10px 16px;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.log-tools .field {
+  max-width: 100%;
+}
+.scope-line {
+  font-size: 13px;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+  color: var(--sub);
+}
+@media (min-width: 1041px) and (max-height: 840px) {
+  .overview {
+    display: flex;
+    gap: 14px;
+    align-items: center;
+    margin-top: 6px;
+  }
+  .overview .scope-line {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0;
+    margin: 0;
+  }
+  .overview .inbox {
+    flex: 1;
+    margin: 0;
+  }
+  .board {
+    margin-top: 6px;
+  }
+}
+.role-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  background: var(--pond);
+  padding: 12px;
+  border-radius: 10px;
+  margin: 12px 0;
+}
+.role-summary span {
+  font-size: 13px;
+}
+@media (max-width: 800px) {
+  .stats .metric {
+    min-height: 52px;
+    padding: 6px 10px;
+  }
+  .scope-line {
+    font-size: 12px;
+  }
+  .scope-line .text-btn {
+    font-size: 12px;
+  }
+  .log-entry {
+    flex-wrap: wrap;
   }
 }
 </style>

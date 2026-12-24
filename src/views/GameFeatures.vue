@@ -68,14 +68,19 @@
       </div>
     </div>
 
-    <div class="workspace-layout container">
+    <div
+      class="workspace-layout container"
+      :class="{ managing: showTokenManager }"
+    >
       <aside class="role-sidebar" aria-label="角色列表">
         <div class="role-sidebar-heading">
           <h2>角色列表</h2>
           <span class="role-count">{{ tokenStore.gameTokens.length }}</span>
         </div>
-        <p class="role-sidebar-hint">点击角色即可切换</p>
-        <ul v-if="tokenStore.hasTokens" class="role-list">
+        <p v-if="!showTokenManager" class="role-sidebar-hint">
+          选择角色开始操作，托管任务会等待交还。
+        </p>
+        <ul v-if="!showTokenManager && tokenStore.hasTokens" class="role-list">
           <li v-for="token in tokenStore.gameTokens" :key="token.id">
             <button
               type="button"
@@ -111,21 +116,14 @@
                 当前
               </span>
             </button>
-            <RouterLink
-              v-if="showTokenManager"
-              class="plan-link"
-              :to="{ path: '/admin/dashboard', query: { plan: token.id } }"
-              >托管计划 →</RouterLink
-            >
           </li>
         </ul>
-        <p v-else class="role-empty">暂无角色，添加后即可在这里切换。</p>
+        <p v-else-if="!tokenStore.hasTokens" class="role-empty">
+          暂无角色，添加后即可在这里切换。
+        </p>
         <div class="role-sidebar-actions">
           <n-button type="primary" @click="openImport">添加角色</n-button>
-          <n-button
-            :type="showTokenManager ? 'primary' : 'default'"
-            @click="showTokenManager = true"
-          >
+          <n-button v-if="!showTokenManager" @click="showTokenManager = true">
             角色管理
           </n-button>
         </div>
@@ -159,6 +157,54 @@
         </section>
 
         <div v-if="!showTokenManager">
+          <div v-if="tokenStore.selectedToken" class="today-ui handoff">
+            <div>
+              <strong
+                >{{ tokenStore.selectedToken.name }} ·
+                {{ tokenStore.selectedToken.server || "未标注区服" }}</strong
+              >
+              <p v-if="managed && localSession">
+                你正在操作，后台等待交还。{{
+                  managed.plan.enabled
+                    ? "交还后按原计划继续。"
+                    : "自动执行仍暂停。"
+                }}
+              </p>
+              <p v-else-if="managed">
+                {{
+                  managed.held
+                    ? "当前有前台接管，请检查连接。"
+                    : "选择角色后接手。查看计划不会占用连接。"
+                }}
+              </p>
+              <p v-else>本机操作不会开启后台托管。</p>
+            </div>
+            <div class="tools">
+              <button
+                v-if="managed && localSession"
+                class="btn primary"
+                :disabled="returning"
+                @click="finish(true)"
+              >
+                交还托管并返回
+              </button>
+              <button
+                v-else-if="managed && !managed.held"
+                class="btn primary"
+                :disabled="managed.busy"
+                @click="selectRole(tokenStore.selectedToken)"
+              >
+                我来接手
+              </button>
+              <button class="btn" :disabled="returning" @click="finish(false)">
+                {{
+                  managed && localSession
+                    ? "保持接管，返回进度"
+                    : "返回今日进度"
+                }}
+              </button>
+            </div>
+          </div>
           <div class="features-grid-section">
             <GameStatus v-if="tokenStore.selectedToken" />
             <div v-else class="workspace-empty">
@@ -193,11 +239,13 @@
 <script setup>
 import { CloudDone } from "@vicons/ionicons5";
 import { useMessage } from "naive-ui";
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { computed, ref, watch } from "vue";
+import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
 import { useRoleOnline } from "@/composables/useRoleOnline";
 import { useTokenStore } from "@/stores/tokenStore";
+import { handBack } from "@/tasks/foreground";
 import { isNowInLegionWarTime } from "@/utils/clubBattleUtils";
+import { isDailyTaskActive } from "@/utils/dailyTaskState";
 import { canRefreshMethod } from "@/utils/tokenImport";
 import TokenImport from "@/views/TokenImport/TokenImport.vue";
 
@@ -220,7 +268,19 @@ const showTokenManager = computed({
 });
 const openImport = () => tokenManager.value?.openImport();
 const selectRole = (token) => {
-  if (tokenStore.selectToken(token.id)) showTokenManager.value = false;
+  if (returning.value) return;
+  // Switching roles cancels the previous panel's work through its selection
+  // watcher. Preventing the switch here would let pending reads start writes.
+  const previous = tokenStore.selectedToken?.id;
+  const pending = isDailyTaskActive(previous);
+  if (pending && previous === token.id) return;
+  if (tokenStore.selectToken(token.id)) {
+    if (pending)
+      message.info(
+        "已切换角色，原角色尚未发出的操作将停止。已提交的结果请核实进度。",
+      );
+    showTokenManager.value = false;
+  }
 };
 const connectionLabels = {
   connected: "已连接",
@@ -250,42 +310,61 @@ const connectionStatusText = computed(() => {
   return getRoleStatusText(tokenStore.selectedToken.id);
 });
 
-// 方法
-
-// 已移除 sendWebSocketMessage，使用 tokenStore.sendMessage 代替
-
-const connectWebSocket = () => {
-  if (!tokenStore.selectedToken) {
-    message.warning("请先选择一个Token");
-    showTokenManager.value = true;
-    return;
-  }
-
+const memory = online.backend.todayContext.value;
+const returning = ref(false);
+const currentId = computed(() => tokenStore.selectedToken?.id);
+const managed = computed(() => online.managed(currentId.value));
+const localSession = computed(
+  () =>
+    ["connecting", "connected"].includes(connectionStatus.value) ||
+    tokenStore.reconnectState(currentId.value),
+);
+function busy() {
+  if (!isDailyTaskActive(currentId.value)) return false;
+  message.warning("该角色正在执行任务，请等本次结果返回");
+  return true;
+}
+// Selecting a role explicitly starts a connection. Simply viewing this page
+// (including an old bookmarked URL) must not claim a hosted role.
+if (
+  !showTokenManager.value &&
+  memory.entering?.id === route.query.role &&
+  route.query.role
+) {
+  if (!tokenStore.selectToken(route.query.role))
+    message.warning("角色已移除，请重新选择");
+}
+async function finish(release) {
+  const id = currentId.value;
+  if (!id || returning.value || busy()) return;
+  returning.value = true;
   try {
-    const tokenId = tokenStore.selectedToken.id;
-    tokenStore.selectToken(tokenId);
-    message.info("正在建立 WebSocket 连接...");
-  } catch (error) {
-    console.error("WebSocket连接失败:", error);
-    message.error("WebSocket连接失败");
-  }
-};
-
-// handleWebSocketMessage 已移除，消息处理由 tokenStore 负责
-
-// 生命周期
-onMounted(() => {
-  // 检查是否需要连接 WebSocket
-  if (!showTokenManager.value && tokenStore.selectedToken) {
-    const status = tokenStore.getWebSocketStatus(tokenStore.selectedToken.id);
-    if (
-      status !== "connected" &&
-      status !== "connecting" &&
-      tokenStore.reconnectingTokenId !== tokenStore.selectedToken.id
-    ) {
-      connectWebSocket();
+    if (release) {
+      const result = await handBack(
+        tokenStore,
+        id,
+        online.backend.refresh,
+        online.backend.state.value.runs,
+      );
+      if (result.synced) message.success("已交还，后台正在核实进度");
+      else message.warning(result.error || "请先同步进度，核实后恢复托管");
     }
+    memory.returning = {
+      id,
+      task: route.query.role === id ? route.query.task : "",
+    };
+    await router.push("/admin/dashboard");
+  } catch (e) {
+    message.warning(e.message);
+  } finally {
+    returning.value = false;
   }
+}
+onBeforeRouteLeave(() => {
+  if (busy()) return false;
+  if (managed.value && localSession.value)
+    message.info("仍由本页接管，需在今日进度交还托管");
+  return true;
 });
 
 // 监听当前选中 Token 的连接错误（如 token 过期）并给出明确提示
@@ -344,10 +423,6 @@ watch(
   },
   { immediate: true },
 );
-
-onUnmounted(() => {
-  // WebSocket 连接由 tokenStore 管理，不需要手动清理
-});
 </script>
 
 <style scoped lang="scss">
@@ -889,5 +964,49 @@ onUnmounted(() => {
   .header-actions {
     max-width: 100%;
   }
+}
+.workspace-layout.managing {
+  display: block;
+}
+.managing .role-sidebar {
+  position: static;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+}
+.managing .role-sidebar-actions {
+  margin: 0;
+  padding: 0;
+  border: none;
+  display: flex;
+}
+.managing .role-sidebar-heading {
+  gap: 8px;
+}
+.handoff {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  border: 1px solid var(--stroke);
+  background: var(--pond);
+  padding: 12px 16px;
+  border-radius: 12px;
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+.handoff p {
+  color: var(--sub);
+  margin: 4px 0 0;
+  font-size: 13px;
+}
+.handoff .tools {
+  flex-wrap: wrap;
 }
 </style>

@@ -79,7 +79,7 @@
               }}
               份 BIN 和 {{ previewCount.配置 }} 项配置</b
             >
-            <p v-if="names.length">{{ names.join("、") }}</p>
+            <p style="white-space: pre-line">{{ backupImpact(preview) }}</p>
             <p>
               将把这些数据加密保存在服务器。已有角色的凭据和同名设置优先保留，不会自动启用托管计划。
             </p>
@@ -106,6 +106,7 @@ import {
   restoreFullBackup,
   snapshotFromBackup,
 } from "../utils/fullBackup";
+import { backupImpact, confirmCredentialExport } from "./importDialogs";
 import { databasePage, flushWorkspace, persistence, snapshot } from "./store";
 const dialog = useDialog();
 const show = ref(false);
@@ -118,9 +119,6 @@ const counts = computed(() => {
   return count(snapshot());
 });
 const previewCount = computed(() => count(preview.value));
-const names = computed(() =>
-  JSON.parse(preview.value.get("gameTokens") || "[]").map((t) => t.name),
-);
 function count(records) {
   const bins = [...records.keys()].filter((k) => k.startsWith("bin:")).length;
   return {
@@ -140,13 +138,9 @@ function retry() {
   flushWorkspace().catch(() => {});
 }
 function download() {
-  dialog.warning({
-    title: "确认下载备份",
-    content: "文件包含明文 Token 和 BIN 登录凭据，请仅保存在可信设备。",
-    positiveText: "确认下载",
-    negativeText: "取消",
-    onPositiveClick: async () => downloadBackupFile(await collectFullBackup()),
-  });
+  confirmCredentialExport(dialog, async () =>
+    downloadBackupFile(await collectFullBackup()),
+  );
 }
 async function readFile(event) {
   const file = event.target.files[0];

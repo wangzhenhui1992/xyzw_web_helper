@@ -3,120 +3,59 @@
     <div class="main-layout">
       <!-- Left Column -->
       <div class="left-column">
-        <!-- Header -->
-        <div
-          class="page-header"
-          style="
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 12px;
-          "
-        >
-          <div style="display: flex; align-items: center; gap: 16px">
+        <header class="page-header">
+          <div>
             <h2>批量日常任务</h2>
-            <div
-              style="
-                display: flex;
-                align-items: center;
-                gap: 12px;
-                padding: 8px 12px;
-                background-color: #f8f9fa;
-                border-radius: 8px;
-                border: 1px solid #e9ecef;
-              "
-            >
-              <div style="font-size: 14px; color: #495057">
-                共 {{ scheduledTasks.length }} 个定时任务
-              </div>
-              <div
-                v-if="shortestCountdownTask"
-                style="font-size: 14px; font-weight: 500; color: #1677ff"
-              >
-                即将执行：{{ shortestCountdownTask.task.name }} ({{
-                  shortestCountdownTask.countdown.formatted
-                }})
-              </div>
-              <div v-else style="font-size: 14px; color: #6c757d">
-                暂无定时任务
-              </div>
-              <div style="display: flex; gap: 8px">
-                <n-button type="primary" size="small" @click="openTaskModal">
-                  新增定时任务
-                </n-button>
-                <n-button size="small" @click="showTasksModal = true">
-                  查看定时任务
-                </n-button>
-                <n-button size="small" @click="exportConfig">
-                  导出配置
-                </n-button>
-                <n-upload
-                  :show-file-list="false"
-                  accept=".json"
-                  :custom-request="importConfig"
-                >
-                  <n-button size="small">导入配置</n-button>
-                </n-upload>
-              </div>
-              <div
-                class="setting-item"
-                style="
-                  flex-direction: row;
-                  justify-content: space-between;
-                  align-items: center;
-                "
-              >
-                <label class="setting-label">黑市采购清单配置</label>
-                <n-button size="small" @click="openBlackMarketPurchaseModal">
-                  点击配置
-                </n-button>
-              </div>
-            </div>
+            <p>
+              本页任务需保持页面打开，离开后定时任务会暂停。关闭网页后也要执行，请在今日进度设置托管。
+            </p>
           </div>
-          <div
-            style="
-              display: flex;
-              align-items: center;
-              gap: 12px;
-              padding: 8px 12px;
-              background-color: #f8f9fa;
-              border-radius: 8px;
-              border: 1px solid #e9ecef;
-            "
-          >
-            <n-button
-              type="primary"
-              @click="startBatch"
-              :disabled="isRunning || selectedTokens.length === 0"
-              size="medium"
+          <div class="batch-tools">
+            <n-button size="small" @click="openBatchSettings">
+              <template #icon
+                ><n-icon><Settings /></n-icon></template
+              >设置
+            </n-button>
+            <n-button size="small" @click="openTemplateManagerModal"
+              >任务模板</n-button
             >
-              {{ isRunning ? "执行中..." : "开始执行" }}
-            </n-button>
-            <n-button
-              @click="stopBatch"
-              :disabled="!isRunning"
-              type="error"
-              size="medium"
+            <n-button size="small" @click="openBlackMarketPurchaseModal"
+              >黑市采购清单配置</n-button
             >
-              停止
-            </n-button>
             <n-button
-              @click="openTemplateManagerModal"
-              type="info"
-              size="medium"
+              size="small"
+              @click="confirmCredentialExport(dialog, exportConfig)"
+              >导出配置</n-button
             >
-              任务模板
-            </n-button>
-            <n-button @click="openBatchSettings" type="default" size="medium">
-              <template #icon>
-                <n-icon>
-                  <Settings />
-                </n-icon>
-              </template>
-              设置
-            </n-button>
+            <n-upload
+              :show-file-list="false"
+              accept=".json"
+              :custom-request="importConfig"
+            >
+              <n-button size="small">导入配置</n-button>
+            </n-upload>
           </div>
+          <div class="batch-tools">
+            <span>本页定时任务 {{ scheduledTasks.length }} 个</span>
+            <span v-if="shortestCountdownTask"
+              >下次执行 · {{ shortestCountdownTask.task.name }} ({{
+                shortestCountdownTask.countdown.formatted
+              }})</span
+            >
+            <n-button size="small" @click="openTaskModal"
+              >新增定时任务</n-button
+            >
+            <n-button size="small" @click="showTasksModal = true"
+              >查看定时任务</n-button
+            >
+          </div>
+        </header>
+
+        <div v-if="isRunning" class="batch-tools batch-progress" role="status">
+          <span>本页正在执行 · {{ activeRoleNames.join("、") }}</span>
+          <n-button @click="stopBatch" type="error" :disabled="shouldStop">{{
+            shouldStop ? "正在停止" : "停止"
+          }}</n-button>
         </div>
 
         <n-card v-if="refreshReminderDue" size="small">
@@ -140,7 +79,10 @@
         </n-card>
 
         <!-- Token Selection -->
-        <n-card title="账号列表" class="token-list-card">
+        <n-card title="1 · 选择角色" class="token-list-card">
+          <p v-if="route.query.roles" class="batch-hint">
+            已带入角色管理的选择，请核对后再开始执行。
+          </p>
           <div style="margin-bottom: 16px">
             <!-- 分组管理和选择 -->
             <n-space vertical style="width: 100%">
@@ -267,7 +209,7 @@
               <n-grid
                 :x-gap="12"
                 :y-gap="8"
-                :cols="batchSettings.tokenListColumns"
+                :cols="`1 640:${batchSettings.tokenListColumns}`"
               >
                 <n-grid-item
                   v-for="gameToken in sortedTokens"
@@ -276,7 +218,7 @@
                   <div class="token-row">
                     <n-checkbox :value="gameToken.id" style="flex: 1">
                       <div class="token-item">
-                        <span>{{ gameToken.name }}</span>
+                        <span>{{ roleLabel(gameToken) }}</span>
                         <n-tag
                           size="small"
                           :type="getStatusType(gameToken.id)"
@@ -313,6 +255,7 @@
                     <n-button
                       size="tiny"
                       circle
+                      :aria-label="`${roleLabel(gameToken)} 日常任务设置`"
                       @click.stop="openSettings(gameToken)"
                     >
                       <template #icon>
@@ -328,42 +271,67 @@
           </n-space>
         </n-card>
 
+        <details v-if="recentResults.length" class="batch-receipts">
+          <summary>本页执行记录 · {{ recentResults.length }} 条</summary>
+          <p>有中断或未确认结果时，请先去今日进度同步，避免重复消耗。</p>
+          <router-link to="/">前往今日进度核实</router-link>
+          <p v-for="row in recentResults" :key="row.receiptId">
+            {{ new Date(row.start).toLocaleString() }} ·
+            {{ receiptName(row.id) }} · {{ row.note }}
+          </p>
+        </details>
         <!-- Batch Functions -->
-        <n-card title="批量功能列表" style="margin-top: 16px">
+        <n-card title="2 · 选择本次任务" style="margin-top: 16px">
+          <div class="batch-tools">
+            <strong
+              >已选 {{ selectedRoles.length }} /
+              {{ tokens.length }} 个角色</strong
+            >
+            <span>{{ selectedRoles.join("、") || "请先勾选角色" }}</span>
+          </div>
+          <div class="batch-tools batch-hint">
+            <n-button
+              type="primary"
+              @click="runImmediate('startBatch')"
+              :disabled="isRunning || !selectedRoles.length"
+              >开始执行</n-button
+            >
+            <span>日常补差 · 执行前核对名单与消耗，也可单独选择下方功能。</span>
+          </div>
           <n-tabs type="line" animated>
             <n-tab-pane name="daily" tab="日常">
               <n-space>
                 <n-button
                   size="small"
-                  @click="claimHangUpRewards"
+                  @click="runImmediate('claimHangUpRewards')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   领取挂机
                 </n-button>
                 <n-button
                   size="small"
-                  @click="batchAddHangUpTime"
+                  @click="runImmediate('batchAddHangUpTime')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   一键加钟
                 </n-button>
                 <n-button
                   size="small"
-                  @click="resetBottles"
+                  @click="runImmediate('resetBottles')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   重置罐子
                 </n-button>
                 <n-button
                   size="small"
-                  @click="batchlingguanzi"
+                  @click="runImmediate('batchlingguanzi')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   一键领取罐子
                 </n-button>
                 <n-button
                   size="small"
-                  @click="batchclubsign"
+                  @click="runImmediate('batchclubsign')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   一键俱乐部签到
@@ -377,14 +345,14 @@
                 </n-button>
                 <n-button
                   size="small"
-                  @click="batchStudy"
+                  @click="runImmediate('batchStudy')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   一键答题
                 </n-button>
                 <n-button
                   size="small"
-                  @click="batcharenafight"
+                  @click="runImmediate('batcharenafight')"
                   :disabled="
                     isRunning ||
                     selectedTokens.length === 0 ||
@@ -395,28 +363,28 @@
                 </n-button>
                 <n-button
                   size="small"
-                  @click="store_syncpurchaseconfig"
+                  @click="runImmediate('store_syncpurchaseconfig')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   一键配置黑市清单
                 </n-button>
                 <n-button
                   size="small"
-                  @click="store_purchase"
+                  @click="runImmediate('store_purchase')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   一键黑市采购
                 </n-button>
                 <n-button
                   size="small"
-                  @click="collection_claimfreereward"
+                  @click="runImmediate('collection_claimfreereward')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   一键领取珍宝阁
                 </n-button>
                 <n-button
                   size="small"
-                  @click="batchGenieSweep"
+                  @click="runImmediate('batchGenieSweep')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   一键灯神扫荡
@@ -437,7 +405,7 @@
                 <n-button
                   size="small"
                   title="逐号领取活动奖励和免费珍宝，将今日寻宝补到 10 次。券不足或进度待确认时停止寻宝，继续领取已达标奖励。"
-                  @click="batchXuanwuBlessing"
+                  @click="runImmediate('batchXuanwuBlessing')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   一键换皮寻宝
@@ -448,14 +416,14 @@
               <n-space>
                 <n-button
                   size="small"
-                  @click="climbTower"
+                  @click="runImmediate('climbTower')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   一键爬塔
                 </n-button>
                 <n-button
                   size="small"
-                  @click="batchmengjing"
+                  @click="runImmediate('batchmengjing')"
                   :disabled="
                     isRunning ||
                     selectedTokens.length === 0 ||
@@ -466,21 +434,21 @@
                 </n-button>
                 <n-button
                   size="small"
-                  @click="skinChallenge"
+                  @click="runImmediate('skinChallenge')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   一键换皮闯关
                 </n-button>
                 <n-button
                   size="small"
-                  @click="batchClaimPeachTasks"
+                  @click="runImmediate('batchClaimPeachTasks')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   一键领取蟠桃园任务
                 </n-button>
                 <n-button
                   size="small"
-                  @click="batchBuyDreamItems"
+                  @click="runImmediate('batchBuyDreamItems')"
                   :disabled="
                     isRunning ||
                     selectedTokens.length === 0 ||
@@ -505,14 +473,14 @@
                 <n-button
                   size="small"
                   :disabled="isRunning || selectedTokens.length === 0"
-                  @click="batchApexGuess()"
+                  @click="runImmediate('batchApexGuess')"
                 >
                   逐鹿盐山竞猜
                 </n-button>
                 <n-button
                   size="small"
                   :disabled="isRunning || selectedTokens.length === 0"
-                  @click="batchApexVote()"
+                  @click="runImmediate('batchApexVote')"
                 >
                   逐鹿盐山助威（每号用完鼓槌）
                 </n-button>
@@ -522,7 +490,7 @@
               <n-space>
                 <n-button
                   size="small"
-                  @click="batchbaoku13"
+                  @click="runImmediate('batchbaoku13')"
                   :disabled="
                     isRunning ||
                     selectedTokens.length === 0 ||
@@ -533,7 +501,7 @@
                 </n-button>
                 <n-button
                   size="small"
-                  @click="batchbaoku45"
+                  @click="runImmediate('batchbaoku45')"
                   :disabled="
                     isRunning ||
                     selectedTokens.length === 0 ||
@@ -559,7 +527,7 @@
                 <span class="weird-tower-count-unit">次</span>
                 <n-button
                   size="small"
-                  @click="climbWeirdTower"
+                  @click="runImmediate('climbWeirdTower')"
                   :disabled="
                     isRunning ||
                     selectedTokens.length === 0 ||
@@ -570,7 +538,7 @@
                 </n-button>
                 <n-button
                   size="small"
-                  @click="batchUseItems"
+                  @click="runImmediate('batchUseItems')"
                   :disabled="
                     isRunning ||
                     selectedTokens.length === 0 ||
@@ -581,7 +549,7 @@
                 </n-button>
                 <n-button
                   size="small"
-                  @click="batchMergeItems"
+                  @click="runImmediate('batchMergeItems')"
                   :disabled="
                     isRunning ||
                     selectedTokens.length === 0 ||
@@ -592,7 +560,7 @@
                 </n-button>
                 <n-button
                   size="small"
-                  @click="batchClaimFreeEnergy"
+                  @click="runImmediate('batchClaimFreeEnergy')"
                   :disabled="
                     isRunning ||
                     selectedTokens.length === 0 ||
@@ -621,7 +589,7 @@
                 </n-button>
                 <n-button
                   size="small"
-                  @click="batchClaimBoxPointReward"
+                  @click="runImmediate('batchClaimBoxPointReward')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   领取宝箱积分
@@ -649,35 +617,35 @@
                 </n-button>
                 <n-button
                   size="small"
-                  @click="batchHeroUpgrade"
+                  @click="runImmediate('batchHeroUpgrade')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   一键英雄升星
                 </n-button>
                 <n-button
                   size="small"
-                  @click="batchBookUpgrade"
+                  @click="runImmediate('batchBookUpgrade')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   一键图鉴升星
                 </n-button>
                 <n-button
                   size="small"
-                  @click="batchClaimStarRewards"
+                  @click="runImmediate('batchClaimStarRewards')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   一键领取图鉴奖励
                 </n-button>
                 <n-button
                   size="small"
-                  @click="legion_storebuygoods"
+                  @click="runImmediate('legion_storebuygoods')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   一键购买四圣碎片
                 </n-button>
                 <n-button
                   size="small"
-                  @click="legionStoreBuySkinCoins"
+                  @click="runImmediate('legionStoreBuySkinCoins')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   一键购买俱乐部5皮肤币
@@ -688,7 +656,7 @@
               <n-space>
                 <n-button
                   size="small"
-                  @click="batchLegacyClaim"
+                  @click="runImmediate('batchLegacyClaim')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   批量功法残卷领取
@@ -706,21 +674,21 @@
               <n-space>
                 <n-button
                   size="small"
-                  @click="batchClaimWeeklyRewards"
+                  @click="runImmediate('batchClaimWeeklyRewards')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   领取周常奖励
                 </n-button>
                 <n-button
                   size="small"
-                  @click="batchClaimActivityRewards"
+                  @click="runImmediate('batchClaimActivityRewards')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   领取活动奖励
                 </n-button>
                 <n-button
                   size="small"
-                  @click="batchCheckMonthlyProgress"
+                  @click="runImmediate('batchCheckMonthlyProgress')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   检查月度进度
@@ -731,14 +699,14 @@
               <n-space>
                 <n-button
                   size="small"
-                  @click="batchTopUpFish"
+                  @click="runImmediate('batchTopUpFish')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   一键钓鱼补齐
                 </n-button>
                 <n-button
                   size="small"
-                  @click="batchTopUpArena"
+                  @click="runImmediate('batchTopUpArena')"
                   :disabled="
                     isRunning ||
                     selectedTokens.length === 0 ||
@@ -1111,13 +1079,13 @@
               v-model:value="selectedTokensForApply"
               style="margin-top: 8px"
             >
-              <n-grid :cols="2" :x-gap="12" :y-gap="8">
+              <n-grid cols="1 530:2" :x-gap="12" :y-gap="8">
                 <n-grid-item
                   v-for="gameToken in sortedTokens"
                   :key="gameToken.id"
                 >
                   <n-checkbox :value="gameToken.id">{{
-                    gameToken.name
+                    roleLabel(gameToken)
                   }}</n-checkbox>
                 </n-grid-item>
               </n-grid>
@@ -1127,7 +1095,7 @@
         <div class="modal-actions" style="margin-top: 20px; text-align: right">
           <n-button @click="showApplyTemplateModal = false">取消</n-button>
           <n-button
-            @click="applyTemplate"
+            @click="reviewTemplate"
             type="success"
             :disabled="
               !selectedTemplateId || selectedTokensForApply.length === 0
@@ -1683,7 +1651,7 @@
           <div class="setting-item">
             <label class="setting-label">兑换码列表</label>
             <n-input
-              v-model:value="batchSettings.cdkCodes"
+              v-model:value="batchDraft.cdkCodes"
               type="textarea"
               placeholder="例如：&#10;vip666&#10;VIP666&#10;happy666"
               :autosize="{ minRows: 7, maxRows: 14 }"
@@ -1692,7 +1660,7 @@
           <div class="setting-item">
             <label class="setting-label">平台类型</label>
             <n-input
-              v-model:value="batchSettings.cdkPlatformType"
+              v-model:value="batchDraft.cdkPlatformType"
               placeholder="默认 h5"
             />
           </div>
@@ -1710,7 +1678,7 @@
           <n-button
             type="primary"
             @click="executeRedeemCodes"
-            :disabled="!batchSettings.cdkCodes?.trim()"
+            :disabled="!batchDraft.cdkCodes?.trim()"
           >
             开始兑换
           </n-button>
@@ -1896,7 +1864,7 @@
           >
             <div style="font-weight: bold">{{ task.name }}</div>
             <n-switch
-              v-model:value="task.enabled"
+              :value="task.enabled"
               @update:value="toggleTaskEnabled(task.id, $event)"
             >
             </n-switch>
@@ -2117,13 +2085,13 @@
             </div>
 
             <n-checkbox-group v-model:value="taskForm.selectedTokens">
-              <n-grid :cols="2" :x-gap="12" :y-gap="8">
+              <n-grid cols="1 530:2" :x-gap="12" :y-gap="8">
                 <n-grid-item
                   v-for="gameToken in sortedTokens"
                   :key="gameToken.id"
                 >
                   <n-checkbox :value="gameToken.id">{{
-                    gameToken.name
+                    roleLabel(gameToken)
                   }}</n-checkbox>
                 </n-grid-item>
               </n-grid>
@@ -2161,7 +2129,7 @@
                   :name="group.name"
                   :tab="group.label"
                 >
-                  <n-grid :cols="2" :x-gap="12" :y-gap="8">
+                  <n-grid cols="1 530:2" :x-gap="12" :y-gap="8">
                     <n-grid-item
                       v-for="task in groupedAvailableTasks[group.name]"
                       :key="task.value"
@@ -2181,7 +2149,7 @@
                   name="other"
                   tab="其他"
                 >
-                  <n-grid :cols="2" :x-gap="12" :y-gap="8">
+                  <n-grid cols="1 530:2" :x-gap="12" :y-gap="8">
                     <n-grid-item
                       v-for="task in groupedAvailableTasks.other"
                       :key="task.value"
@@ -2228,7 +2196,7 @@
       style="width: 90%; max-width: 700px"
     >
       <div class="settings-content">
-        <n-grid :cols="2" :x-gap="24">
+        <n-grid cols="1 640:2" :x-gap="24">
           <!-- 左列：批量操作设置 -->
           <n-grid-item>
             <n-divider title-placement="left" style="margin: 1px 0 8px 0"
@@ -2245,7 +2213,7 @@
               >
                 <label class="setting-label">开箱数量(10倍)</label>
                 <n-input-number
-                  v-model:value="batchSettings.boxCount"
+                  v-model:value="batchDraft.boxCount"
                   :min="10"
                   :max="10000"
                   :step="10"
@@ -2263,7 +2231,7 @@
               >
                 <label class="setting-label">钓鱼数量(10倍)</label>
                 <n-input-number
-                  v-model:value="batchSettings.fishCount"
+                  v-model:value="batchDraft.fishCount"
                   :min="10"
                   :max="10000"
                   :step="10"
@@ -2281,7 +2249,7 @@
               >
                 <label class="setting-label">招募数量(10倍)</label>
                 <n-input-number
-                  v-model:value="batchSettings.recruitCount"
+                  v-model:value="batchDraft.recruitCount"
                   :min="10"
                   :max="10000"
                   :step="10"
@@ -2299,7 +2267,7 @@
               >
                 <label class="setting-label">默认宝箱类型</label>
                 <n-select
-                  v-model:value="batchSettings.defaultBoxType"
+                  v-model:value="batchDraft.defaultBoxType"
                   :options="boxTypeOptions"
                   size="small"
                   style="width: 100px"
@@ -2315,7 +2283,7 @@
               >
                 <label class="setting-label">默认鱼竿类型</label>
                 <n-select
-                  v-model:value="batchSettings.defaultFishType"
+                  v-model:value="batchDraft.defaultFishType"
                   :options="fishTypeOptions"
                   size="small"
                   style="width: 100px"
@@ -2331,7 +2299,7 @@
               >
                 <label class="setting-label">按积分开箱目标</label>
                 <n-input-number
-                  v-model:value="batchSettings.targetBoxPoints"
+                  v-model:value="batchDraft.targetBoxPoints"
                   :min="1"
                   :max="1000000"
                   :step="100"
@@ -2367,7 +2335,7 @@
               >
                 <label class="setting-label">接收者ID</label>
                 <n-input-number
-                  v-model:value="batchSettings.receiverId"
+                  v-model:value="batchDraft.receiverId"
                   placeholder="ID"
                   size="small"
                   style="width: 100px"
@@ -2384,7 +2352,7 @@
               >
                 <label class="setting-label">密码</label>
                 <n-input
-                  v-model:value="batchSettings.password"
+                  v-model:value="batchDraft.password"
                   type="password"
                   placeholder="密码"
                   size="small"
@@ -2409,7 +2377,7 @@
               >
                 <label class="setting-label">命令延迟</label>
                 <n-input-number
-                  v-model:value="batchSettings.commandDelay"
+                  v-model:value="batchDraft.commandDelay"
                   :min="100"
                   :max="2000"
                   :step="100"
@@ -2427,7 +2395,7 @@
               >
                 <label class="setting-label">任务间延迟</label>
                 <n-input-number
-                  v-model:value="batchSettings.taskDelay"
+                  v-model:value="batchDraft.taskDelay"
                   :min="100"
                   :max="2000"
                   :step="100"
@@ -2445,7 +2413,7 @@
               >
                 <label class="setting-label">操作延迟</label>
                 <n-input-number
-                  v-model:value="batchSettings.actionDelay"
+                  v-model:value="batchDraft.actionDelay"
                   :min="100"
                   :max="2000"
                   :step="100"
@@ -2463,7 +2431,7 @@
               >
                 <label class="setting-label">战斗延迟</label>
                 <n-input-number
-                  v-model:value="batchSettings.battleDelay"
+                  v-model:value="batchDraft.battleDelay"
                   :min="100"
                   :max="2000"
                   :step="100"
@@ -2481,7 +2449,7 @@
               >
                 <label class="setting-label">刷新延迟</label>
                 <n-input-number
-                  v-model:value="batchSettings.refreshDelay"
+                  v-model:value="batchDraft.refreshDelay"
                   :min="500"
                   :max="3000"
                   :step="100"
@@ -2499,7 +2467,7 @@
               >
                 <label class="setting-label">长延迟</label>
                 <n-input-number
-                  v-model:value="batchSettings.longDelay"
+                  v-model:value="batchDraft.longDelay"
                   :min="1000"
                   :max="10000"
                   :step="500"
@@ -2522,7 +2490,7 @@
               >
                 <label class="setting-label">最大并发数</label>
                 <n-input-number
-                  v-model:value="batchSettings.maxActive"
+                  v-model:value="batchDraft.maxActive"
                   :min="1"
                   :max="20"
                   :step="1"
@@ -2540,7 +2508,7 @@
               >
                 <label class="setting-label">连接超时(ms)</label>
                 <n-input-number
-                  v-model:value="batchSettings.connectionTimeout"
+                  v-model:value="batchDraft.connectionTimeout"
                   :min="1000"
                   :max="30000"
                   :step="1000"
@@ -2558,7 +2526,7 @@
               >
                 <label class="setting-label">重连等待(ms)</label>
                 <n-input-number
-                  v-model:value="batchSettings.reconnectDelay"
+                  v-model:value="batchDraft.reconnectDelay"
                   :min="100"
                   :max="5000"
                   :step="100"
@@ -2581,7 +2549,7 @@
               >
                 <label class="setting-label">列表每行数量</label>
                 <n-input-number
-                  v-model:value="batchSettings.tokenListColumns"
+                  v-model:value="batchDraft.tokenListColumns"
                   :min="1"
                   :max="10"
                   :step="1"
@@ -2599,7 +2567,7 @@
               >
                 <label class="setting-label">最大日志条目</label>
                 <n-input-number
-                  v-model:value="batchSettings.maxLogEntries"
+                  v-model:value="batchDraft.maxLogEntries"
                   :min="100"
                   :max="5000"
                   :step="100"
@@ -2617,7 +2585,7 @@
               >
                 <label class="setting-label">定时提醒刷新页面</label>
                 <n-switch
-                  v-model:value="batchSettings.enableRefresh"
+                  v-model:value="batchDraft.enableRefresh"
                   aria-label="定时提醒刷新页面"
                 />
               </div>
@@ -2628,11 +2596,11 @@
                   justify-content: space-between;
                   align-items: center;
                 "
-                v-if="batchSettings.enableRefresh"
+                v-if="batchDraft.enableRefresh"
               >
                 <label class="setting-label">提醒间隔（分钟）</label>
                 <n-input-number
-                  v-model:value="batchSettings.refreshInterval"
+                  v-model:value="batchDraft.refreshInterval"
                   :min="10"
                   :max="1440"
                   :step="30"
@@ -2649,7 +2617,7 @@
             style="margin-right: 12px"
             >取消</n-button
           >
-          <n-button type="primary" @click="saveBatchSettings"
+          <n-button type="primary" @click="saveBatchSettings(batchDraft)"
             >保存设置</n-button
           >
         </div>
@@ -2933,7 +2901,7 @@
                     :key="gameToken.id"
                   >
                     <n-checkbox :value="gameToken.id">{{
-                      gameToken.name
+                      roleLabel(gameToken)
                     }}</n-checkbox>
                   </n-grid-item>
                 </n-grid>
@@ -3142,8 +3110,7 @@
 
 <script setup>
 import { Settings } from "@vicons/ionicons5";
-import { useMessage } from "naive-ui";
-
+import { useDialog, useMessage } from "naive-ui";
 // Import required dependencies
 import {
   computed,
@@ -3155,14 +3122,22 @@ import {
   ref,
   watch,
 } from "vue";
+import { onBeforeRouteLeave, useRoute } from "vue-router";
 import CampSettingsFields from "@/components/Club/CampSettingsFields.vue";
+import {
+  confirmCredentialExport,
+  confirmTokenImport,
+} from "@/persistence/importDialogs";
 import {
   appStorage,
   claimWorkspaceSlot,
   databasePage,
+  flushWorkspace,
+  persistence,
 } from "@/persistence/store";
 import { $emit } from "@/stores/events/index.ts";
-import { gameTokens, tokenGroups, useTokenStore } from "@/stores/tokenStore";
+
+import { tokenGroups, useTokenStore } from "@/stores/tokenStore";
 import { api } from "@/tasks/api";
 // Import batch task modules
 import {
@@ -3205,8 +3180,22 @@ import {
   defaultBlackMarketPurchaseList,
   normalizeBlackMarketPurchaseList,
 } from "@/utils/batch/blackMarketConfig";
+import { confirmRun, roleLabel } from "@/utils/batch/confirmRun.js";
+import { beginReceipt, readReceipts } from "@/utils/batch/receipts.js";
+import {
+  actionCost,
+  checkActionLimits,
+  costKeys,
+  dailyCosts,
+  enqueueRole,
+  freeSettings,
+  reviewedSettings,
+  selectedRoleIds,
+  taskLabel,
+} from "@/utils/batch/runScope.js";
 import { CAMP_DEFAULTS } from "@/utils/campChallenge.js";
 import { DailyTaskRunner } from "@/utils/dailyTaskRunner";
+import { runWithDailyTaskLock } from "@/utils/dailyTaskState";
 import { goldItemsConfig, merchantConfig } from "@/utils/dreamConstants";
 
 import { isSameGameValue } from "@/utils/gameValue.js";
@@ -3216,6 +3205,8 @@ import { DEFAULT_WEIRD_TOWER_MAX_CLIMB } from "@/utils/towerClimbLimit.js";
 // Initialize token store, message service, and task runner
 const tokenStore = useTokenStore();
 const message = useMessage();
+const dialog = useDialog();
+const route = useRoute();
 const weirdTowerMaxClimb = ref(DEFAULT_WEIRD_TOWER_MAX_CLIMB);
 
 // 排序配置（从工作台读取，与TokenImport共享）
@@ -3397,7 +3388,17 @@ const warGuessActivityTip = computed(() => {
 });
 
 const selectedTokens = ref([]);
-const tokenStatus = ref({}); // { tokenId: 'waiting' | 'running' | 'completed' | 'failed' }
+watch(
+  () => route.query.roles,
+  (ids) => {
+    const next = selectedRoleIds(ids, tokens.value);
+    selectedTokens.value = next;
+    if (ids && next.length !== (Array.isArray(ids) ? ids.length : 1))
+      message.warning("已过滤重复或已移除的角色，请核对选择范围");
+  },
+  { immediate: true },
+);
+const tokenStatus = ref(Object.create(null)); // { tokenId: 'waiting' | 'running' | 'completed' | 'failed' }
 const isRunning = ref(false);
 const shouldStop = ref(false);
 
@@ -3505,6 +3506,38 @@ const openWarGuessModal = () => {
   }
 };
 
+// Read-only previews use the same role queue as writes. Never initialize a
+// battle or leave a temporary connection/slot occupied after looking someone up.
+async function readPreview(id, read) {
+  if (!isRunning.value) shouldStop.value = false;
+  return enqueueRole(id, () =>
+    runWithDailyTaskLock(id, async () => {
+      let ownsSlot = false;
+      try {
+        if (disposed || shouldStop.value) throw new Error("查询已取消");
+        await ensureConnection(
+          id,
+          2,
+          (owned) => {
+            ownsSlot = owned;
+          },
+          false,
+        );
+        if (disposed || shouldStop.value) throw new Error("查询已取消");
+        return await read();
+      } finally {
+        if (ownsSlot) {
+          try {
+            tokenStore.closeWebSocketConnection(id);
+          } finally {
+            releaseConnectionSlot();
+          }
+        }
+      }
+    }),
+  );
+}
+
 const fetchWarGuessRank = async () => {
   if (selectedTokens.value.length === 0) {
     message.warning("请先选择一个账号用于获取月赛助威数据");
@@ -3522,19 +3555,13 @@ const fetchWarGuessRank = async () => {
       type: "info",
     });
 
-    // Ensure connection
-    const status = tokenStore.getWebSocketStatus(tokenId);
-    if (status !== "connected") {
-      tokenStore.createWebSocketConnection(tokenId, token.token, token.wsUrl);
-      await new Promise((r) => setTimeout(r, 2000)); // Wait for connection
-    }
-
-    // Fetch rank
-    const res = await tokenStore.sendMessageWithPromise(
-      tokenId,
-      "warguess_getrank",
-      { bfId: "" },
-      5000,
+    const res = await readPreview(tokenId, () =>
+      tokenStore.sendMessageWithPromise(
+        tokenId,
+        "warguess_getrank",
+        { bfId: "" },
+        5000,
+      ),
     );
 
     if (res && res.list) {
@@ -3573,7 +3600,11 @@ const handleWarGuessCheer = async () => {
   // Close modal
   showWarGuessModal.value = false;
   // Call the batch function
-  await batchWarGuessCheer(selectedWarGuessLegionId.value, warGuessCoin.value);
+  await runImmediate(
+    "batchWarGuessCheer",
+    selectedWarGuessLegionId.value,
+    warGuessCoin.value,
+  );
 };
 
 // ======================
@@ -3616,16 +3647,12 @@ const fetchApplyLegionTargetInfo = async () => {
       type: "info",
     });
 
-    const status = tokenStore.getWebSocketStatus(tokenId);
-    if (status !== "connected") {
-      tokenStore.createWebSocketConnection(tokenId, token.token, token.wsUrl);
-      await new Promise((r) => setTimeout(r, 2000));
-    }
-
-    applyLegionPreview.value = await queryLegionById(
-      tokenId,
-      applyLegionTargetId.value,
+    const target = applyLegionTargetId.value;
+    const result = await readPreview(tokenId, () =>
+      queryLegionById(tokenId, target),
     );
+    if (target !== applyLegionTargetId.value) return;
+    applyLegionPreview.value = result;
 
     addLog({
       time: new Date().toLocaleTimeString(),
@@ -3647,13 +3674,16 @@ const fetchApplyLegionTargetInfo = async () => {
 };
 
 const handleBatchApplyLegion = async () => {
-  if (!applyLegionPreview.value?.id) {
+  if (
+    !applyLegionPreview.value?.id ||
+    Number(applyLegionTargetId.value) !== Number(applyLegionPreview.value.id)
+  ) {
     message.warning("请先查询并确认目标俱乐部");
     return;
   }
 
   showApplyLegionModal.value = false;
-  await batchApplyLegion(applyLegionPreview.value.id);
+  await runImmediate("batchApplyLegion", applyLegionPreview.value.id);
 };
 
 // Settings Modal State
@@ -3723,6 +3753,7 @@ const helperModalTitle = computed(() => {
 
 // Batch Settings State
 const showBatchSettingsModal = ref(false);
+const batchDraft = ref({});
 
 const defaultDreamPurchaseList = [];
 for (const merchantId in goldItemsConfig) {
@@ -3791,20 +3822,33 @@ const loadBatchSettings = () => {
 };
 
 // Save batch settings to the workspace
-const saveBatchSettings = () => {
+async function confirmSave(text) {
   try {
-    appStorage.setItem("batchSettings", JSON.stringify(batchSettings));
-    message.success("定时批量任务设置已保存");
-    showBatchSettingsModal.value = false;
-  } catch (error) {
-    console.error("Failed to save batch settings:", error);
-    message.error("保存设置失败");
+    await flushWorkspace();
+    if (persistence.conflict || persistence.error || persistence.locked)
+      throw new Error("工作台保存未确认");
+    message.success(text);
+    return true;
+  } catch {
+    message.error("工作台未确认保存，改动暂留本页，请先重试保存");
+    return false;
   }
+}
+const saveBatchSettings = async (settings) => {
+  if (!Number.isInteger(settings.maxActive) || settings.maxActive < 1) {
+    message.error("请先设置有效的并发连接数");
+    return false;
+  }
+  appStorage.setItem("batchSettings", JSON.stringify(settings));
+  if (!(await confirmSave("批量任务设置已保存"))) return false;
+  Object.assign(batchSettings, clone(settings));
+  showBatchSettingsModal.value = false;
+  return true;
 };
 
 // Open batch settings modal
 const openBatchSettings = () => {
-  loadBatchSettings();
+  batchDraft.value = clone(batchSettings);
   showBatchSettingsModal.value = true;
 };
 
@@ -3961,24 +4005,7 @@ const cronNextRuns = ref([]);
 // Track executing tasks for UI loading state
 const executingTaskIds = ref([]);
 
-// Manual execute task
-const manualExecuteTask = async (task) => {
-  if (executingTaskIds.value.includes(task.id)) return;
-
-  // Reset stop flag if not running, to allow manual execution
-  if (!isRunning.value && shouldStop.value) {
-    shouldStop.value = false;
-  }
-
-  try {
-    message.info(`开始执行任务: ${task.name}`);
-    await executeScheduledTask(task);
-    message.success(`任务 ${task.name} 执行完成`);
-  } catch (e) {
-    console.error(`执行任务 ${task.name} 失败:`, e);
-    message.error(`任务 ${task.name} 执行失败`);
-  }
-};
+const manualExecuteTask = (task) => executeScheduledTask(task, true);
 
 // Load scheduled tasks from the workspace
 const loadScheduledTasks = () => {
@@ -4000,15 +4027,21 @@ const loadScheduledTasks = () => {
 };
 
 // Save scheduled tasks to the workspace
-const saveScheduledTasks = () => {
+const saveScheduledTasks = async () => {
   try {
-    const dataToSave = JSON.stringify(scheduledTasks.value);
-
-    appStorage.setItem("scheduledTasks", dataToSave);
-    // Verify save was successful
-    appStorage.getItem("scheduledTasks");
-  } catch (error) {
-    console.error("Failed to save scheduled tasks:", error);
+    appStorage.setItem("scheduledTasks", JSON.stringify(scheduledTasks.value));
+    await flushWorkspace();
+    if (
+      persistence.stale ||
+      persistence.conflict ||
+      persistence.error ||
+      persistence.locked
+    )
+      throw new Error("工作台保存未确认");
+    return true;
+  } catch {
+    message.error("定时任务未确认保存，请先重试保存并核对计划");
+    return false;
   }
 };
 
@@ -4020,7 +4053,7 @@ const openTaskModal = () => {
     runType: "daily",
     runTime: undefined,
     cronExpression: "",
-    selectedTokens: [],
+    selectedTokens: [...selectedTokens.value],
     selectedTasks: [],
     legionApplyTargetId: null,
     enabled: true,
@@ -4032,7 +4065,7 @@ const openTaskModal = () => {
 // Edit existing task
 const editTask = (task) => {
   editingTask.value = task;
-  const taskData = { ...task };
+  const taskData = clone(task);
   if (
     task.runType === "daily" &&
     task.runTime &&
@@ -4096,7 +4129,7 @@ const parseCronExpression = (expression) => {
 // 注: calculateNextRuns 已从 @/utils/batch 导入
 
 // Save task (create or update)
-const saveTask = () => {
+const saveTask = async () => {
   if (!taskForm.name) {
     message.warning("请输入任务名称");
     return;
@@ -4162,6 +4195,14 @@ const saveTask = () => {
     enabled: taskForm.enabled,
   };
 
+  try {
+    const plan = capturePlan(taskData);
+    if (!(await confirmPlan(plan, true))) return;
+    taskData.approved = scopeOf(plan);
+  } catch (error) {
+    planError(error);
+    return;
+  }
   const isNew = !editingTask.value;
 
   if (editingTask.value) {
@@ -4177,7 +4218,11 @@ const saveTask = () => {
     scheduledTasks.value.push(taskData);
   }
 
-  saveScheduledTasks();
+  if (!(await saveScheduledTasks())) {
+    // A retry must update the same pending schedule, not create a duplicate.
+    editingTask.value = taskData;
+    return;
+  }
 
   // Add log entry for task save
   addTaskSaveLog(taskData, isNew, addLog);
@@ -4187,11 +4232,11 @@ const saveTask = () => {
 };
 
 // Delete task
-const deleteTask = (taskId) => {
+const deleteTask = async (taskId) => {
   const task = scheduledTasks.value.find((t) => t.id === taskId);
   if (task) {
     scheduledTasks.value = scheduledTasks.value.filter((t) => t.id !== taskId);
-    saveScheduledTasks();
+    if (!(await saveScheduledTasks())) return;
     addLog({
       time: new Date().toLocaleTimeString(),
       message: `=== 定时任务 ${task.name} 已删除 ===`,
@@ -4202,11 +4247,25 @@ const deleteTask = (taskId) => {
 };
 
 // Toggle task enabled state
-const toggleTaskEnabled = (taskId, enabled) => {
+const toggleTaskEnabled = async (taskId, enabled) => {
   const task = scheduledTasks.value.find((t) => t.id === taskId);
   if (task) {
+    if (enabled) {
+      try {
+        const plan = capturePlan(task);
+        if (
+          !(await confirmPlan(plan, true)) ||
+          !scheduledTasks.value.includes(task)
+        )
+          return;
+        task.approved = scopeOf(plan);
+      } catch (error) {
+        planError(error);
+        return;
+      }
+    }
     task.enabled = enabled;
-    saveScheduledTasks();
+    if (!(await saveScheduledTasks())) return;
     message.success(`定时任务已${enabled ? "启用" : "禁用"}`);
     addLog({
       time: new Date().toLocaleTimeString(),
@@ -4344,104 +4403,13 @@ const exportConfig = () => {
 // Import tokens and scheduled tasks configuration
 const importConfig = async ({ file }) => {
   try {
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      try {
-        const importData = JSON.parse(e.target.result);
-
-        // Validate structure
-        if (
-          !importData.version ||
-          !importData.tokens ||
-          !importData.scheduledTasks
-        ) {
-          message.error("无效的配置文件格式");
-          return;
-        }
-
-        let importedTokens = 0;
-        let importedTasks = 0;
-
-        // Import tokens
-        if (Array.isArray(importData.tokens)) {
-          importData.tokens.forEach((token) => {
-            // Check if token already exists
-            const exists = gameTokens.value.some(
-              (t) => t.token === token.token || t.id === token.id,
-            );
-            if (!exists && token.token) {
-              // Add new token directly to gameTokens
-              gameTokens.value.push({
-                id:
-                  token.id ||
-                  `token_${Date.now()}${Math.random().toString(36).slice(2)}`,
-                name: token.name || "",
-                token: token.token,
-                server: token.server || "",
-                wsUrl: token.wsUrl || null,
-                remark: token.remark || "",
-                importMethod: "import",
-                sourceUrl: token.sourceUrl || null,
-                upgradedToPermanent: true,
-                upgradedAt: token.upgradedAt || null,
-                updatedAt: token.updatedAt || new Date().toISOString(),
-                createdAt: new Date().toISOString(),
-                lastUsed: new Date().toISOString(),
-              });
-              importedTokens++;
-            }
-          });
-        }
-
-        // Import scheduled tasks
-        if (Array.isArray(importData.scheduledTasks)) {
-          importData.scheduledTasks.forEach((task) => {
-            // Check if task already exists
-            const exists = scheduledTasks.value.some((t) => t.id === task.id);
-            if (!exists && task.id) {
-              scheduledTasks.value.push(task);
-              importedTasks++;
-            }
-          });
-          saveScheduledTasks();
-        }
-
-        // Import batch settings if provided
-        if (importData.batchSettings) {
-          Object.assign(batchSettings, importData.batchSettings);
-          batchSettings.blackMarketPurchaseList =
-            normalizeBlackMarketPurchaseList(
-              batchSettings.blackMarketPurchaseList?.length
-                ? batchSettings.blackMarketPurchaseList
-                : createDefaultBlackMarketPurchaseList(),
-            );
-          saveBatchSettings();
-        }
-
-        // Import token settings
-        if (Array.isArray(importData.tokenSettings)) {
-          importData.tokenSettings.forEach((item) => {
-            if (item.tokenId && item.settings) {
-              appStorage.setItem(
-                `daily-settings:${item.tokenId}`,
-                JSON.stringify(item.settings),
-              );
-            }
-          });
-        }
-
-        message.success(
-          `导入成功: ${importedTokens} 个新账号, ${importedTasks} 个新定时任务`,
-        );
-      } catch (parseError) {
-        console.error("Parse error:", parseError);
-        message.error("解析配置文件失败");
-      }
-    };
-    reader.readAsText(file.file);
-  } catch (error) {
-    console.error("Import failed:", error);
-    message.error(`导入失败: ${error.message}`);
+    const data = JSON.parse(await file.file.text());
+    confirmTokenImport(dialog, message, tokenStore, data, () => {
+      loadScheduledTasks();
+      loadBatchSettings();
+    });
+  } catch {
+    message.error("无法读取配置文件，请选择有效的 JSON 备份");
   }
 };
 
@@ -4692,7 +4660,37 @@ const handleTokenRefreshWaiting = (data) => {
 };
 
 // Debug: Log initial state when component mounts
+const guardPageClose = (event) => {
+  if (!isRunning.value && !scheduledTasks.value.some((task) => task.enabled))
+    return;
+  event.preventDefault();
+  event.returnValue = "";
+};
+onBeforeRouteLeave(async () => {
+  const scheduled = scheduledTasks.value.filter((task) => task.enabled);
+  if (!isRunning.value && !scheduled.length) return true;
+  if (isRunning.value) {
+    message.warning(
+      `仍在执行 ${activeRoleNames.value.join(
+        "、",
+      )}。请先停止或等待结果后再离开`,
+    );
+    return false;
+  }
+  const choice = await confirmRun(dialog, {
+    title: "离开后本页定时任务暂停",
+    details:
+      "下列任务需要保留此页面，离开后不会自动转为后台托管。返回本页后按下一次计划执行。",
+    rows: scheduled.map((task) => ({
+      name: task.name,
+      text: task.runTime || task.cronExpression,
+    })),
+    submit: "确认离开",
+  });
+  return choice === "confirm" && !isRunning.value;
+});
 onMounted(() => {
+  window.addEventListener("beforeunload", guardPageClose);
   // Start the task scheduler after all functions are initialized
   scheduleTaskExecution();
   // Start countdown timer
@@ -4704,6 +4702,9 @@ onMounted(() => {
 
 // Cleanup countdown interval on unmount
 onBeforeUnmount(() => {
+  disposed = true;
+  shouldStop.value = true;
+  window.removeEventListener("beforeunload", guardPageClose);
   if (countdownInterval) {
     clearInterval(countdownInterval);
     countdownInterval = null;
@@ -4751,309 +4752,400 @@ const scheduleTaskExecution = () => {
   healthCheck();
 };
 
-/** Resolve a configured task without evaluating user-controlled source code.
- * @param {string} taskName Stored task identifier.
- * @returns {Function|undefined} The registered task, or undefined for unknown names.
- */
-function getScheduledTask(taskName) {
-  const tasks = {
-    startBatch,
-    claimHangUpRewards,
-    batchAddHangUpTime,
-    resetBottles,
-    batchlingguanzi,
-    climbTower,
-    climbWeirdTower,
-    batchStudy,
-    batchOpenBox,
-    batchOpenBoxByPoints,
-    batchClaimBoxPointReward,
-    batchFish,
-    batchRecruit,
-    batchRedeemCodes,
-    batchbaoku13,
-    batchbaoku45,
-    batchmengjing,
-    batchclubsign,
-    batchCampChallenge,
-    batchCampChallengePet,
-    batchCampClaimTasks,
-    batchApplyLegion,
-    batcharenafight,
-    batchTopUpFish,
-    batchTopUpArena,
-    batchClaimWeeklyRewards,
-    batchClaimActivityRewards,
-    batchCheckMonthlyProgress,
-    batchClaimFreeEnergy,
-    skinChallenge,
-    legion_storebuygoods,
-    store_syncpurchaseconfig,
-    store_purchase,
-    collection_claimfreereward,
-    batchLegacyClaim,
-    batchLegacyGiftSendEnhanced,
-    batchUseItems,
-    batchMergeItems,
-    batchClaimPeachTasks,
-    batchGenieSweep,
-    batchBuyDreamItems,
-    batchXuanwuBlessing,
+// Build fresh adapters for each role. Task modules mutate their own refs and
+// should never observe another plan's selection, settings or stop reset.
+function createActions(deps) {
+  return {
+    startBatch: () => startBatch(deps),
+    ...createTasksPeriodic(deps),
+    ...createTasksHangUp(deps),
+    ...createTasksBottle(deps),
+    ...createTasksTower(deps),
+    ...createTasksItem(deps),
+    ...createTasksDungeon(deps),
+    ...createTasksArena(deps),
+    ...createTasksStore(deps),
+    ...createTasksLegacy(deps),
+    ...createTasksFootball(deps),
+    ...createTasksApex(deps),
+    ...createTasksCampChallenge(deps),
+    ...createTasksXuanwuBlessing(deps),
   };
-  return Object.hasOwn(tasks, taskName) ? tasks[taskName] : undefined;
 }
 
-// Verify task dependencies - 只验证基础依赖，WebSocket连接由具体任务函数处理
-const verifyTaskDependencies = async (task) => {
-  addLog({
-    time: new Date().toLocaleTimeString(),
-    message: `=== 开始验证定时任务 ${task.name} 的依赖 ===`,
-    type: "info",
-  });
+function getScheduledTask(taskName, actions) {
+  return availableTasks.some(({ value }) => value === taskName) &&
+    Object.hasOwn(actions, taskName)
+    ? actions[taskName]
+    : undefined;
+}
 
-  // Verify workspace is available
-  try {
-    appStorage.getItem("batchSettings");
-    addLog({
-      time: new Date().toLocaleTimeString(),
-      message: "✅ 工作台可用",
-      type: "info",
-    });
-  } catch (error) {
-    addLog({
-      time: new Date().toLocaleTimeString(),
-      message: `❌ 工作台不可用: ${error.message}`,
-      type: "error",
-    });
-    return false;
-  }
+const clone = (value) => JSON.parse(JSON.stringify(value));
+const activePlans = new Set();
+const recentResults = ref(
+  readReceipts().filter((entry) => entry.mode === "batch"),
+);
+const activeRoleNames = ref([]);
+const selectedRoles = computed(() =>
+  tokens.value
+    .filter((t) => selectedTokens.value.includes(t.id))
+    .map(roleLabel),
+);
+const receiptName = (id) => {
+  const role = tokens.value.find((t) => t.id === id);
+  return role ? roleLabel(role) : "已移除角色";
+};
+let disposed = false;
 
-  // Verify token store is available
-  if (!tokenStore || !tokenStore.gameTokens) {
-    addLog({
-      time: new Date().toLocaleTimeString(),
-      message: "❌ Token存储不可用",
-      type: "error",
-    });
-    return false;
-  }
+// Only task parameters that influence the approved actions belong in a saved
+// authorization. Do not copy passwords or login material into a schedule.
+function scopeOf(plan) {
+  const { roles, steps, batch } = plan;
+  const limits = {
+    batchOpenBox: [batch.defaultBoxType, batch.boxCount],
+    batchFish: [batch.defaultFishType, batch.fishCount],
+    batchOpenBoxByPoints: batch.targetBoxPoints,
+    batchRecruit: batch.recruitCount,
+    batchLegacyGiftSendEnhanced: batch.receiverId,
+    batchBuyDreamItems: batch.dreamPurchaseList,
+    store_syncpurchaseconfig: batch.blackMarketPurchaseList,
+    batchApplyLegion: plan.legionApplyTargetId,
+  };
+  return {
+    roles: roles.map(({ id, roleId, server, settings }) => ({
+      id,
+      roleId,
+      server,
+      daily: steps.includes("startBatch")
+        ? Object.fromEntries(
+            [
+              ...costKeys,
+              "apexVoteEnable",
+              "apexGuessEnable",
+              "bossTimes",
+              "campEnable",
+            ].map((key) => [key, settings[key]]),
+          )
+        : null,
+    })),
+    steps: steps.map((name) => [name, limits[name] ?? null]),
+  };
+}
 
-  // Verify task functions exist
-  for (const taskName of task.selectedTasks) {
-    const taskFunction = getScheduledTask(taskName);
-    if (typeof taskFunction !== "function") {
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `❌ 任务函数不存在: ${taskName}`,
-        type: "error",
-      });
-      return false;
-    }
-  }
-
+function capturePlan(task, args = []) {
   if (
-    task.selectedTasks.includes("batchApplyLegion") &&
-    !Number(task.legionApplyTargetId)
-  ) {
-    addLog({
-      time: new Date().toLocaleTimeString(),
-      message: `=== 定时任务 ${task.name} 缺少目标俱乐部ID ===`,
-      type: "error",
-    });
-    return false;
-  }
-
-  // 直接使用所有选中的token，WebSocket连接由具体任务函数内部管理
-  // ensureConnection函数会自动处理并行连接和连接池管理
-  const connectedTokens = task.selectedTokens.map((tokenId) => {
-    const tokenName =
-      tokenStore.gameTokens.find((t) => t.id === tokenId)?.name || tokenId;
-    return { id: tokenId, name: tokenName };
-  });
-
-  // Log connection status
-  addLog({
-    time: new Date().toLocaleTimeString(),
-    message: `✅ 将使用 ${connectedTokens.length} 个账号执行任务`,
-    type: "info",
-  });
-
-  // Store connected tokens for execution
-  task.connectedTokens = connectedTokens.map((t) => t.id);
-
-  addLog({
-    time: new Date().toLocaleTimeString(),
-    message: `=== 定时任务 ${task.name} 的依赖验证通过，将执行 ${connectedTokens.length} 个账号 ===`,
-    type: "success",
-  });
-  return true;
-};
-
-// Execute a scheduled task with dependency verification
-const executeScheduledTask = async (task) => {
-  addLog({
-    time: new Date().toLocaleTimeString(),
-    message: `=== 开始执行定时任务: ${task.name} ===`,
-    type: "info",
-  });
-
-  executingTaskIds.value.push(task.id);
-  try {
-    // Verify dependencies before executing task
-    const dependenciesValid = await verifyTaskDependencies(task);
-    if (!dependenciesValid) {
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `=== 定时任务 ${task.name} 依赖验证失败，取消执行 ===`,
-        type: "error",
-      });
-      return;
-    }
-
-    // Filter out tokens that don't exist in current tokens.value
-    const availableTokens = (
-      task.connectedTokens || task.selectedTokens
-    ).filter((tokenId) => {
-      return tokens.value.some((t) => t.id === tokenId);
-    });
-
-    const missingTokens = (task.connectedTokens || task.selectedTokens).filter(
-      (tokenId) => {
-        return !tokens.value.some((t) => t.id === tokenId);
-      },
+    persistence.stale ||
+    persistence.conflict ||
+    persistence.locked ||
+    persistence.error
+  )
+    throw new Error("工作台有未确认的变更，请先保存或刷新，再核对执行范围");
+  if (!Number.isInteger(batchSettings.maxActive) || batchSettings.maxActive < 1)
+    throw new Error("请先设置有效的并发连接数");
+  const selected = task ? task.selectedTokens : selectedTokens.value;
+  const ids = selectedRoleIds(selected, tokens.value);
+  if (!ids.length) throw new Error("没有可用的Token，请重新选择角色");
+  if (ids.length !== selected.length)
+    throw new Error("部分角色已移除或重复，请重新选择角色后执行");
+  const steps = task ? [...new Set(task.selectedTasks)] : [args[0]];
+  if (
+    !steps.length ||
+    (task &&
+      steps.some((key) => !availableTasks.some(({ value }) => key === value)))
+  )
+    throw new Error("任务为空或不受支持，请重新选择任务");
+  if (
+    steps.includes("batchApplyLegion") &&
+    !Number(task?.legionApplyTargetId ?? args[1])
+  )
+    throw new Error("请先填写目标俱乐部 ID");
+  if (
+    steps.includes("batchLegacyGiftSendEnhanced") &&
+    task &&
+    (!Number.isSafeInteger(Number(batchSettings.receiverId)) ||
+      Number(batchSettings.receiverId) < 1 ||
+      !batchSettings.password)
+  )
+    throw new Error(
+      "请先在设置中确认功法赠送的接收角色、安全密码和全量赠送范围",
     );
+  checkActionLimits(steps, batchSettings, task ? null : helperSettings);
+  const roles = ids.map((id) => {
+    const role = tokens.value.find((t) => t.id === id);
+    const settings = loadSettings(id);
+    if (!settings) throw new Error(`${roleLabel(role)} 的设置无法读取`);
+    return {
+      id,
+      roleId: role.roleId,
+      server: role.server,
+      name: roleLabel(role),
+      settings,
+    };
+  });
+  return {
+    roles,
+    steps,
+    args: args.slice(1),
+    task,
+    taskId: task?.id,
+    legionApplyTargetId: task?.legionApplyTargetId,
+    batch: clone(batchSettings),
+    helper: task
+      ? null
+      : {
+          ...helperSettings,
+          receiverId: recipientIdInput.value,
+          quantity: giftQuantity.value,
+        },
+    towerLimit: weirdTowerMaxClimb.value,
+    password: securityPassword.value,
+    recipient: clone(recipientInfo.value),
+  };
+}
 
-    if (missingTokens.length > 0) {
+function planError(error) {
+  const text = error.message || "未能执行，请核对角色和任务设置";
+  addLog({
+    time: new Date().toLocaleTimeString(),
+    message: text,
+    type: "error",
+  });
+  message.error(text);
+}
+
+async function confirmPlan(plan, save = false) {
+  const rows = plan.roles.map((role) => ({
+    name: role.name,
+    text: plan.steps
+      .map((key) => {
+        if (key === "startBatch")
+          return `日常补差 · ${dailyCosts(role.settings).join("、") || "仅免费项目"}`;
+        const inputs =
+          key === "batchApplyLegion" && plan.task
+            ? [plan.legionApplyTargetId]
+            : plan.args;
+        return [
+          taskLabel(key),
+          actionCost(key, plan.batch, plan.helper, inputs),
+        ]
+          .filter(Boolean)
+          .join(" · ");
+      })
+      .join("；"),
+  }));
+  const allowFree =
+    !save &&
+    plan.steps.length === 1 &&
+    plan.steps[0] === "startBatch" &&
+    plan.roles.some(({ settings }) => dailyCosts(settings).length);
+  const choice = await confirmRun(dialog, {
+    title: `${save ? "确认定时计划" : "确认本次执行"} · ${rows.length} 个角色`,
+    details: save
+      ? "仅在本页打开时按计划重复执行。消耗或角色范围变化后需重新确认，不会开启后台托管。"
+      : "本次仅对以下角色生效。执行中请停留在本页，不修改后台托管计划。",
+    rows,
+    allowFree,
+    submit: save ? "确认保存" : "确认执行",
+  });
+  if (
+    choice !== "cancel" &&
+    plan.roles.some(
+      (role) =>
+        JSON.stringify(loadSettings(role.id)) !== JSON.stringify(role.settings),
+    )
+  )
+    throw new Error("角色设置已改变，请重新确认");
+  if (choice === "free") {
+    for (const role of plan.roles) role.settings = freeSettings(role.settings);
+  }
+  return choice !== "cancel" && !disposed;
+}
+
+function isClosed(key) {
+  if (["batchbaoku45", "batchbaoku13"].includes(key))
+    return !isbaokuActivityOpen.value;
+  if (["batchmengjing", "batchBuyDreamItems"].includes(key))
+    return !ismengjingActivityOpen.value;
+  if (["batchTopUpArena", "batcharenafight"].includes(key))
+    return !isarenaActivityOpen.value;
+  return (
+    [
+      "climbWeirdTower",
+      "batchUseItems",
+      "batchMergeItems",
+      "batchClaimFreeEnergy",
+    ].includes(key) && !isWeirdTowerActivityOpen.value
+  );
+}
+
+// These adapters already acquire the same lock internally.
+const selfLocking = new Set([
+  "startBatch",
+  "batchCampChallenge",
+  "batchCampChallengePet",
+  "batchCampClaimTasks",
+  "batchmengjing",
+  "claimHangUpRewards",
+  "batchAddHangUpTime",
+  "batchClaimWeeklyRewards",
+  "batchClaimActivityRewards",
+  "batchCheckMonthlyProgress",
+]);
+
+async function runStep(plan, role, key) {
+  const id = role.id;
+  const label = taskLabel(key);
+  const record = beginReceipt(
+    id,
+    "batch",
+    `${plan.task ? "前台计划" : "本次批量"} · ${label}`,
+  );
+  let result = "failed";
+  tokenStatus.value[id] = "waiting";
+  try {
+    const current = tokens.value.find((t) => t.id === id);
+    if (
+      !current ||
+      current.roleId !== role.roleId ||
+      current.server !== role.server ||
+      persistence.stale ||
+      persistence.conflict ||
+      persistence.locked ||
+      persistence.error
+    )
+      throw new Error("角色或工作台资料已变化，请重新核对");
+    if (disposed || shouldStop.value) result = "stopped";
+    else if (plan.task && isClosed(key)) {
+      result = "skipped";
       addLog({
         time: new Date().toLocaleTimeString(),
-        message: `⚠️  跳过不存在的Token: ${missingTokens.join(", ")}`,
         type: "warning",
+        message: `${role.name} · ${label} 未到开放时间，已跳过`,
       });
+    } else {
+      const deps = createTaskDeps(plan, role);
+      const actions = createActions(deps);
+      const run = plan.task ? getScheduledTask(key, actions) : actions[key];
+      const execute = () => {
+        if (!plan.task) return run(...plan.args);
+        if (key === "batchApplyLegion") return run(plan.legionApplyTargetId);
+        return run(true);
+      };
+      if (selfLocking.has(key)) await execute();
+      else await runWithDailyTaskLock(id, execute);
+      const state = tokenStatus.value[id];
+      result =
+        shouldStop.value || disposed
+          ? "stopped"
+          : ["completed", "failed", "pending", "skipped", "stopped"].includes(
+                state,
+              )
+            ? state
+            : "pending";
     }
-
-    if (availableTokens.length === 0) {
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `=== 定时任务 ${task.name} 没有可用的Token，取消执行 ===`,
-        type: "error",
-      });
-      return;
-    }
-
-    // Always use the latest selectedTokens from the task that exist in current tokens.value
-    selectedTokens.value = [...availableTokens];
-
-    // Task types share account connections and run state; account-level concurrency stays inside each task.
-    for (const taskName of task.selectedTasks) {
-      if (shouldStop.value) break;
-
-      if (
-        ["batchbaoku45", "batchbaoku13"].includes(taskName) &&
-        !isbaokuActivityOpen.value
-      ) {
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `跳过任务: ${availableTasks.find((t) => t.value === taskName)?.label || taskName} (不在宝库开放时间)`,
-          type: "warning",
-        });
-        continue;
-      }
-
-      if (
-        ["batchmengjing", "batchBuyDreamItems"].includes(taskName) &&
-        !ismengjingActivityOpen.value
-      ) {
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `跳过任务: ${availableTasks.find((t) => t.value === taskName)?.label || taskName} (不在梦境开放时间)`,
-          type: "warning",
-        });
-        continue;
-      }
-
-      if (
-        ["batchTopUpArena", "batcharenafight"].includes(taskName) &&
-        !isarenaActivityOpen.value
-      ) {
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `跳过任务: ${availableTasks.find((t) => t.value === taskName)?.label || taskName} (不在竞技场开放时间)`,
-          type: "warning",
-        });
-        continue;
-      }
-
-      if (
-        [
-          "climbWeirdTower",
-          "batchUseItems",
-          "batchMergeItems",
-          "batchClaimFreeEnergy",
-        ].includes(taskName) &&
-        !isWeirdTowerActivityOpen.value
-      ) {
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `跳过任务: ${availableTasks.find((t) => t.value === taskName)?.label || taskName} (不在怪异塔开放时间)`,
-          type: "warning",
-        });
-        continue;
-      }
-
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `执行任务: ${availableTasks.find((t) => t.value === taskName)?.label || taskName}`,
-        type: "info",
-      });
-
-      // Call the task function dynamically
-      const taskFunction = getScheduledTask(taskName);
-      if (typeof taskFunction === "function") {
-        // For batch operations, pass isScheduledTask = true
-        // 具体的batch任务函数内部会使用ensureConnection管理并行连接
-        if (
-          [
-            "batchOpenBox",
-            "batchOpenBoxByPoints",
-            "batchFish",
-            "batchRecruit",
-            "batchLegacyGiftSendEnhanced",
-          ].includes(taskName)
-        ) {
-          await taskFunction(true);
-        } else if (taskName === "batchApplyLegion") {
-          await taskFunction(task.legionApplyTargetId);
-        } else {
-          await taskFunction();
-        }
-      } else {
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `任务函数不存在: ${taskName}`,
-          type: "error",
-        });
-      }
-    }
-
-    addLog({
-      time: new Date().toLocaleTimeString(),
-      message: `=== 定时任务执行完成: ${task.name} ===`,
-      type: "success",
-    });
   } catch (error) {
     addLog({
       time: new Date().toLocaleTimeString(),
-      message: `=== 定时任务执行失败: ${error.message} ===`,
       type: "error",
+      message: `${role.name} · ${label} 未完成，${error.message}`,
     });
-    console.error(
-      `[${new Date().toISOString()}] Error executing scheduled task ${task.name}:`,
-      error,
-    );
+    result = shouldStop.value ? "stopped" : "failed";
   } finally {
-    executingTaskIds.value.splice(executingTaskIds.value.indexOf(task.id), 1);
+    tokenStatus.value[id] = result;
+    record(result);
+    recentResults.value = readReceipts().filter(
+      (entry) => entry.mode === "batch",
+    );
   }
-};
+  return result;
+}
+
+async function dispatchPlan(plan) {
+  if (disposed || (isRunning.value && shouldStop.value)) return;
+  if (!activePlans.size) shouldStop.value = false;
+  if (plan.task) executingTaskIds.value.push(plan.taskId);
+  activePlans.add(plan);
+  const updateActive = () => {
+    isRunning.value = activePlans.size > 0;
+    activeRoleNames.value = [
+      ...new Set(
+        [...activePlans].flatMap((p) => p.roles.map((role) => role.name)),
+      ),
+    ];
+  };
+  updateActive();
+  const label = plan.task?.name ?? taskLabel(plan.steps[0]);
+  try {
+    const outcomes = await Promise.allSettled(
+      plan.roles.map((role) =>
+        enqueueRole(role.id, async () => {
+          let done = true;
+          for (const key of plan.steps) {
+            const result = await runStep(plan, role, key);
+            if (result !== "completed") done = false;
+            if (["failed", "stopped", "pending"].includes(result)) break;
+          }
+          return done;
+        }),
+      ),
+    );
+    const count = outcomes.filter(
+      (entry) => entry.status === "fulfilled" && entry.value,
+    ).length;
+    const text = `${label} · ${count}/${outcomes.length} 个角色完成`;
+    if (count === outcomes.length) message.success(text);
+    else message.warning(`${text}，其余请查看执行记录，先核实进度`);
+  } finally {
+    activePlans.delete(plan);
+    if (plan.task)
+      executingTaskIds.value = executingTaskIds.value.filter(
+        (id) => id !== plan.taskId,
+      );
+    updateActive();
+  }
+}
+
+async function runImmediate(key, ...args) {
+  if (isRunning.value) return;
+  try {
+    const plan = capturePlan(null, [key, ...args]);
+    if (!(await confirmPlan(plan))) return;
+    await dispatchPlan(plan);
+  } catch (error) {
+    planError(error);
+  }
+}
+
+async function executeScheduledTask(task, manual = false) {
+  if (
+    executingTaskIds.value.includes(task.id) ||
+    !scheduledTasks.value.includes(task)
+  )
+    return;
+  try {
+    const plan = capturePlan(task);
+    if (manual) {
+      if (!(await confirmPlan(plan)) || !scheduledTasks.value.includes(task))
+        return;
+    } else {
+      if (
+        task.approved &&
+        JSON.stringify(task.approved) !== JSON.stringify(scopeOf(plan))
+      ) {
+        throw new Error(
+          `${task.name} 的资源设置或角色已变化，请编辑并重新确认`,
+        );
+      }
+      if (!task.approved)
+        for (const role of plan.roles)
+          role.settings = freeSettings(role.settings);
+    }
+    if (executingTaskIds.value.includes(task.id)) return;
+    await dispatchPlan(plan);
+  } catch (error) {
+    planError(error);
+  }
+}
 
 // 注: boxTypeOptions, fishTypeOptions 已从 @/utils/batch 导入
 
@@ -5091,7 +5183,7 @@ const queryRecipientInfo = async () => {
   }
 
   const recipientId = Number(recipientIdInput.value);
-  if (!Number.isInteger(recipientId) || recipientId <= 0) {
+  if (!Number.isSafeInteger(recipientId) || recipientId <= 0) {
     recipientIdError.value = "请输入有效的数字ID";
     return;
   }
@@ -5120,50 +5212,20 @@ const queryRecipientInfo = async () => {
   });
 
   try {
-    // 确保WebSocket连接
-    addLog({
-      time: new Date().toLocaleTimeString(),
-      message: `正在建立WebSocket连接...`,
-      type: "info",
-    });
-
-    // 使用现有的ensureConnection函数，它已经包含了重连机制
-    await ensureConnection(firstTokenId);
-
-    addLog({
-      time: new Date().toLocaleTimeString(),
-      message: `WebSocket连接成功`,
-      type: "success",
-    });
-
-    // 发送查询命令
-    addLog({
-      time: new Date().toLocaleTimeString(),
-      message: `正在发送查询命令，接收者ID: ${recipientId}`,
-      type: "info",
-    });
-
-    // 延长超时时间到10秒，确保有足够时间处理
-    const resp = await tokenStore.sendMessageWithPromise(
-      firstTokenId,
-      "rank_getroleinfo",
-      {
-        bottleType: 0,
-        includeBottleTeam: false,
-        isSearch: false,
-        roleId: recipientId,
-      },
-      10000,
+    const resp = await readPreview(firstTokenId, () =>
+      tokenStore.sendMessageWithPromise(
+        firstTokenId,
+        "rank_getroleinfo",
+        {
+          bottleType: 0,
+          includeBottleTeam: false,
+          isSearch: false,
+          roleId: recipientId,
+        },
+        10000,
+      ),
     );
-
-    addLog({
-      time: new Date().toLocaleTimeString(),
-      message: `查询命令发送成功，正在处理响应...`,
-      type: "info",
-    });
-
-    // 处理查询结果
-    console.log("rank_getroleinfo 响应结果:", resp);
+    if (Number(recipientIdInput.value) !== recipientId) return;
 
     // 兼容不同的响应结构
     const roleData = resp?.role || resp?.roleInfo;
@@ -5259,7 +5321,10 @@ const queryRecipientInfo = async () => {
 };
 
 const confirmLegacyGift = async () => {
-  if (!recipientIdInput.value || !recipientInfo.value) {
+  if (
+    !recipientIdInput.value ||
+    Number(recipientInfo.value?.roleId) !== Number(recipientIdInput.value)
+  ) {
     message.error("请先查询并确认接收者信息");
     return;
   }
@@ -5270,7 +5335,7 @@ const confirmLegacyGift = async () => {
   }
 
   // 调用增强版批量赠送功能
-  await batchLegacyGiftSendEnhanced();
+  await runImmediate("batchLegacyGiftSendEnhanced");
 
   // 关闭模态框
   showLegacyGiftModal.value = false;
@@ -5287,39 +5352,34 @@ const executeHelper = () => {
   }
   showHelperModal.value = false;
   if (helperType.value === "box") {
-    batchOpenBox();
+    runImmediate("batchOpenBox");
   } else if (helperType.value === "fish") {
-    batchFish();
+    runImmediate("batchFish");
   } else if (helperType.value === "recruit") {
-    batchRecruit();
+    runImmediate("batchRecruit");
   } else if (helperType.value === "pointsBox") {
-    batchOpenBoxByPoints();
+    runImmediate("batchOpenBoxByPoints");
   }
 };
 
 const openRedeemCodeModal = () => {
-  loadBatchSettings();
-  batchSettings.cdkCodes = batchSettings.cdkCodes || "";
-  batchSettings.cdkPlatformType = batchSettings.cdkPlatformType || "h5";
+  batchDraft.value = clone(batchSettings);
   showRedeemCodeModal.value = true;
 };
-
-const saveRedeemCodeConfig = () => {
-  batchSettings.cdkCodes = batchSettings.cdkCodes || "";
-  batchSettings.cdkPlatformType = batchSettings.cdkPlatformType || "h5";
-  appStorage.setItem("batchSettings", JSON.stringify(batchSettings));
-  message.success("兑换码配置已保存");
-};
-
+const saveRedeemCodeConfig = () =>
+  saveBatchSettings({
+    ...batchSettings,
+    cdkCodes: batchDraft.value.cdkCodes || "",
+    cdkPlatformType: batchDraft.value.cdkPlatformType || "h5",
+  });
 const executeRedeemCodes = async () => {
-  if (!batchSettings.cdkCodes?.trim()) {
+  if (!batchDraft.value.cdkCodes?.trim()) {
     message.error("请先填写兑换码");
     return;
   }
-
-  saveRedeemCodeConfig();
+  if (!(await saveRedeemCodeConfig())) return;
   showRedeemCodeModal.value = false;
-  await batchRedeemCodes();
+  await runImmediate("batchRedeemCodes");
 };
 
 // Dream Buy Modal Logic
@@ -5359,7 +5419,7 @@ const resetBlackMarketPurchaseList = () => {
   blackMarketPurchaseList.value = createDefaultBlackMarketPurchaseList();
 };
 
-const saveBlackMarketPurchaseConfig = () => {
+const saveBlackMarketPurchaseConfig = async () => {
   const normalized = normalizeBlackMarketPurchaseList(
     blackMarketPurchaseList.value,
   );
@@ -5369,16 +5429,18 @@ const saveBlackMarketPurchaseConfig = () => {
     return;
   }
 
-  batchSettings.blackMarketPurchaseList = normalized;
-  saveBatchSettings();
-
-  showBlackMarketPurchaseModal.value = false;
-  message.success("黑市采购清单已保存");
+  if (
+    await saveBatchSettings({
+      ...batchSettings,
+      blackMarketPurchaseList: normalized,
+    })
+  )
+    showBlackMarketPurchaseModal.value = false;
 };
 
 const openDreamBuyModal = () => {
   // Load saved settings
-  dreamBuyList.value = batchSettings.dreamPurchaseList || [];
+  dreamBuyList.value = [...(batchSettings.dreamPurchaseList || [])];
   showDreamBuyModal.value = true;
 };
 
@@ -5392,13 +5454,14 @@ const toggleDreamItem = (itemKey, checked) => {
   }
 };
 
-const saveDreamBuyConfig = () => {
-  // Save settings
-  batchSettings.dreamPurchaseList = [...dreamBuyList.value];
-  saveBatchSettings();
-
-  showDreamBuyModal.value = false;
-  message.success("梦境购买配置已保存");
+const saveDreamBuyConfig = async () => {
+  if (
+    await saveBatchSettings({
+      ...batchSettings,
+      dreamPurchaseList: [...dreamBuyList.value],
+    })
+  )
+    showDreamBuyModal.value = false;
 };
 
 const selectGoldItems = () => {
@@ -5436,7 +5499,10 @@ const clearAllItems = () => {
 const loadSettings = (tokenId) => {
   try {
     const raw = appStorage.getItem(`daily-settings:${tokenId}`);
-    return { ...dailySettingsDefaults, ...JSON.parse(raw || "{}") };
+    return reviewedSettings({
+      ...dailySettingsDefaults,
+      ...JSON.parse(raw || "{}"),
+    });
   } catch (error) {
     console.error("Failed to load settings:", error);
     return null;
@@ -5447,22 +5513,28 @@ const openSettings = (token) => {
   currentSettingsTokenId.value = token.id;
   currentSettingsTokenName.value = token.name;
   const saved = loadSettings(token.id);
+  const previous = JSON.parse(
+    appStorage.getItem(`daily-settings:${token.id}`) || "{}",
+  );
+  if (!previous?.costsReviewed && costKeys.some((key) => previous?.[key]))
+    message.info("已关闭旧版默认启用的消耗开关，请重新核对");
   if (!saved) {
     message.error("账号设置读取失败");
     return;
   }
+  for (const key of Object.keys(currentSettings)) delete currentSettings[key];
   Object.assign(currentSettings, saved);
   showSettingsModal.value = true;
 };
 
-const saveSettings = () => {
+const saveSettings = async () => {
   if (currentSettingsTokenId.value) {
     appStorage.setItem(
       `daily-settings:${currentSettingsTokenId.value}`,
-      JSON.stringify(currentSettings),
+      JSON.stringify({ ...currentSettings, costsReviewed: true }),
     );
-    message.success(`已保存 ${currentSettingsTokenName.value} 的设置`);
-    showSettingsModal.value = false;
+    if (await confirmSave(`已保存 ${currentSettingsTokenName.value} 的设置`))
+      showSettingsModal.value = false;
   }
 };
 
@@ -5492,6 +5564,53 @@ const handleSelectAllForApply = (checked) => {
   }
 };
 
+async function reviewTemplate() {
+  const template = loadTaskTemplates().find(
+    (t) => t.id === selectedTemplateId.value,
+  );
+  if (!template) return;
+  const ids = selectedRoleIds(selectedTokensForApply.value, tokens.value);
+  if (ids.length !== selectedTokensForApply.value.length) {
+    message.error("角色选择已变化，请重新核对");
+    return;
+  }
+  const choice = await confirmRun(dialog, {
+    title: "核对模板改动",
+    details: "只更新下列角色的前台设置。本次不会运行任务，托管计划不变。",
+    rows: ids.map((id) => {
+      const before = loadSettings(id);
+      const after = reviewedSettings({
+        ...before,
+        ...template.settings,
+        costsReviewed: template.settings.costsReviewed === true,
+      });
+      const changes = Object.entries(template.settings).filter(
+        ([key]) => before[key] !== after[key],
+      );
+      return {
+        name: receiptName(id),
+        text: `${changes.length} 项变化 · 消耗从 ${dailyCosts(before).join("、") || "无"} 改为 ${dailyCosts(after).join("、") || "无"}`,
+      };
+    }),
+    submit: "确认应用",
+  });
+  if (choice === "confirm" && !disposed) {
+    if (
+      JSON.stringify(ids) !== JSON.stringify(selectedTokensForApply.value) ||
+      selectedTemplateId.value !== template.id ||
+      persistence.stale ||
+      persistence.conflict ||
+      persistence.locked
+    ) {
+      message.error("角色或模板已变化，请刷新后重新核对");
+      return;
+    }
+    const count = applyTemplate();
+    if (count && (await confirmSave(`已成功应用模板到 ${count} 个账号`)))
+      showApplyTemplateModal.value = false;
+  }
+}
+
 const applyTemplate = () => {
   if (!selectedTemplateId.value || selectedTokensForApply.value.length === 0) {
     message.error("请选择模板和要应用的账号");
@@ -5513,6 +5632,7 @@ const applyTemplate = () => {
     const accountSettings = {
       ...loadSettings(tokenId),
       ...template.settings,
+      costsReviewed: template.settings.costsReviewed === true,
       templateId: template.id, // 记录模板ID
     };
     appStorage.setItem(
@@ -5522,8 +5642,7 @@ const applyTemplate = () => {
     successCount++;
   });
 
-  message.success(`已成功应用模板到 ${successCount} 个账号`);
-  showApplyTemplateModal.value = false;
+  return successCount;
 };
 
 // Template Manager Functions
@@ -5537,11 +5656,14 @@ const openEditTemplateModal = (template) => {
   // 加载模板数据到当前编辑模板
   currentTemplateId.value = template.id;
   currentTemplateName.value = template.name;
-  Object.assign(currentTemplate, templateDefaults, template.settings);
+  Object.assign(
+    currentTemplate,
+    reviewedSettings({ ...templateDefaults, ...template.settings }),
+  );
   showTaskTemplateModal.value = true;
 };
 
-const updateTaskTemplate = () => {
+const updateTaskTemplate = async () => {
   if (!currentTemplateName.value.trim()) {
     message.error("请输入模板名称");
     return;
@@ -5563,6 +5685,7 @@ const updateTaskTemplate = () => {
     name: currentTemplateName.value.trim(),
     settings: {
       ...currentTemplate,
+      costsReviewed: true,
     },
     updatedAt: new Date().toISOString(),
   };
@@ -5573,14 +5696,15 @@ const updateTaskTemplate = () => {
   // 更新模板列表
   taskTemplates.value = templates;
 
-  message.success(`已更新模板 "${templates[templateIndex].name}"`);
+  if (!(await confirmSave(`已更新模板 "${templates[templateIndex].name}"`)))
+    return;
   showTaskTemplateModal.value = false;
 
   // 重置编辑状态
   resetTemplateForm();
 };
 
-const deleteTaskTemplate = (templateId) => {
+const deleteTaskTemplate = async (templateId) => {
   // 确认删除
   // eslint-disable-next-line no-alert -- Preserve the existing native notification or confirmation flow.
   if (confirm("确定要删除这个模板吗？")) {
@@ -5594,7 +5718,7 @@ const deleteTaskTemplate = (templateId) => {
     // 更新模板列表
     taskTemplates.value = filteredTemplates;
 
-    message.success("模板已删除");
+    await confirmSave("模板已删除");
   }
 };
 
@@ -5664,7 +5788,7 @@ const openNewTemplateModal = () => {
 };
 
 // 修改saveTaskTemplate函数，支持新增和编辑
-const saveTaskTemplate = () => {
+const saveTaskTemplate = async () => {
   if (!currentTemplateName.value.trim()) {
     message.error("请输入模板名称");
     return;
@@ -5674,7 +5798,7 @@ const saveTaskTemplate = () => {
 
   if (currentTemplateId.value) {
     // 更新现有模板
-    updateTaskTemplate();
+    await updateTaskTemplate();
   } else {
     // 创建新模板
     const template = {
@@ -5682,6 +5806,7 @@ const saveTaskTemplate = () => {
       name: currentTemplateName.value.trim(),
       settings: {
         ...currentTemplate,
+        costsReviewed: true,
       },
       createdAt: new Date().toISOString(),
     };
@@ -5693,7 +5818,7 @@ const saveTaskTemplate = () => {
     // 更新模板列表
     taskTemplates.value = templates;
 
-    message.success(`已保存模板 "${template.name}"`);
+    if (!(await confirmSave(`已保存模板 "${template.name}"`))) return;
     showTaskTemplateModal.value = false;
 
     // 重置表单
@@ -6132,7 +6257,7 @@ const ensureConnection = async (
       5000,
     );
     if (res?.battleData?.version) {
-      tokenStore.setBattleVersion(res.battleData.version);
+      tokenStore.setBattleVersion(res.battleData.version, tokenId);
     }
   } catch (e) {
     addLog({
@@ -6145,127 +6270,83 @@ const ensureConnection = async (
   return true;
 };
 
-const createTaskDeps = () => ({
-  selectedTokens,
-  tokens,
-  tokenStatus,
-  isRunning,
-  shouldStop,
-  ensureConnection,
-  releaseConnectionSlot,
-  connectionQueue,
-  batchSettings,
-  tokenStore,
-  addLog,
-  message,
-  currentRunningTokenId,
-  // 延迟配置
-  delayConfig: {
-    command: batchSettings.commandDelay,
-    task: batchSettings.taskDelay,
-    action: batchSettings.actionDelay,
-    battle: batchSettings.battleDelay,
-    refresh: batchSettings.refreshDelay,
-    long: batchSettings.longDelay,
-  },
-  // 其他特定依赖
-  logs,
-  logContainer,
-  autoScrollLog,
-  nextTick,
-  // 设置相关
-  currentSettings,
-  helperSettings,
-  weirdTowerMaxClimb,
-  // 功法赠送相关
-  recipientIdInput,
-  recipientInfo,
-  securityPassword,
-  giftQuantity,
-  // 竞技场相关辅助函数
-  pickArenaTargetId,
-  getTodayStartSec,
-  isTodayAvailable,
-  calculateMonthProgress,
-  // 配置加载函数
-  loadSettings,
-});
+// One adapter handles exactly one role. Do not let legacy finally blocks
+// disconnect a pre-existing game session or release another role's queue slot.
+function createTaskDeps(plan, role) {
+  const settings = plan.batch;
+  let ownsSlot = false;
+  const store = Object.create(tokenStore, {
+    closeWebSocketConnection: {
+      value: (id) => {
+        if (id === role.id && ownsSlot) tokenStore.closeWebSocketConnection(id);
+      },
+    },
+  });
+  const cancelled = computed({
+    get: () => disposed || shouldStop.value,
+    set: (value) => {
+      if (value) shouldStop.value = true;
+    },
+  });
+  return {
+    selectedTokens: ref([role.id]),
+    tokens,
+    tokenStatus,
+    isRunning: ref(false),
+    shouldStop: cancelled,
+    ensureConnection: (id, retries, notify, battle) =>
+      ensureConnection(
+        id,
+        retries,
+        (owned) => {
+          ownsSlot = owned;
+          notify?.(owned);
+        },
+        battle,
+      ),
+    releaseConnectionSlot: () => {
+      if (ownsSlot) releaseConnectionSlot();
+      ownsSlot = false;
+    },
+    connectionQueue,
+    batchSettings: settings,
+    tokenStore: store,
+    addLog,
+    message: {
+      info: message.info,
+      error: message.error,
+      warning: message.warning,
+      success: () => {},
+    },
+    currentRunningTokenId,
+    delayConfig: {
+      command: settings.commandDelay,
+      task: settings.taskDelay,
+      action: settings.actionDelay,
+      battle: settings.battleDelay,
+      refresh: settings.refreshDelay,
+      long: settings.longDelay,
+    },
+    logs,
+    logContainer,
+    autoScrollLog,
+    nextTick,
+    currentSettings: role.settings,
+    helperSettings: plan.helper,
+    weirdTowerMaxClimb: ref(plan.towerLimit),
+    recipientIdInput: ref(plan.helper?.receiverId),
+    recipientInfo: ref(plan.recipient),
+    securityPassword: ref(plan.password),
+    giftQuantity: ref(plan.helper?.quantity),
+    pickArenaTargetId,
+    getTodayStartSec,
+    isTodayAvailable,
+    calculateMonthProgress,
+    loadSettings: () => role.settings,
+  };
+}
 
-// 初始化任务模块
-const tasksHangUp = createTasksHangUp(createTaskDeps());
-const {
-  batchClaimWeeklyRewards,
-  batchClaimActivityRewards,
-  batchCheckMonthlyProgress,
-} = createTasksPeriodic(createTaskDeps());
-const {
-  claimHangUpRewards,
-  batchAddHangUpTime,
-  batchStudy,
-  batchclubsign,
-  batchApplyLegion,
-  batchWarGuessCheer,
-  queryLegionById,
-} = tasksHangUp;
-
-const tasksBottle = createTasksBottle(createTaskDeps());
-const { resetBottles, batchlingguanzi } = tasksBottle;
-
-const tasksTower = createTasksTower(createTaskDeps());
-const {
-  climbTower,
-  climbWeirdTower,
-  batchClaimFreeEnergy,
-  skinChallenge,
-  batchUseItems,
-  batchMergeItems,
-} = tasksTower;
-
-const tasksItem = createTasksItem(createTaskDeps());
-const {
-  batchOpenBox,
-  batchOpenBoxByPoints,
-  batchClaimBoxPointReward,
-  batchFish,
-  batchRecruit,
-  batchRedeemCodes,
-  batchHeroUpgrade,
-  batchBookUpgrade,
-  batchClaimStarRewards,
-  batchClaimPeachTasks,
-  batchGenieSweep,
-} = tasksItem;
-
-const tasksDungeon = createTasksDungeon(createTaskDeps());
-const { batchbaoku13, batchbaoku45, batchmengjing, batchBuyDreamItems } =
-  tasksDungeon;
-
-const tasksArena = createTasksArena(createTaskDeps());
-const { batcharenafight, batchTopUpFish, batchTopUpArena } = tasksArena;
-
-const tasksStore = createTasksStore(createTaskDeps());
-const {
-  legion_storebuygoods,
-  legionStoreBuySkinCoins,
-  store_syncpurchaseconfig,
-  store_purchase,
-  collection_claimfreereward,
-} = tasksStore;
-
-const tasksLegacy = createTasksLegacy(createTaskDeps());
-const { batchLegacyClaim, batchLegacyGiftSendEnhanced } = tasksLegacy;
-
-const tasksFootball = createTasksFootball(createTaskDeps());
-const { batchFootballBet } = tasksFootball;
-
-const tasksApex = createTasksApex(createTaskDeps());
-const { batchApexGuess, batchApexVote } = tasksApex;
-
-const tasksCampChallenge = createTasksCampChallenge(createTaskDeps());
-const { batchCampChallenge, batchCampChallengePet, batchCampClaimTasks } =
-  tasksCampChallenge;
-const tasksXuanwuBlessing = createTasksXuanwuBlessing(createTaskDeps());
-const { batchXuanwuBlessing } = tasksXuanwuBlessing;
+const { queryLegionById } = createTasksHangUp({ tokenStore });
 
 // 营地挑战模式选择
 const campChallengeMode = ref("pet");
@@ -6283,11 +6364,11 @@ const campChallengeModeLabel = computed(() => {
 const onCampChallengeModeChange = async (val) => {
   campChallengeMode.value = val;
   if (val === "pet") {
-    await batchCampChallengePet();
+    await runImmediate("batchCampChallengePet");
   } else if (val === "claim") {
-    await batchCampClaimTasks();
+    await runImmediate("batchCampClaimTasks");
   } else {
-    await batchCampChallenge();
+    await runImmediate("batchCampChallenge");
   }
 };
 
@@ -6305,10 +6386,21 @@ const footballPickLabel = computed(() => {
 });
 const onFootballPickChange = async (val) => {
   footballPick.value = val;
-  await batchFootballBet(val);
+  await runImmediate("batchFootballBet", val);
 };
 
-const startBatch = async () => {
+const startBatch = async ({
+  selectedTokens,
+  tokens,
+  isRunning,
+  shouldStop,
+  tokenStatus,
+  ensureConnection,
+  releaseConnectionSlot,
+  tokenStore,
+  batchSettings,
+  loadSettings,
+}) => {
   if (isRunning.value || selectedTokens.value.length === 0) return;
 
   isRunning.value = true;
@@ -6349,17 +6441,21 @@ const startBatch = async () => {
         commandDelay: batchSettings.commandDelay,
         taskDelay: batchSettings.taskDelay,
       });
-      const result = await runner.run(tokenId, {
-        shouldStop: () => shouldStop.value,
-        onLog: (log) =>
-          addLog({ ...log, message: `${token.name}: ${log.message}` }),
-        onProgress: (progress) =>
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `${token.name}: 服务器每日任务完成并领奖 ${progress}%`,
-            type: "info",
-          }),
-      });
+      const result = await runner.run(
+        tokenId,
+        {
+          shouldStop: () => shouldStop.value,
+          onLog: (log) =>
+            addLog({ ...log, message: `${token.name}: ${log.message}` }),
+          onProgress: (progress) =>
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name}: 服务器每日任务完成并领奖 ${progress}%`,
+              type: "info",
+            }),
+        },
+        loadSettings(tokenId),
+      );
       tokenStatus.value[tokenId] = result.incomplete ? "pending" : "completed";
       addLog({
         time: new Date().toLocaleTimeString(),
@@ -6397,15 +6493,6 @@ const startBatch = async () => {
     isRunning.value = false;
     currentRunningTokenId.value = null;
   }
-  if (shouldStop.value)
-    message.info("批量任务已停止，再次开始将按服务器任务列表补差");
-  else if (
-    selectedTokens.value.some((id) =>
-      ["failed", "pending", "stopped"].includes(tokenStatus.value[id]),
-    )
-  )
-    message.warning("本轮结束，仍有未完成任务，可再次开始继续");
-  else message.success("批量任务执行结束");
 };
 
 const stopBatch = () => {
@@ -6449,12 +6536,64 @@ const stopBatch = () => {
 }
 
 .page-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 20px;
+  display: grid;
+  gap: 12px;
+  margin-bottom: 16px;
 }
-
+.page-header h2 {
+  margin: 0 0 4px;
+}
+.page-header p,
+.batch-receipts p {
+  margin: 6px 0;
+  line-height: 1.6;
+}
+.batch-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.batch-tools :deep(.n-upload) {
+  width: auto;
+}
+.batch-progress {
+  position: sticky;
+  top: 0;
+  background: var(--bg-primary, #fff);
+  z-index: 3;
+  padding: 10px;
+  border: 1px solid var(--border-light, #dedede);
+  border-radius: 10px;
+  margin-bottom: 12px;
+}
+.batch-receipts {
+  margin-top: 16px;
+  max-height: 270px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.batch-receipts summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.batch-receipts a {
+  color: var(--primary-color, #208c80);
+}
+.batch-hint {
+  margin: 12px 0;
+}
+.sort-buttons :deep(.n-button-group) {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.token-row,
+.token-item {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  flex-wrap: wrap;
+}
 .token-item {
   display: flex;
   align-items: center;
@@ -6685,9 +6824,8 @@ const stopBatch = () => {
 @media (max-width: 768px) {
   .batch-daily-tasks {
     padding: 12px;
-    height: 100vh;
-    overflow-y: auto;
-    overflow-x: hidden;
+    height: auto;
+    overflow: visible;
   }
 
   .main-layout {
@@ -6710,6 +6848,7 @@ const stopBatch = () => {
   }
 
   .page-header {
+    display: flex;
     flex-direction: column;
     gap: 12px;
     align-items: stretch;

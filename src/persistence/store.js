@@ -240,3 +240,43 @@ export function installSaveGuards() {
 export function notifyLogout() {
   channel?.postMessage("logout");
 }
+
+// A destructive edit must never be staged as a pending background retry.
+// Compute its snapshot after pending writes have settled, then publish only
+// the acknowledged diff. A rejected request leaves the current view intact.
+export async function commitRoleEdit(update) {
+  await flushWorkspace();
+  if (persistence.locked || writing || dirty.size)
+    throw new Error("仍在保存其他更改，请稍后重试");
+  const next = snapshot();
+  const result = update(next);
+  const changes = [];
+  for (const key of new Set([...values.keys(), ...next.keys()])) {
+    if (next.get(key) !== values.get(key))
+      changes.push(change(key, next.get(key)));
+  }
+  if (changes.some((c) => !validRecord(c.key, c.value)))
+    throw new Error("角色或设置格式无效");
+  if (!changes.length) return result;
+  if (writeBatch) {
+    writing = commit(changes);
+    persistence.saving = true;
+    try {
+      await writing;
+    } catch (e) {
+      if (e.status === 409) persistence.stale = true;
+      throw e;
+    } finally {
+      writing = undefined;
+      persistence.saving = false;
+    }
+  }
+  for (const { key, value } of changes) {
+    if (value === null) values.delete(key);
+    else values.set(key, value);
+    dirty.delete(key);
+  }
+  pending();
+  if (dirty.size) schedule([...dirty][0]);
+  return result;
+}

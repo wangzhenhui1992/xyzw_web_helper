@@ -87,6 +87,9 @@
       <p v-else role="alert">
         {{ notice || "当前地址未启用账号登录，请使用正式服务入口。" }}
       </p>
+      <p v-if="loginAvailable && !setup">
+        普通账号忘记密码或已停用，请联系管理员核实身份，补发临时密码或恢复登录。
+      </p>
       <button
         v-if="canRetry"
         class="link"

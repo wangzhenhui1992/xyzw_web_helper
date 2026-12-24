@@ -126,40 +126,70 @@ const unreachable = ref(false);
 const state = ref({ roles: [], runs: [] });
 let timer;
 let lease;
+const lastRefresh = ref(0);
+const todayContext = ref({});
+const sectionByRole = new Map();
 let poll = 0;
+let requesting = false;
 async function refresh() {
   const id = ++poll;
   if (!session.value) {
     unreachable.value = false;
+    requesting = false;
+    lastRefresh.value = 0;
+    todayContext.value = {};
+    sectionByRole.clear();
     state.value = { roles: [], runs: [] };
     return;
   }
+  requesting = true;
   try {
     const payload = await api("status");
     if (id === poll) {
       state.value = payload;
+      lastRefresh.value = Date.now();
       unreachable.value = false;
     }
   } catch {
     if (id === poll) unreachable.value = true;
+  } finally {
+    if (id === poll) requesting = false;
   }
 }
+const renewing = new Set();
 async function renew() {
   if (!session.value) return;
   const online = store.gameTokens.filter((t) =>
     ["connected", "connecting"].includes(store.getWebSocketStatus(t.id)),
   );
-  for (const t of online) {
-    try {
-      await foreground(t.id);
-    } catch {
-      message.warning(`${t.name} 前台接管失败，请检查托管服务`);
-    }
-  }
+  await Promise.all(
+    online.map(async (t) => {
+      if (renewing.has(t.id)) return;
+      renewing.add(t.id);
+      const client = store.getWebSocketClient(t.id);
+      try {
+        await foreground(t.id, true);
+      } catch (err) {
+        if (client !== store.getWebSocketClient(t.id) || !session.value) return;
+        if (
+          err.status === 409 &&
+          store.getWebSocketStatus(t.id) === "connected"
+        )
+          await store.closeWebSocketConnectionAsync(t.id);
+        message.warning(`${t.name} 前台接管失败，请检查托管服务`);
+      } finally {
+        renewing.delete(t.id);
+      }
+    }),
+  );
 }
 watch(session, refresh, { immediate: true });
 onMounted(() => {
-  timer = setInterval(refresh, 5000);
+  // Polling must not supersede a slow request every five seconds.
+  // Explicit refreshes after a write may still supersede an older read.
+  timer = setInterval(() => {
+    if (!requesting && session.value) void refresh();
+  }, 5000);
   lease = setInterval(renew, 30000);
 });
 onUnmounted(() => {
@@ -168,6 +198,9 @@ onUnmounted(() => {
 });
 provide("automation", {
   state,
+  lastRefresh,
+  todayContext,
+  sectionByRole,
   refresh,
   unreachable,
   connect: () => {

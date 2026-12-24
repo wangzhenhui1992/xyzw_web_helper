@@ -51,15 +51,21 @@
       </div>
 
       <!-- 提示信息 -->
-      <div class="info-container">右上角小齿轮有惊喜</div>
+      <div class="info-container">
+        {{
+          dailyCosts(settings).length
+            ? "已设置资源消耗，执行前请核对"
+            : "默认仅做免费项目，设置可选消耗"
+        }}
+      </div>
     </div>
 
     <!-- 一键执行按钮 -->
     <div class="card-actions">
       <button
         class="action-button"
-        :disabled="busy || !isConnected"
-        @click="runDailyFix"
+        :disabled="!isConnected"
+        @click="busy ? (showLog = true) : runDailyFix()"
       >
         <span v-if="busy" class="loading-text">
           <svg class="loading-icon" viewBox="0 0 24 24">
@@ -68,7 +74,7 @@
               d="M12 22c5.421 0 10-4.579 10-10h-2c0 4.337-3.663 8-8 8s-8-3.663-8-8c0-4.336 3.663-8 8-8V2C6.579 2 2 6.58 2 12c0 5.421 4.579 10 10 10z"
             />
           </svg>
-          执行中...
+          查看执行进度
         </span>
         <span v-else-if="!isConnected">WebSocket未连接</span>
         <span v-else>一键补差</span>
@@ -156,6 +162,9 @@
             @update:settings="Object.assign(settings, $event)"
           />
 
+          <p v-if="resetCosts" role="status">
+            旧版默认开启的资源项已关闭。请重新选择需要的项目，每次执行前会列出消耗。
+          </p>
           <!-- 功能开关 -->
           <div class="setting-switches">
             <div class="switch-row">
@@ -178,7 +187,7 @@
 
             <div class="switch-row">
               <span class="switch-label">开宝箱</span>
-              <n-switch v-model:value="settings.openBox" />
+              <n-switch aria-label="开宝箱" v-model:value="settings.openBox" />
             </div>
 
             <div class="switch-row">
@@ -187,7 +196,10 @@
             </div>
             <div class="switch-row">
               <span class="switch-label">黑市购买物品</span>
-              <n-switch v-model:value="settings.blackMarketPurchase" />
+              <n-switch
+                aria-label="黑市购买物品"
+                v-model:value="settings.blackMarketPurchase"
+              />
             </div>
 
             <div class="switch-row">
@@ -224,7 +236,10 @@
 
             <div class="switch-row">
               <span class="switch-label">付费招募</span>
-              <n-switch v-model:value="settings.payRecruit" />
+              <n-switch
+                aria-label="付费招募"
+                v-model:value="settings.payRecruit"
+              />
             </div>
           </div>
         </div>
@@ -316,6 +331,9 @@
         </div>
       </template>
 
+      <n-button v-if="busy" :disabled="cancelling" @click="cancelling = true">{{
+        cancelling ? "正在停止" : "停止本次补差"
+      }}</n-button>
       <div ref="logContainer" class="log-container">
         <div
           v-for="logItem in logList"
@@ -348,7 +366,7 @@ import {
   Refresh,
   Settings,
 } from "@vicons/ionicons5";
-import { useMessage } from "naive-ui";
+import { useDialog, useMessage } from "naive-ui";
 import {
   computed,
   nextTick,
@@ -358,9 +376,17 @@ import {
   watch,
 } from "vue";
 import CampSettingsFields from "@/components/Club/CampSettingsFields.vue";
-import { appStorage } from "@/persistence/store";
+import { appStorage, persistence } from "@/persistence/store";
 import { useTokenStore } from "@/stores/tokenStore";
 import { taskLocks } from "@/tasks/unlocks.js";
+import { confirmRun, roleLabel } from "@/utils/batch/confirmRun.js";
+import { beginReceipt } from "@/utils/batch/receipts.js";
+import {
+  costKeys,
+  dailyCosts,
+  freeSettings,
+  reviewedSettings,
+} from "@/utils/batch/runScope.js";
 import { CAMP_DEFAULTS } from "@/utils/campChallenge.js";
 import { DailyTaskRunner } from "@/utils/dailyTaskRunner";
 import {
@@ -373,12 +399,15 @@ import {
 
 const tokenStore = useTokenStore();
 const message = useMessage();
+const dialog = useDialog();
+const resetCosts = ref(false);
 
 // 响应式数据
 const showSettings = ref(false);
 const showTaskDetails = ref(false);
 const showLog = ref(false);
 const activeRun = ref(null);
+const cancelling = ref(false);
 const busy = computed(() => activeRun.value !== null);
 const logContainer = ref(null);
 
@@ -389,12 +418,12 @@ const defaultSettings = {
   bossFormation: 1,
   bossTimes: 2,
   claimBottle: true,
-  payRecruit: true,
-  openBox: true,
+  payRecruit: false,
+  openBox: false,
   arenaEnable: true,
   claimHangUp: true,
   claimEmail: true,
-  blackMarketPurchase: true,
+  blackMarketPurchase: false,
   claimGenieTickets: true,
   genieSweepEnable: true,
   apexGuessEnable: false,
@@ -667,11 +696,57 @@ const runDailyFix = async () => {
     return;
   }
 
-  const tokenId = tokenStore.selectedToken.id;
+  const token = tokenStore.selectedToken;
+  const { id: tokenId, roleId, server } = token;
+  const session = tokenStore.getWebSocketClient(tokenId);
   const run = Symbol("日常补差");
+  cancelling.value = false;
   activeRun.value = run;
-  const shouldStop = () => activeRun.value !== run;
-  const runSettings = readSettings(tokenId);
+  const shouldStop = () => activeRun.value !== run || cancelling.value;
+  const saved = readSettings(tokenId);
+  const costs = dailyCosts(saved);
+  const choice = await confirmRun(dialog, {
+    title: "核对本次日常补差",
+    details: "仅本次，先查进度再补差，不会修改托管计划。执行期间请停留在本页。",
+    rows: [
+      {
+        name: roleLabel(token),
+        text: [
+          saved.campEnable && "营地挑战及领奖",
+          saved.apexGuessEnable && "盐山竞猜",
+          costs.length
+            ? costs.join("、")
+            : "只做免费项目，不开箱、不付费招募、不采购",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      },
+    ],
+    allowFree: costs.length > 0,
+  });
+  if (shouldStop()) return;
+  if (choice === "cancel") {
+    activeRun.value = null;
+    return;
+  }
+  if (
+    !isConnected.value ||
+    tokenStore.selectedToken?.id !== tokenId ||
+    tokenStore.selectedToken?.roleId !== roleId ||
+    tokenStore.selectedToken?.server !== server ||
+    tokenStore.getWebSocketClient(tokenId) !== session ||
+    JSON.stringify(readSettings(tokenId)) !== JSON.stringify(saved) ||
+    persistence.stale ||
+    persistence.conflict ||
+    persistence.error ||
+    persistence.locked
+  ) {
+    activeRun.value = null;
+    message.warning("角色连接或设置已变化，请刷新后重新确认");
+    return;
+  }
+  const runSettings = choice === "free" ? freeSettings(saved) : saved;
+  const record = beginReceipt(tokenId, "daily-fix", "本机日常补差");
   showLog.value = true;
   logList.value = [];
 
@@ -698,6 +773,9 @@ const runDailyFix = async () => {
       runSettings,
     );
 
+    record(
+      shouldStop() ? "stopped" : result.incomplete ? "pending" : "completed",
+    );
     if (shouldStop()) return;
     const incomplete = result.incomplete;
     if (incomplete) {
@@ -708,12 +786,19 @@ const runDailyFix = async () => {
       message.success("每日任务补差执行完成");
     }
   } catch (error) {
+    record(shouldStop() ? "stopped" : "failed");
     if (shouldStop()) return;
     log(`任务执行失败: ${error.message}`, "error");
     console.error("详细错误信息:", error);
     message.error(`任务执行失败: ${error.message}`);
   } finally {
-    if (!shouldStop()) activeRun.value = null;
+    if (activeRun.value === run) {
+      activeRun.value = null;
+      if (cancelling.value) {
+        log("已停止。部分请求可能已经发出，请先核实进度。", "warning");
+        message.info("本次补差已停止，请先核实进度");
+      }
+    }
   }
 };
 
@@ -738,13 +823,15 @@ const readSettings = (roleId) => {
   try {
     const raw = appStorage.getItem(`daily-settings:${roleId}`);
     const saved = raw ? JSON.parse(raw) : null;
-    return {
+    resetCosts.value =
+      !saved?.costsReviewed && costKeys.some((key) => saved?.[key]);
+    return reviewedSettings({
       ...defaultSettings,
       ...saved,
       apexGuessEnable: saved?.apexGuessEnable === true,
       apexVoteEnable: saved?.apexVoteEnable === true,
       campEnable: saved?.campEnable === true,
-    };
+    });
   } catch (error) {
     console.error("Failed to load settings:", error);
     return { ...defaultSettings };
@@ -759,7 +846,10 @@ const openSettings = () => {
 
 const saveSettings = (roleId, s) => {
   try {
-    appStorage.setItem(`daily-settings:${roleId}`, JSON.stringify(s));
+    appStorage.setItem(
+      `daily-settings:${roleId}`,
+      JSON.stringify({ ...s, costsReviewed: true }),
+    );
   } catch (error) {
     console.error("Failed to save settings:", error);
   }

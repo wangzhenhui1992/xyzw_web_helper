@@ -49,6 +49,13 @@
       已选策略 · {{ cupPicks[row.plan.cupPick - 1] }}
     </p>
     <p v-if="!cell.locked && stamp" class="muted">上次核对 {{ stamp }}</p>
+    <p v-if="column.id === 'camp-attack' && !cell.locked" class="muted">
+      自己操作可选阵容、单打 1 场。仅本次补做会按基础额度执行，不改变以后安排。
+      <template v-if="row.managed">接手后该角色的后台任务会等待交还。</template>
+    </p>
+    <p v-if="row.needsSync" class="server-warning warn">
+      上次操作待核实，请先同步再恢复托管。
+    </p>
     <div class="tools">
       <button v-if="row.busy" class="btn" @click="emit('stop', row)">
         停止
@@ -57,7 +64,9 @@
         <button
           class="btn"
           :disabled="blocked"
-          @click="emit('sync', [row], syncMode)"
+          @click="
+            emit('sync', [row], row.needsSync ? 'overview-sync' : syncMode)
+          "
         >
           {{
             column.boss || column.tower
@@ -92,6 +101,14 @@
             {{ column.tower ? "设置领奖" : "未启用 · 设置" }}
           </button>
           <button
+            v-if="column.id === 'camp-attack' && !cell.enabled && row.revision"
+            class="btn"
+            :disabled="blocked || row.needsSync"
+            @click="emit('singleRun')"
+          >
+            仅本次补做
+          </button>
+          <button
             v-if="
               column.id === 'camp-attack' &&
               cell.blocked &&
@@ -122,10 +139,16 @@
         <button
           v-if="row.local"
           class="text-btn"
-          :disabled="row.blocked"
+          :disabled="
+            row.blocked || cell.locked || (row.held && !row.connection.local)
+          "
           @click="emit('play', row)"
         >
-          游戏
+          {{
+            column.id === "camp-attack"
+              ? "我来做 · 营地挑战"
+              : "我来做 · 游戏工具"
+          }}
         </button>
       </template>
       <button class="text-btn" @click="emit('catalog', column.code)">
@@ -237,7 +260,15 @@ const props = defineProps({
   column: { type: Object, required: true },
   now: Number,
 });
-const emit = defineEmits(["run", "sync", "plan", "play", "stop", "catalog"]);
+const emit = defineEmits([
+  "singleRun",
+  "run",
+  "sync",
+  "plan",
+  "play",
+  "stop",
+  "catalog",
+]);
 const evoNotice = extras.find((t) => t.id === "evo-fight")?.note;
 const weekly = computed(() => props.column.weekly);
 const syncMode = computed(() => {

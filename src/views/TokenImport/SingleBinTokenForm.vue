@@ -29,13 +29,21 @@
         </div> -->
       </a-upload>
     </NFormItem>
+    <strong v-if="roleList.length"
+      >已选 {{ roleList.length }} 个角色 ·
+      尚未保存。提交将更新已存在角色的凭据。</strong
+    >
     <a-list>
       <a-list-item v-for="(role, roleIndex) in roleList" :key="roleIndex">
         <div>
+          <NButton
+            size="small"
+            :disabled="isImporting"
+            @click="roleList.splice(roleIndex, 1)"
+            >移除</NButton
+          >
           <strong>角色名称:</strong> {{ role.name || "未命名角色" }}<br />
-          <strong>Token:</strong>
-          <span style="word-break: break-all">{{ role.token }}</span
-          ><br />
+          <span>登录资料已读取，待保存</span><br />
           <strong>服务器:</strong> {{ role.server || "未指定" }}
         </div>
       </a-list-item>
@@ -105,12 +113,11 @@ import { useCredentialImport } from "@/persistence/importCredentials";
 import { useTokenStore } from "@/stores/tokenStore";
 import { getTokenId, transformToken } from "@/utils/token";
 
-const $emit = defineEmits(["cancel", "ok"]);
+const $emit = defineEmits(["cancel", "ok", "staged", "saving"]);
 
 const { stageBin, commitRoles } = useCredentialImport();
 
 const cancel = () => {
-  roleList.value = [];
   $emit("cancel");
 };
 
@@ -199,19 +206,28 @@ const uploadBin = (binFile: File) => {
 };
 
 const handleImport = async () => {
+  if (isImporting.value) return;
   if (roleList.value.length === 0) {
     message.error("请先上传bin文件！");
     return;
   }
   try {
-    await commitRoles(roleList.value);
+    isImporting.value = true;
+    const saved = await commitRoles(roleList.value);
+    roleList.value = [];
+    $emit("ok", saved);
   } catch {
     return message.error("角色未保存，请检查数据库连接后重试");
+  } finally {
+    isImporting.value = false;
   }
-  message.success("Token添加成功");
-  roleList.value = [];
-  $emit("ok");
 };
+watch(
+  () => roleList.value.length,
+  (n) => $emit("staged", n),
+  { flush: "sync" },
+);
+watch(isImporting, (value) => $emit("saving", value), { flush: "sync" });
 </script>
 
 <style scoped lang="scss">

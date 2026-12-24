@@ -79,6 +79,7 @@ export async function campAttacks({
   config,
   role,
   settings,
+  singleRound = false,
 }) {
   let state;
   let pendingAttack = false;
@@ -93,7 +94,7 @@ export async function campAttacks({
       settings,
       now,
       challengeOnly: true,
-      maxAttacks: 10,
+      maxAttacks: singleRound ? 1 : 10,
       send: async (cmd, args) => {
         if (cmd === "club_attack") {
           if (

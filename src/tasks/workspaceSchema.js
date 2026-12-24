@@ -13,6 +13,7 @@ const keys = new Set([
   "scheduledTasks",
   "task-templates",
   "xyzw:local-task-report:v1",
+  "xyzw:batch-receipts:v1",
   "xyzw:week-checks:v1",
   "club_warrank_style",
   "peach_info_style",
@@ -68,6 +69,7 @@ const arrays = new Set([
   "scheduledTasks",
   "task-templates",
   "xyzw:local-task-report:v1",
+  "xyzw:batch-receipts:v1",
   "xyzw_chat_msg_list",
   "registeredUsers",
 ]);

@@ -79,9 +79,15 @@
       server-column-title="区服ID"
       max-height="50vh"
       @add="addSelectedRole"
-      @download="handleDownload"
+      @download="
+        (role) => confirmCredentialExport(dialog, () => handleDownload(role))
+      "
     />
 
+    <strong v-if="roleList.length"
+      >已选 {{ roleList.length }} 个角色 ·
+      尚未保存。提交将更新已存在角色的凭据。</strong
+    >
     <a-list>
       <a-list-item v-for="(role, roleIndex) in roleList" :key="role.id">
         <div class="role-row">
@@ -138,10 +144,12 @@ import {
   NFormItem,
   NIcon,
   NInput,
+  useDialog,
   useMessage,
 } from "naive-ui";
 import { onUnmounted, reactive, ref } from "vue";
 import { useCredentialImport } from "@/persistence/importCredentials";
+import { confirmCredentialExport } from "@/persistence/importDialogs";
 import { appStorage } from "@/persistence/store";
 import { accountHeaders } from "@/tasks/api";
 import {
@@ -153,7 +161,8 @@ import { g_utils } from "@/utils/bonProtocol";
 import { encodeHortorLoginPayload } from "@/utils/hortorMobileLogin";
 import { getServerList, getTokenId, transformToken } from "@/utils/token";
 
-const emit = defineEmits(["cancel", "ok"]);
+const emit = defineEmits(["cancel", "ok", "staged", "saving"]);
+const dialog = useDialog();
 const message = useMessage();
 const { stageBin, commitRoles } = useCredentialImport();
 
@@ -465,7 +474,9 @@ const addSelectedRole = async (roleInfo: any) => {
       .replace(/\{server\}/g, `${serverNumber}服`);
     if (
       roleList.value.some(
-        (role) => role.roleId === roleInfo.roleId && role.name === name,
+        (role) =>
+          role.id === tokenId ||
+          String(role.roleId) === String(roleInfo.roleId),
       )
     ) {
       message.warning(`角色 ${name} 已在待添加列表中`);
@@ -488,7 +499,7 @@ const addSelectedRole = async (roleInfo: any) => {
         ? { combUser: currentCombUser.value }
         : {}),
     });
-    message.success(`已添加角色：${name}`);
+    message.success(`已选中，尚未保存 · ${name}`);
   } catch (error: any) {
     console.error("Failed to add selected role", error);
     message.error(`添加角色失败：${error.message || error}`);
@@ -512,24 +523,30 @@ const handleDownload = (roleInfo: any) => {
 const removeRole = (index: number) => roleList.value.splice(index, 1);
 
 const handleImport = async () => {
+  if (isImporting.value) return;
   if (roleList.value.length === 0) {
     message.error("请先登录并选择角色");
     return;
   }
   isImporting.value = true;
   try {
-    await commitRoles(roleList.value);
+    const saved = await commitRoles(roleList.value);
     roleList.value = [];
-    message.success("Token添加成功");
-    emit("ok");
-  } catch {
-    message.error("角色未保存，请检查数据库连接后重试");
+    emit("ok", saved);
+  } catch (e: any) {
+    message.error(e.message || "角色未保存，请检查数据库连接后重试");
   } finally {
     isImporting.value = false;
   }
 };
 
 onUnmounted(clearCooldown);
+watch(
+  () => roleList.value.length,
+  (n) => emit("staged", n),
+  { flush: "sync" },
+);
+watch(isImporting, (value) => emit("saving", value), { flush: "sync" });
 </script>
 
 <style scoped lang="scss">

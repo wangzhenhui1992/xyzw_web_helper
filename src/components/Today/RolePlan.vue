@@ -1,5 +1,19 @@
 <template>
   <div class="today-ui plan">
+    <div
+      v-if="conflict"
+      ref="conflictBox"
+      class="warning"
+      role="alert"
+      tabindex="-1"
+    >
+      <b>托管计划已在其他页面更改</b>
+      <p>原草稿未提交。请先核对变化，再基于最新设置修改。</p>
+      <p v-if="row.managed">最新状态 · {{ summary(copyPlan()) }}</p>
+      <p v-else>此角色已撤销托管，草稿不能重新开启授权。</p>
+      <p v-if="differences">变化项目 · {{ differences }}</p>
+      <button class="btn" @click="resetDraft">放弃旧草稿，使用最新设置</button>
+    </div>
     <template v-if="!row.managed || renew">
       <div class="consent">
         <NIcon :size="32" color="var(--teal)"><ShieldCheckmarkOutline /></NIcon>
@@ -26,14 +40,18 @@
           <button
             v-if="!renew"
             class="btn primary"
-            :disabled="saving || !consent || row.busy || row.held"
+            :disabled="
+              saving || !consent || row.busy || row.held || conflict || dirty
+            "
             @click="submit('quick')"
           >
             授权并开启免费托管
           </button>
           <button
             class="btn"
-            :disabled="saving || !consent || row.busy || row.held"
+            :disabled="
+              saving || !consent || row.busy || row.held || conflict || dirty
+            "
             @click="submit('authorize')"
           >
             {{ saving ? "核验中…" : renew ? "确认更新" : "仅授权，暂不开启" }}
@@ -43,6 +61,43 @@
       </div>
     </template>
     <template v-else>
+      <div v-if="priorSwitches" class="summary" role="status">
+        <b>登录凭据已更新，计划和常驻已暂停</b>
+        <p>
+          更新前{{
+            priorSwitches.enabled ? "已开启自动执行" : "已暂停自动执行"
+          }}，{{
+            priorSwitches.keepOnline ? "保持全天在线" : "未保持全天在线"
+          }}。可将原开关填入草稿，核对任务和消耗上限后点「保存计划」才会生效。
+        </p>
+        <div class="tools">
+          <button class="btn" @click="recoverSwitches">恢复原开关到草稿</button>
+          <button class="text-btn" @click="priorSwitches = null">
+            保持暂停
+          </button>
+        </div>
+      </div>
+      <div class="summary">
+        <strong>{{ summary(draft) }}</strong>
+        <div class="tools">
+          <button class="text-btn" @click="showCamp">挑战与竞猜</button>
+          <button class="text-btn" @click="showSpending">核对消耗上限</button>
+          <button class="text-btn" @click="compact = !compact">
+            {{ compact ? "展开全部任务" : "只看已选任务" }}
+          </button>
+        </div>
+        <p v-if="row.needsSync">
+          交还待核实，请先在今日进度同步，后台暂不执行任务。
+        </p>
+        <p
+          v-if="
+            row.renewal?.pending && !row.plan.enabled && !row.plan.keepOnline
+          "
+        >
+          已授权续期。暂停时不会主动连接，等待重连限制解除后，点「同步进度」即可验证新凭据。计划和常驻仍保持暂停。
+        </p>
+        <p v-if="row.scheduleError" class="warn">{{ row.scheduleError }}</p>
+      </div>
       <div class="between">
         <div>
           <b>自动执行</b>
@@ -68,7 +123,11 @@
       <section v-for="group of taskGroups" :key="group.title">
         <h3>{{ group.title }}</h3>
         <div class="choices">
-          <label v-for="t in group.items" :key="t.id">
+          <label
+            v-for="t in group.items"
+            :key="t.id"
+            v-show="!compact || draft.tasks.includes(t.id)"
+          >
             <input
               v-model="draft.tasks"
               type="checkbox"
@@ -121,9 +180,21 @@
           </button>
         </div>
       </section>
-      <section>
+      <section
+        ref="camp"
+        tabindex="-1"
+        v-show="
+          !compact ||
+          ['tower', 'camp-attack', 'apex-guess', 'salt-cup'].some((id) =>
+            draft.tasks.includes(id),
+          )
+        "
+      >
         <h3>挑战与竞猜 · 单独开启</h3>
-        <label class="extra-slot">
+        <label
+          v-show="!compact || draft.tasks.includes('tower')"
+          class="extra-slot"
+        >
           <input
             type="checkbox"
             v-model="draft.tasks"
@@ -139,11 +210,16 @@
             >{{ nextTime("tower") }}</small
           >
         </label>
-        <p class="muted">{{ towerRoundNotice }}</p>
-        <p class="muted">
+        <p v-show="!compact || draft.tasks.includes('tower')" class="muted">
+          {{ towerRoundNotice }}
+        </p>
+        <p v-show="!compact || draft.tasks.includes('tower')" class="muted">
           两塔的章节领奖与挑战分别授权，遇到未领章奖且未授权领奖时暂停挑战。
         </p>
-        <label class="extra-slot">
+        <label
+          v-show="!compact || draft.tasks.includes('camp-attack')"
+          class="extra-slot"
+        >
           <input
             type="checkbox"
             v-model="draft.tasks"
@@ -159,7 +235,10 @@
             >{{ nextTime("camp-attack") }}</small
           >
         </label>
-        <p class="muted">
+        <p
+          v-show="!compact || draft.tasks.includes('camp-attack')"
+          class="muted"
+        >
           赛期周二至周四 10:10、15:00、21:00 核对，挑战 10 次或胜 3
           场停止。默认出战阵容 1，不购买次数，不用道具。领奖开关独立。
         </p>
@@ -169,7 +248,10 @@
           presets-only
           :disabled="row.busy"
         />
-        <label class="extra-slot">
+        <label
+          v-show="!compact || draft.tasks.includes('apex-guess')"
+          class="extra-slot"
+        >
           <input
             type="checkbox"
             v-model="draft.tasks"
@@ -185,11 +267,17 @@
             >{{ nextTime("apex-guess") }}</small
           >
         </label>
-        <p class="muted">
+        <p
+          v-show="!compact || draft.tasks.includes('apex-guess')"
+          class="muted"
+        >
           每场开赛前 60 分钟和 15
           分钟核对，选择助威数领先的一方。跳过平票和已选对阵，不消耗鼓槌。
         </p>
-        <label class="extra-slot">
+        <label
+          v-show="!compact || draft.tasks.includes('salt-cup')"
+          class="extra-slot"
+        >
           <input
             type="checkbox"
             v-model="draft.tasks"
@@ -205,7 +293,7 @@
             >{{ nextTime("salt-cup") }}</small
           >
         </label>
-        <p class="muted">
+        <p v-show="!compact || draft.tasks.includes('salt-cup')" class="muted">
           每场竞猜截止前 60 分钟和 15
           分钟检查，按下方选择填写所有未选的免费场次。已提交的选择不能撤回。无赛程时等待官方开放。
         </p>
@@ -225,10 +313,15 @@
           </label>
         </div>
       </section>
-      <section>
+      <section
+        v-show="!compact || optIns.some((t) => draft.tasks.includes(t.id))"
+      >
         <h3>其他单独授权 · 仅后台</h3>
         <template v-for="t in optIns" :key="t.id">
-          <label class="extra-slot">
+          <label
+            v-show="!compact || draft.tasks.includes(t.id)"
+            class="extra-slot"
+          >
             <input
               type="checkbox"
               v-model="draft.tasks"
@@ -245,7 +338,9 @@
               >{{ nextTime(t.id) }}</small
             >
           </label>
-          <p class="muted">{{ t.note }}</p>
+          <p v-show="!compact || draft.tasks.includes(t.id)" class="muted">
+            {{ t.note }}
+          </p>
         </template>
       </section>
       <section ref="spending" tabindex="-1">
@@ -292,29 +387,47 @@
       <div v-else-if="!validPlan(draft)" class="muted">
         请至少选择一项任务。
       </div>
-      <div class="between">
-        <button
-          class="btn primary"
-          :disabled="saving || row.busy || !validPlan(draft)"
-          @click="submit('plan')"
-        >
-          保存计划
-        </button>
-        <button v-if="row.local" class="text-btn" @click="renew = true">
-          更新凭据
-        </button>
-        <NPopconfirm
-          positive-text="确认撤销"
-          negative-text="取消"
-          @positive-click="submit('revoke')"
-        >
-          <template #trigger
-            ><button class="text-btn" style="color: var(--rose)">
-              撤销托管
-            </button></template
+      <div class="actions">
+        <div v-if="dirty" class="change-note" role="status">
+          <span v-if="conflict" class="warn">计划已变化，请重新核对</span>
+          <span v-else>未保存 · {{ summary(draft) }}</span>
+          <button class="text-btn" @click="resetDraft" :disabled="saving">
+            放弃修改
+          </button>
+        </div>
+        <div class="between">
+          <button
+            class="btn primary"
+            :disabled="saving || row.busy || conflict || !validPlan(draft)"
+            @click="submit('plan')"
           >
-          停止此角色并删除后台凭据、计划和运行记录？已发请求无法撤回，当日消耗额度保留。
-        </NPopconfirm>
+            保存计划
+          </button>
+          <button
+            v-if="row.local"
+            class="text-btn"
+            :disabled="saving || dirty || conflict"
+            @click="renew = true"
+          >
+            更新凭据
+          </button>
+          <NPopconfirm
+            positive-text="确认撤销"
+            negative-text="取消"
+            @positive-click="submit('revoke')"
+          >
+            <template #trigger
+              ><button
+                class="text-btn"
+                style="color: var(--rose)"
+                :disabled="saving || conflict || dirty"
+              >
+                撤销托管
+              </button></template
+            >
+            停止此角色并删除后台凭据、计划和运行记录？已发请求无法撤回，当日消耗额度保留。
+          </NPopconfirm>
+        </div>
       </div>
     </template>
   </div>
@@ -322,9 +435,9 @@
 <script setup>
 import { ShieldCheckmarkOutline } from "@vicons/ionicons5";
 import { useMessage } from "naive-ui";
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import CampSettingsFields from "@/components/Club/CampSettingsFields.vue";
-import { api, loginAvailable, session } from "@/tasks/api";
+import { api, loginAvailable, roleProof, session } from "@/tasks/api";
 import { towerRoundNotice } from "@/tasks/catalog";
 import { spendTask } from "@/tasks/cycleProgress";
 import {
@@ -347,14 +460,20 @@ const props = defineProps({
   authorize: Function,
   refresh: Function,
 });
-const emit = defineEmits(["saved"]);
+const emit = defineEmits(["saved", "dirty"]);
 const spending = ref(null);
-defineExpose({
-  showSpending() {
-    spending.value?.focus({ preventScroll: true });
-    spending.value?.scrollIntoView({ block: "start" });
-  },
-});
+const camp = ref(null);
+const conflictBox = ref(null);
+const compact = ref(false);
+async function jump(element) {
+  compact.value = false;
+  await nextTick();
+  element.value?.focus({ preventScroll: true });
+  element.value?.scrollIntoView({ block: "start" });
+}
+const showSpending = () => jump(spending);
+const showCamp = () => jump(camp);
+defineExpose({ showSpending, showCamp, save: () => submit("plan") });
 const message = useMessage();
 const activities = [...eventIds, "pass-daily", "merge-rewards", "free-events"];
 const daily = options.filter(
@@ -405,10 +524,91 @@ const copyPlan = () => {
   delete old.legacyExtra;
   return { ...defaults(), ...old };
 };
+const summary = (plan) => {
+  const spending = spendOptions
+    .filter((t) => plan.spend.includes(t.id))
+    .map((t) => t.name)
+    .join("、");
+  return [
+    plan.enabled ? "自动执行" : "已暂停",
+    plan.keepOnline ? "全天在线" : "按需连接",
+    `${plan.tasks.length} 项`,
+    spending ? `授权消耗 ${spending}` : "未授权额外消耗",
+  ].join(" · ");
+};
 const draft = ref(copyPlan());
+const original = ref(copyPlan());
+// Freeze the version from when the draft was opened. Never attach a later
+// poll's revision to a form containing old permissions.
+const proof = ref(roleProof(props.row));
+const conflict = ref(false);
+const priorSwitches = ref(null);
+const dirty = computed(
+  () => JSON.stringify(original.value) !== JSON.stringify(draft.value),
+);
+const differences = computed(() => {
+  if (!props.row.managed) return "";
+  const old = original.value;
+  const next = copyPlan();
+  const names = [];
+  for (const [field, label] of [
+    ["enabled", "自动执行"],
+    ["keepOnline", "全天在线"],
+    ["weekdays", "星期"],
+    ["campSettings", "营地阵容"],
+    ["cupPick", "盐杯结果"],
+  ]) {
+    if (JSON.stringify(old[field]) !== JSON.stringify(next[field]))
+      names.push(label);
+  }
+  for (const [field, items] of [
+    ["tasks", options],
+    ["spend", spendOptions],
+  ]) {
+    for (const t of items) {
+      const now = next[field].includes(t.id);
+      if (old[field].includes(t.id) !== now)
+        names.push((now ? "开启" : "关闭") + t.name);
+    }
+  }
+  return names.join("、");
+});
+watch(
+  dirty,
+  (v) => {
+    if (v) priorSwitches.value = null;
+    emit("dirty", v);
+  },
+  { flush: "sync" },
+);
 const saving = ref(false);
 const consent = ref(false);
 const renew = ref(false);
+function recoverSwitches() {
+  if (!priorSwitches.value || conflict.value) return;
+  Object.assign(draft.value, priorSwitches.value);
+  priorSwitches.value = null;
+}
+function resetDraft() {
+  priorSwitches.value = null;
+  original.value = copyPlan();
+  draft.value = copyPlan();
+  proof.value = roleProof(props.row);
+  renew.value = false;
+  consent.value = false;
+  conflict.value = false;
+}
+watch(
+  () => [props.row.managed, props.row.revision, props.row.gameId].join("/"),
+  () => {
+    if (saving.value) return;
+    if (!dirty.value && !renew.value) resetDraft();
+    else {
+      conflict.value = true;
+      void jump(conflictBox);
+    }
+  },
+);
 watch(
   () => draft.value.tasks.includes("salt-cup"),
   (v) => {
@@ -440,40 +640,112 @@ function nextTime(id) {
       (plan.weekdays?.length ?? 7) !== draft.value.weekdays.length)
   )
     return "保存后排程";
+  if (props.row.scheduleError) return "排程异常";
+  if (props.row.needsSync) return "等待同步";
   const time = schedule?.byTask[id];
   if (!time) return "等待排程";
   return props.row.locks[id] ? `下次检查 · ${time}` : time;
 }
 async function submit(action) {
+  if (saving.value || conflict.value) return false;
+  if (
+    action === "plan" &&
+    (!props.row.managed || props.row.busy || !validPlan(draft.value))
+  ) {
+    message.warning("请先检查计划设置和角色执行状态");
+    return false;
+  }
   saving.value = true;
   try {
     if (action === "quick") {
       await props.authorize(props.row, true);
       emit("saved");
     } else if (action === "authorize") {
+      const {
+        managed,
+        gameId,
+        revision,
+        plan: { enabled, keepOnline },
+      } = props.row;
       await props.authorize(props.row);
-      draft.value = copyPlan();
-      draft.value.enabled = false;
-      draft.value.keepOnline = false;
-      renew.value = false;
-      consent.value = false;
+      await nextTick();
+      resetDraft();
+      if (
+        managed &&
+        (enabled || keepOnline) &&
+        gameId === props.row.gameId &&
+        revision !== props.row.revision &&
+        !draft.value.enabled &&
+        !draft.value.keepOnline
+      )
+        priorSwitches.value = { enabled, keepOnline: !!keepOnline };
     } else {
       await api(action, {
-        id: props.row.id,
+        ...proof.value,
         ...(action === "plan" ? { plan: draft.value } : {}),
       });
       await props.refresh();
+      await nextTick();
+      resetDraft();
       message.success(action === "plan" ? "计划已保存" : "已撤销后台托管");
       emit("saved");
     }
+    return true;
   } catch (e) {
+    if (e.status === 409) {
+      conflict.value = true;
+      await props.refresh();
+      await jump(conflictBox);
+    }
     message.error(e.message);
+    return false;
   } finally {
     saving.value = false;
   }
 }
 </script>
 <style scoped>
+.warning,
+.summary {
+  padding: 12px;
+  font-size: 13px;
+  margin: 12px 0;
+  background: var(--pond);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.warning {
+  border: 1px solid var(--rose);
+}
+.summary .tools {
+  margin-top: 8px;
+}
+.actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding: 10px 0 max(10px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--stroke);
+  background: var(--sheet);
+}
+.change-note {
+  font-size: 12px;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.change-note .text-btn {
+  flex-shrink: 0;
+}
+.plan input {
+  scroll-margin-bottom: 132px;
+}
+.plan :deep(.n-switch),
+.plan section {
+  scroll-margin-block: 30px 132px;
+}
 .cup-options label {
   display: flex;
   align-items: center;

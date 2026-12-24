@@ -45,6 +45,7 @@ async function fixture({
       "@/persistence/store": {
         useWorkspaceRef: (key, value) => ref(value),
         persistence: { locked: false },
+        commitRoleEdit: async (update) => update(new Map()),
       },
       "@/persistence/temporary": {
         coordinateTabs: () => () => {},
