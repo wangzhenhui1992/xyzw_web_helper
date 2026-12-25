@@ -106,6 +106,11 @@ test("双塔在同一行，两塔挑战分别授权，每小时一轮，手动�
   await expect(check("咸将塔挑战")).not.toBeChecked();
   await expectRound(drawer);
   await expect(check("变异咸将塔挑战")).not.toBeChecked();
+  const challenges = drawer
+    .locator("section")
+    .filter({ has: check("咸将塔挑战") });
+  await expect(challenges).toContainText("变异咸将塔挑战");
+  await expect(challenges).toContainText("每小时第 20 分");
   await check("咸将塔挑战").check();
   await button("保存计划").click();
   await expect(drawer).toHaveCount(0);
@@ -125,6 +130,7 @@ test("双塔在同一行，两塔挑战分别授权，每小时一轮，手动�
     .toEqual({ id: "role-a", mode: "tower" });
   await close();
   await evo.click();
+  await expect(drawer).toContainText("未开启自动挑战");
   await expect(button("设置挑战")).toBeVisible();
   await expect(button("挑战一轮")).toHaveCount(0);
   await button("领取章节奖励").click();

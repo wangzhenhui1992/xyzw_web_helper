@@ -255,3 +255,17 @@ test("普通配置缓存不提供黑市价格，只为已审计版本补充前�
     assert.equal(raw.LegionBossCostConf[2].fightCost, 0);
   }
 });
+
+test("清单暂时失效时，双塔和其他挑战一分钟后可以重新获取战斗版本", async () => {
+  const { state, gameConfig, calls, advance } = await fixture();
+  state.fail = manifest;
+  assert.equal((await gameConfig()).battleVersion, undefined);
+  state.fail = undefined;
+  advance(59000);
+  assert.equal((await gameConfig()).battleVersion, undefined);
+  advance(1000);
+  assert.equal((await gameConfig()).battleVersion, 240529);
+  advance(60000);
+  assert.equal((await gameConfig()).battleVersion, 240529);
+  assert.equal(calls.length, 2);
+});

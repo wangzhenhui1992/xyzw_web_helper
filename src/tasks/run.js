@@ -878,8 +878,17 @@ export async function runPlan({
     inspectOnly,
     roleId: identity,
   };
-  const longBatch = scheduled && (active("tower") || active("evo-fight"));
-  for (const { id } of longBatch ? scheduledExtras : extras) {
+  const evoRound = scheduled && active("evo-fight");
+  const longBatch = scheduled && (active("tower") || evoRound);
+  // Same-slot task rewards depend on today's newly settled fights.
+  const order = evoRound
+    ? scheduledExtras
+        .filter(({ id }) => id !== "weird-tower-tasks")
+        .concat(scheduledExtras.filter(({ id }) => id === "weird-tower-tasks"))
+    : longBatch
+      ? scheduledExtras
+      : extras;
+  for (const { id } of order) {
     // An authorized challenge checks chapter rewards before and after the
     // battle. A second pass could repeat a write with an uncertain receipt.
     if (id === "tower-rewards" && results.tower) continue;

@@ -42,6 +42,14 @@
       <p v-else-if="!row.managed" class="muted">
         挑战仅限后台托管角色。本机可同步进度和领取章节奖励。
       </p>
+      <p v-else-if="!allowed(row.plan, column.tower.challenge)" class="muted">
+        未开启自动挑战。请在「托管计划 → 挑战与竞猜」单独勾选{{
+          column.tower.name
+        }}挑战。仅勾选章节奖不会爬塔。
+      </p>
+      <p v-else-if="!row.plan.enabled" class="muted">
+        托管计划已暂停，恢复后才会自动挑战。
+      </p>
       <p v-else-if="column.tower.challenge === 'evo-fight'" class="muted">
         {{ evoNotice }} 章节领奖与挑战分别授权，个人和军团任务奖励见「塔任务」。
       </p>

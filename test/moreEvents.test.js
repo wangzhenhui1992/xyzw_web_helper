@@ -584,3 +584,46 @@ test("重新核对时章奖已被其它会话领取，不计入本轮也不再�
   assert.equal(f.writes.length, 0);
   assert.doesNotMatch(res.reason, /领取 1 份/);
 });
+
+test("变异塔兼容顶层胜负，冲突或格式异常的回执不结算", async () => {
+  for (const [reply, win] of [
+    [{ isWin: true }, 1],
+    [{ isWin: false }, 0],
+    [{ isWin: false, battleData: { result: { isWin: true } } }],
+    [{ isWin: 1, battleData: { result: { isWin: true } } }],
+    [{ isWin: true, roleId: 999 }],
+    [{ isWin: false, scheduleId: 999 }],
+  ]) {
+    const f = fixture();
+    f.tower.energy = 1;
+    const send = f.ctx.write;
+    f.ctx.write = async (...args) => {
+      const result = await send(...args);
+      return args[0] === "evotower_readyfight" ? reply : result;
+    };
+    const res = await f.run("evo-fight");
+    assert.equal(res.status, win === undefined ? "deferred" : "completed");
+    assert.deepEqual(
+      f.writes.slice(1),
+      win === undefined
+        ? []
+        : [["evotower_fight", { battleNum: 1, winNum: win }]],
+    );
+  }
+});
+
+test("变异塔结算后首次读到旧快照时只补读一次，不重复开战", async () => {
+  const f = fixture();
+  f.tower.energy = 1;
+  const initial = structuredClone(f.tower);
+  const read = f.ctx.read;
+  f.ctx.read = async (...args) => {
+    const reply = await read(...args);
+    return f.reads.length === 2 ? { evoTower: initial } : reply;
+  };
+  const res = await f.run("evo-fight");
+  assert.equal(res.status, "completed");
+  assert.equal(res.tower.energy, 0);
+  assert.equal(f.reads.length, 3);
+  assert.equal(f.writes.length, 2);
+});

@@ -4540,3 +4540,56 @@ test("日常附带的积分与活跃奖励等待后已过时段时不再提交",
   assert.equal(f.count("task_claimdailyreward"), 0);
   assert.equal(f.count("task_claimweekreward"), 0);
 });
+
+test("定时变异塔先补章奖，逐场结算，再领取本轮刚达标的任务奖", async () => {
+  const { run, raw, session, calls, count } = addTowers(fixture());
+  const tasks = ["evo-fight", "evo-tower-rewards", "weird-tower-tasks"];
+  Object.assign(raw.ConstantConf, {
+    evoTowerEnergyMax: 10,
+    evoTowerEnergyUp: 1800,
+  });
+  raw.EvoTowerTaskConf = Array.from({ length: 9 }, (_, i) => ({
+    Id: i + 1,
+    evoTowerTaskType: i < 3 ? 1 : 2,
+    taskPara: 3,
+  }));
+  const tower = {
+    towerId: 10,
+    rewardTowerId: 0,
+    energy: 2,
+    taskMap: { 261221: { 1: 1 } },
+    taskClaimMap: { 261221: {} },
+    legionTaskMap: {},
+    legionTaskClaimMap: {},
+  };
+  const send = session.send;
+  session.send = async (cmd, data) => {
+    const response = await send(cmd, data);
+    if (cmd === "evotower_getinfo") return { evoTower: structuredClone(tower) };
+    if (cmd === "evotower_claimreward") tower.rewardTowerId++;
+    if (cmd === "evotower_readyfight") return { isWin: tower.energy === 2 };
+    if (cmd === "evotower_fight") {
+      tower.energy--;
+      tower.towerId += data.winNum;
+      tower.taskMap[261221][1]++;
+    }
+    if (cmd === "evotower_claimtask")
+      tower.taskClaimMap[261221][data.taskId] = true;
+    return response;
+  };
+  const { results } = await run({
+    plan: { ...defaults(true), enabled: true, tasks },
+    scheduled: true,
+    slots: tasks.map((id) => ({ id, at: morning, until: morning + 600000 })),
+  });
+  assert.equal(results["evo-fight"].status, "completed");
+  assert.equal(count("evotower_claimreward"), 1);
+  assert.deepEqual(
+    calls
+      .filter(({ cmd }) => cmd === "evotower_fight")
+      .map((c) => c.data.winNum),
+    [1, 0],
+  );
+  assert.equal(count("evotower_claimtask"), 1);
+  assert.equal(results["weird-tower-tasks"].status, "completed");
+});

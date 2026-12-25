@@ -54,12 +54,22 @@ async function load() {
   return { raw: Object.assign(raw, extra), battleVersion };
 }
 export function gameConfig() {
-  if (!cached || Date.now() > cached.expires) {
-    const promise = load().catch(() => {
-      cached = null;
-      throw new TaskError("官方配置暂时不可用，未执行游戏操作");
-    });
-    cached = { promise, expires: Date.now() + 1800000 };
+  if (!cached || Date.now() >= cached.expires) {
+    // A transient manifest outage must not disable all battles for half an hour.
+    const entry = { expires: Infinity };
+    entry.promise = load().then(
+      (data) => {
+        const valid =
+          Number.isSafeInteger(data.battleVersion) && data.battleVersion > 0;
+        entry.expires = Date.now() + (valid ? 1800000 : 60000);
+        return data;
+      },
+      () => {
+        cached = null;
+        throw new TaskError("官方配置暂时不可用，未执行游戏操作");
+      },
+    );
+    cached = entry;
   }
   return cached.promise;
 }

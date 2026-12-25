@@ -1,3 +1,4 @@
+import { outcomeOf, receiptIssues } from "./battleReceipt.js";
 import { runEvoTower } from "./evoTower.js";
 import { gameDay } from "./plan.js";
 
@@ -96,32 +97,39 @@ export async function runEvoFight(ctx) {
       }
       const ready = await ctx.write("evotower_readyfight", {}, guard);
       guard();
-      const battle = ready?.battleData;
-      const won = battle?.result?.isWin;
-      const state = ready?.evoTower;
-      if (
-        (state?.roleId !== undefined &&
-          String(state.roleId) !== String(roleId)) ||
-        (state?.scheduleId !== undefined && state.scheduleId !== period.id)
-      )
-        return result("准备响应与当前角色或赛期不符，未结算", true);
-      if (
-        typeof won !== "boolean" ||
-        (battle.version !== undefined && battle.version !== battleVersion)
-      )
+      for (const state of [ready, ready?.evoTower]) {
+        if (
+          (state?.roleId !== undefined &&
+            String(state.roleId) !== String(roleId)) ||
+          (state?.scheduleId !== undefined && state.scheduleId !== period.id)
+        )
+          return result("准备响应与当前角色或赛期不符，未结算", true);
+      }
+      const verdict = outcomeOf(ready, battleVersion);
+      if (verdict !== "won" && verdict !== "lost")
         return result(
-          "准备响应未确认本场胜负，未提交结算，请在游戏内核对",
+          `${
+            receiptIssues[verdict] ?? "准备响应未确认本场胜负"
+          }，未提交结算，请在游戏内核对`,
           true,
         );
+      const won = verdict === "won";
       await ctx.write(
         "evotower_fight",
         { battleNum: 1, winNum: Number(won) },
         guard,
       );
+      if (!(await refresh()))
+        return result("变异塔战后进度待确认，已停止", true);
+      // A delayed snapshot must never trigger another settlement.
       if (
-        !(await refresh()) ||
-        snapshot.tower.cleared !== before.cleared + Number(won)
+        snapshot.tower.cleared === before.cleared &&
+        snapshot.tower.energy === before.energy &&
+        snapshot.tower.pending === before.pending &&
+        !(await refresh())
       )
+        return result("变异塔战后进度待确认，已停止", true);
+      if (snapshot.tower.cleared !== before.cleared + Number(won))
         return result("变异塔本场层数待确认，已停止", true);
       const net = snapshot.tower.energy - before.energy;
       supplied = won && snapshot.tower.cleared % 10 === 0 && net === 9;

@@ -183,35 +183,42 @@
         tabindex="-1"
         v-show="
           !compact ||
-          ['tower', 'camp-attack', 'apex-guess', 'salt-cup'].some((id) =>
-            draft.tasks.includes(id),
+          ['tower', 'evo-fight', 'camp-attack', 'apex-guess', 'salt-cup'].some(
+            (id) => draft.tasks.includes(id),
           )
         "
       >
         <h3>挑战与竞猜 · 单独开启</h3>
-        <label
-          v-show="!compact || draft.tasks.includes('tower')"
-          class="extra-slot"
+        <template v-for="t in towerChallenges" :key="t.id">
+          <label
+            v-show="!compact || draft.tasks.includes(t.id)"
+            class="extra-slot"
+          >
+            <input
+              type="checkbox"
+              v-model="draft.tasks"
+              :value="t.id"
+              :aria-label="t.name"
+            />{{ t.name }}
+            <small v-if="row.locks[t.id]" class="lock-note"
+              >未解锁 · {{ row.locks[t.id] }}</small
+            >
+            <small
+              v-if="draft.enabled && draft.tasks.includes(t.id)"
+              class="next"
+              >{{ nextTime(t.id) }}</small
+            >
+          </label>
+          <p v-show="!compact || draft.tasks.includes(t.id)" class="muted">
+            {{ t.id === "tower" ? towerRoundNotice : t.note }}
+          </p>
+        </template>
+        <p
+          v-show="
+            !compact || towerChallenges.some((t) => draft.tasks.includes(t.id))
+          "
+          class="muted"
         >
-          <input
-            type="checkbox"
-            v-model="draft.tasks"
-            value="tower"
-            aria-label="咸将塔挑战"
-          />咸将塔挑战
-          <small v-if="row.locks.tower" class="lock-note"
-            >未解锁 · {{ row.locks.tower }}</small
-          >
-          <small
-            v-if="draft.enabled && draft.tasks.includes('tower')"
-            class="next"
-            >{{ nextTime("tower") }}</small
-          >
-        </label>
-        <p v-show="!compact || draft.tasks.includes('tower')" class="muted">
-          {{ towerRoundNotice }}
-        </p>
-        <p v-show="!compact || draft.tasks.includes('tower')" class="muted">
           两塔的章节领奖与挑战分别授权，遇到未领章奖且未授权领奖时暂停挑战。
         </p>
         <label
@@ -491,7 +498,12 @@ const weekly = options.filter(
 const events = options.filter(
   (t) => activities.includes(t.id) && !participation.includes(t.id),
 );
-const optIns = extraOptIns.map((id) => options.find((t) => t.id === id));
+const towerChallenges = options.filter((t) =>
+  ["tower", "evo-fight"].includes(t.id),
+);
+const optIns = extraOptIns
+  .filter((id) => id !== "evo-fight")
+  .map((id) => options.find((t) => t.id === id));
 const taskGroups = [
   {
     title: "免费任务与进度核对",
