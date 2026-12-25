@@ -30,7 +30,9 @@
         {{
           setup
             ? `首次登录，请为 ${username} 设置独立密码。临时密码将立即失效。`
-            : "登录后可扫码添加角色、查看进度和管理托管计划。"
+            : initialLock?.sessionExpired
+              ? "登录已失效，请重新登录以继续访问当前页面。"
+              : "登录后可扫码添加角色、查看进度和管理托管计划。"
         }}
       </p>
       <form v-if="loginAvailable" @submit.prevent="submit(true)">
@@ -281,6 +283,12 @@ async function submit(login) {
     }
     reset();
   } catch (e) {
+    if (e.status === 404 && credentials) {
+      reset();
+      notice.value =
+        "入口已失效，请在同一浏览器的新标签页打开原专用地址，再回到这里登录。";
+      return;
+    }
     if ((e.status === 429 || e.status === 401) && showLock(e)) return;
     if (
       e.status === 401 ||

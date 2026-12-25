@@ -22,7 +22,7 @@
 
 - [使用指南索引](guides/README.md)：安装、操作说明及功能文档的入口。
 - [README 使用指南](../README.md#-使用指南)：Token 导入、连接与游戏功能基础说明。
-- [个人数据库与扫码导入](guides/database-workspace.md)说明[专用入口、登录暂停和安全提醒](guides/database-workspace.md#登录暂停和安全提醒)、[开启 MFA、换机和恢复码](guides/database-workspace.md#多因素认证)、管理员首次改密、创建普通用户、查看全部用户、重新扫码、数据范围、跨设备保存、冲突与备份。
+- [个人数据库与扫码导入](guides/database-workspace.md)说明[再次访问与原页重登](guides/database-workspace.md#再次访问和重新登录)、[登录暂停和安全提醒](guides/database-workspace.md#登录暂停和安全提醒)、[开启 MFA、换机和恢复码](guides/database-workspace.md#多因素认证)、管理员首次改密、创建普通用户、查看全部用户、重新扫码、数据范围、跨设备保存、冲突与备份。
 - [多角色今日进度与后台托管](guides/automation.md)介绍逐角色授权、单行查看进度、分组补领、全部上线、[后台长连接与断线恢复](guides/automation.md#后台长连接与断线恢复)和 [3000 端口白名单部署](guides/automation.md#启动常驻服务)。查看[自动排程](guides/automation.md#自动排程)了解各玩法执行和补领时间，两塔的领奖和挑战权限见[咸将塔和变异咸将塔](guides/automation.md#咸将塔和变异咸将塔)，参赛权限见[功法探索、篝火营地和竞猜](guides/automation.md#功法探索篝火营地与竞猜)。
 - [复制单项托管策略](guides/task-copy.md)说明如何检查来源、目标角色的差异和各自保留的权限。
 - [每日任务](guides/daily-tasks.md)说明补差确认、免费项目、批量范围、本页定时任务和停止条件。

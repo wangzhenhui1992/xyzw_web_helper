@@ -71,6 +71,7 @@ export async function api(action, data = {}, closing = false) {
     if (res.status === 401 && action !== "login") disconnect();
     throw Object.assign(new Error(payload.error || "服务请求失败"), {
       status: res.status,
+      sessionExpired: payload.sessionExpired,
       lockedUntil: payload.lockedUntil,
       retryAfter: payload.retryAfter,
     });

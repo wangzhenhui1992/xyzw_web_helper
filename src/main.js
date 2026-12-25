@@ -62,7 +62,14 @@ async function load() {
       });
     } else {
       persistence.locked = false;
+      // A second 401 during the retry re-locks this same gate. Other save
+      // errors remain visible in the workspace so conflicts can be resolved.
       await flushWorkspace().catch(() => {});
+      if (persistence.locked)
+        throw Object.assign(
+          new Error("登录再次失效，改动仍保留在当前页面，请重新登录。"),
+          { status: 401 },
+        );
     }
   } else {
     // Static previews never read old browser data or send it to a server.

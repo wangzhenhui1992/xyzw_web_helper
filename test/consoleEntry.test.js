@@ -80,10 +80,22 @@ test("专用入口独立于登录会话，直接提交不计数，排队登录�
     const response = await fetch(base + path);
     assert.equal(response.status, 404);
     assert.equal(response.headers.get("set-cookie"), null);
-    assert.deepEqual(await response.json(), {});
+    assert.match(response.headers.get("content-type"), /^text\/html/);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const body = await response.text();
+    assert.match(body, /404/);
+    assert.doesNotMatch(body, /咸鱼|登录|xyzw|<script|<form|href=|src=/i);
+    assert(!body.includes(loginPath.slice(1)));
   }
-  for (let i = 0; i < 3; i++)
-    assert.equal((await post("login", "xyzw_entry=unknown")).status, 404);
+  const head = await fetch(base, { method: "HEAD" });
+  assert.equal(head.status, 404);
+  assert.match(head.headers.get("content-type"), /^text\/html/);
+  assert.equal(await head.text(), "");
+  for (let i = 0; i < 3; i++) {
+    const blocked = await post("login", "xyzw_entry=unknown");
+    assert.equal(blocked.status, 404);
+    assert.deepEqual(await blocked.json(), {});
+  }
   const enter = await fetch(base + loginPath, { redirect: "manual" });
   assert.equal(enter.status, 303);
   assert.equal(enter.headers.get("location"), "/");
@@ -116,10 +128,95 @@ test("专用入口独立于登录会话，直接提交不计数，排队登录�
   const ok = await post("login", entry, access);
   assert.equal(ok.status, 200);
   const [session, grant] = ok.headers.getSetCookie();
-  assert.match(grant, /Max-Age=2592000/);
+  assert.match(session, /Max-Age=2592000/);
+  assert.match(grant, /Max-Age=7776000/);
   assert.notEqual(session, grant);
   const valid = session.split(";")[0];
   const status = await post("status", valid);
   assert.equal(status.status, 200);
   assert.equal((await status.json()).loginNotice.count, 1);
+});
+
+test("入口独立保留 90 天，访问旧书签续期，普通会话过期和退出后仍需登录", async (t) => {
+  const { dir, dist } = fixture(t);
+  const loginPath = readLoginPath(dir);
+  const access = "synthetic-entry-user";
+  const origin = "https://service.invalid";
+  let now = Date.UTC(2026, 11, 25);
+  async function serve(path) {
+    const app = createApp({
+      access,
+      dist,
+      loginPath: path,
+      origin,
+      now: () => now,
+      scheduler: { workspace: { read: () => [] } },
+    });
+    app.listen(0, "127.0.0.1");
+    await once(app, "listening");
+    t.after(() => app.close());
+    return `http://127.0.0.1:${app.address().port}`;
+  }
+  const base = await serve(loginPath);
+  function open(path, cookie = "") {
+    return fetch(base + path, {
+      headers: { Cookie: cookie },
+      redirect: "manual",
+    });
+  }
+  const first = await open(loginPath);
+  const marker = first.headers.get("set-cookie");
+  assert.match(marker, /HttpOnly; SameSite=Lax; Secure; Max-Age=7776000/);
+  const grant = marker.split(";")[0];
+  const bookmark = "/admin/game-features?manage=true";
+  for (const path of [loginPath, "/", bookmark]) {
+    const page = await open(path, grant);
+    assert.equal(page.headers.get("set-cookie"), marker);
+    assert(
+      !page.headers.has("location") || page.headers.get("location") === "/",
+    );
+  }
+  const post = (action, cookie) =>
+    fetch(`${base}/api/automation/${action}`, {
+      method: "POST",
+      headers: {
+        Origin: origin,
+        Cookie: cookie,
+        "Content-Type": "application/json",
+        "X-XYZW": "1",
+        "X-XYZW-Account": "1",
+      },
+      body: JSON.stringify(
+        action === "login" ? { username: "admin", password: access } : {},
+      ),
+    });
+  const login = async () => {
+    const res = await post("login", grant);
+    const [session, renewed] = res.headers.getSetCookie();
+    assert.doesNotMatch(session, /Max-Age/);
+    assert.equal(renewed, marker);
+    return `${grant}; ${session.split(";")[0]}`;
+  };
+  const active = await login();
+  now += 11 * 3600 * 1000;
+  await open(bookmark, active);
+  assert.equal((await post("workspace", active)).status, 200);
+  now += 3600 * 1000;
+  const expired = await post("workspace", active);
+  assert.equal(expired.status, 401);
+  assert.equal((await expired.json()).sessionExpired, true);
+  assert.equal((await open(bookmark, active)).status, 200);
+  const second = await login();
+  const logout = await post("logout", second);
+  const [removed, retained] = logout.headers.getSetCookie();
+  assert.match(removed, /xyzw_admin=; Max-Age=0/);
+  assert.equal(retained, marker);
+  assert.equal((await post("workspace", second)).status, 401);
+  assert.equal((await post("workspace", grant)).status, 401);
+  const rotated = await serve(`/${"a".repeat(32)}`);
+  for (const path of [loginPath, bookmark]) {
+    const stale = await fetch(rotated + path, { headers: { Cookie: grant } });
+    assert.equal(stale.status, 404);
+    assert.equal(stale.headers.get("set-cookie"), null);
+  }
 });

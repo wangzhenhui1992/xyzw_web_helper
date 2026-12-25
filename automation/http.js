@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { extname, resolve, sep } from "node:path";
 import { TaskError } from "../src/tasks/run.js";
 
-import { consoleEntry } from "./consoleEntry.js";
+import { consoleEntry, pageNotFound } from "./consoleEntry.js";
 import { callbackPath, createDouyin, serveDouyinCallback } from "./douyin.js";
 import { forwardLogin, loginRoute } from "./login.js";
 import { MfaError } from "./mfa.js";
@@ -127,15 +127,16 @@ export function createApp({
         return json(403, {});
       const entered = !entry || entry.allowed(req);
       if (entry && path === loginPath && req.method === "GET") {
-        if (!entered) res.setHeader("Set-Cookie", entry.cookie());
+        res.setHeader("Set-Cookie", entry.cookie);
         res.writeHead(303, { Location: "/" });
         return res.end();
       }
-      if (
-        !entered &&
-        (!path.startsWith("/api/") || path === "/api/automation/login")
-      )
+      if (!entered && !path.startsWith("/api/")) {
+        if (req.method === "GET" || req.method === "HEAD")
+          return pageNotFound(req, res);
         return json(404, {});
+      }
+      if (!entered && path === "/api/automation/login") return json(404, {});
       if (path.startsWith("/api/")) {
         const allowed = origin || `http://${req.headers.host}`;
         if (
@@ -161,7 +162,7 @@ export function createApp({
           json(401, {
             error: "请先登录账号",
             ...(entered && path === "/api/automation/workspace"
-              ? users.loginLock()
+              ? { ...users.loginLock(), sessionExpired: !!token }
               : null),
           });
         if (!path.startsWith("/api/automation/")) {
@@ -242,7 +243,7 @@ export function createApp({
             const cookies = [
               `xyzw_admin=${session.token}; ${flags}${trusted ? `; Max-Age=${session.lifetime}` : ""}`,
             ];
-            if (entry) cookies.push(entry.cookie(trusted && session.lifetime));
+            if (entry) cookies.push(entry.cookie);
             res.setHeader("Set-Cookie", cookies);
             return json(200, { ok: true });
           });
@@ -265,7 +266,7 @@ export function createApp({
           users.revoke(digest);
           scan.revoke(digest);
           const cookies = [`xyzw_admin=; Max-Age=0; ${flags}`];
-          if (entry && entered) cookies.push(entry.cookie());
+          if (entry && entered) cookies.push(entry.cookie);
           res.setHeader("Set-Cookie", cookies);
           return json(200, { ok: true });
         };
@@ -456,6 +457,8 @@ export function createApp({
       // A missing API or a network outage must never downgrade a database page
       // to a standalone page. Select the mode before application stores load.
       if (file === resolve(root, "index.html")) {
+        // Renew even a pre-upgrade entry on page navigation, never the session.
+        if (entry) res.setHeader("Set-Cookie", entry.cookie);
         return res.end(
           readFileSync(file, "utf8").replace(
             "<head>",
