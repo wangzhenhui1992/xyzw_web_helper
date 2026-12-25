@@ -1116,7 +1116,10 @@ test("挑战和竞猜默认关闭，活动同步查资格和名额，补领奖�
   );
   const { view } = await f.execute("events-sync", { plan: defaults() });
   assert.equal(view.passes["camp-attack"].status, "available");
-  assert.match(view.passes["apex-guess"].note, /已猜 0\/2/);
+  assert.match(
+    view.passes["apex-guess"].note,
+    /已猜 0\/2.*领先方支持率 71\.4%/,
+  );
   assert.equal(view.passes["salt-cup"].status, "skipped");
   assert.equal(f.count("club_getinfo"), 1);
   await f.execute("events");
@@ -1165,7 +1168,10 @@ test("盐山只选未猜且明确领先的队，跳过平票和缺数据，并�
   const f = contestFixture();
   f.roleInfo.guessMap[206] = ["1"];
   const result = await f.execute("apex-guess");
-  assert.match(result.results["apex-guess"].note, /2\/2/);
+  assert.match(
+    result.results["apex-guess"].note,
+    /2\/2.*最近选中队伍支持率 60\.0%/,
+  );
   await f.execute("apex-guess");
   assert.deepEqual(
     f.calls.filter((c) => c.cmd === "apex_guess").map((c) => c.data),

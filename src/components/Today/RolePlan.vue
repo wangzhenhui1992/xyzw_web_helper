@@ -270,7 +270,7 @@
           class="muted"
         >
           每场开赛前 60 分钟和 15
-          分钟核对，选择助威数领先的一方。跳过平票和已选对阵，不消耗鼓槌。
+          分钟核对。支持率按双方助威数计算，直接比较助威数选领先队。跳过平票和已选对阵，不消耗鼓槌。
         </p>
         <label
           v-show="!compact || draft.tasks.includes('salt-cup')"
@@ -292,11 +292,12 @@
           >
         </label>
         <p v-show="!compact || draft.tasks.includes('salt-cup')" class="muted">
-          每场截止前 60 分钟和 15 分钟检查，只投未选的免费对阵。提交后不能撤回。
+          每场截止前 60 分钟和 15
+          分钟检查，只投未选的免费对阵。平局仅限积分赛，淘汰赛只能选一方。提交后不能撤回。
         </p>
         <div
           v-if="draft.tasks.includes('salt-cup')"
-          class="tools cup-options"
+          class="cup-options"
           role="radiogroup"
           aria-label="盐杯竞猜策略"
         >
@@ -309,7 +310,7 @@
             />{{ pick.label }}
           </label>
         </div>
-        <p v-if="draft.tasks.includes('salt-cup')" class="muted">
+        <p v-if="draft.cupPick === defaultCupPick" class="muted">
           {{ popularCupNotice }}
         </p>
       </section>
@@ -445,6 +446,7 @@ import {
   costs,
   cupChoices,
   dailyBottleNotice,
+  defaultCupPick,
   defaults,
   eventIds,
   extraOptIns,
@@ -613,8 +615,10 @@ watch(
 watch(
   () => draft.value.tasks.includes("salt-cup"),
   (v) => {
-    if (!v) delete draft.value.cupPick;
+    if (v) draft.value.cupPick ??= defaultCupPick;
+    else delete draft.value.cupPick;
   },
+  { immediate: true },
 );
 watch(
   () => draft.value.tasks.includes("4"),
@@ -747,8 +751,23 @@ async function submit(action) {
 .plan section {
   scroll-margin-block: 30px 132px;
 }
+.cup-options {
+  display: grid;
+  grid-template-columns: auto repeat(3, 1fr);
+  gap: 8px;
+  margin: 8px 0;
+}
+@media (max-width: 470px) {
+  .cup-options {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .cup-options label:first-child {
+    grid-column: 1 / -1;
+  }
+}
 .cup-options label {
   display: flex;
+  justify-content: center;
   align-items: center;
   gap: 5px;
   cursor: pointer;

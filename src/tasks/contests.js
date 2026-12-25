@@ -11,7 +11,7 @@ import {
   guessWindows,
   shortTime,
 } from "./contestTimes.js";
-import { cupLabel } from "./plan.js";
+import { cupLabel, defaultCupPick } from "./plan.js";
 
 const record = (v) => v && typeof v === "object" && !Array.isArray(v);
 const valid = (v) => Number.isSafeInteger(v) && v >= 0;
@@ -194,23 +194,23 @@ function freeCup(config, slot) {
   );
 }
 
-// A trusted game decoder may supply a normalized [home, draw, away] tuple
-// for one schedule and match. The current game protocol (fcdb6) provides
-// no server-wide vote counts. Personal picks and match scores are unrelated.
+// Compare only the teams. A trusted decoder may normalize the tally to
+// [home, away] or [home, draw, away]. The live 9caa6 protocol has neither.
 function cupLeader(tally, scheduleId, matchId) {
   const counts = tally?.counts;
   if (
     tally?.scheduleId !== scheduleId ||
     tally.matchId !== matchId ||
     !Array.isArray(counts) ||
-    counts.length !== 3 ||
-    ![0, 1, 2].every((i) => valid(counts[i]))
+    ![2, 3].includes(counts.length) ||
+    !valid(counts[0]) ||
+    !valid(counts.at(-1))
   )
     return null;
-  const most = Math.max(...counts);
-  return most && counts.indexOf(most) === counts.lastIndexOf(most)
-    ? counts.indexOf(most) + 1
-    : 0;
+  const home = counts[0];
+  const away = counts.at(-1);
+  if (home === away) return 0;
+  return home > away ? 1 : 3;
 }
 
 export async function saltCupStatus({
@@ -278,11 +278,21 @@ export async function saltCupStatus({
         `${summary} · 未确认免费规则，仅查询`,
         slot.end,
       );
-    const popular = cupPick === "popular";
+    // FootballMatchType.GROUP_STAGE is the only format that allows draws.
+    if (
+      cupPick === 2 &&
+      config.FootballMatchScheduleConf[slot.id].matchType !== 1
+    )
+      return outcome(
+        "skipped",
+        `${summary} · 平局仅限积分赛，本轮跳过`,
+        slot.end,
+      );
+    const popular = cupPick === defaultCupPick;
     if (popular && typeof serverCupVotes !== "function")
       return outcome(
         "skipped",
-        `${summary} · 从众无法读取游戏全服票数，跳过 ${todo.length} 场`,
+        `${summary} · 未取得双方全服票数或支持率，跳过 ${todo.length} 场`,
         slot.end,
       );
     if (inspectOnly !== false || !cupLabel(cupPick))
@@ -389,7 +399,9 @@ export async function apexGuess({
     );
   let known = await lookup();
   if (!known) return pending("未确认本场竞猜记录");
-  const summary = () => `${title} · 已猜 ${known.size}/${slot.limit}`;
+  let lastSupport = "";
+  const summary = () =>
+    `${title} · 已猜 ${known.size}/${slot.limit}${lastSupport}`;
   if (known.size >= slot.limit) return outcome("checked", summary(), slot.end);
   let index = 0;
   let submitted = 0;
@@ -411,7 +423,11 @@ export async function apexGuess({
           continue;
         for (const t of pair) seen.add(teamKey(t.teamId));
         if (inspectOnly)
-          return outcome("available", `${summary()} · 有明确领先方`, slot.end);
+          return outcome(
+            "available",
+            `${summary()} · 领先方支持率 ${pick.percent.toFixed(1)}%`,
+            slot.end,
+          );
         if (submitted) await sleep(3200);
         guard();
         await write("apex_guess", { teamId: pick.team.teamId }, guard);
@@ -423,6 +439,7 @@ export async function apexGuess({
         )
           return pending(`${title} · 选队回读未确认`);
         known = after;
+        lastSupport = ` · 最近选中队伍支持率 ${pick.percent.toFixed(1)}%`;
         submitted++;
         if (known.size >= slot.limit) break;
       }

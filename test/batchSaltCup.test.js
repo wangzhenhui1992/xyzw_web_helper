@@ -10,7 +10,14 @@ const start = 1800000000;
 const end = start + 3600;
 const config = {
   FootballMatchScheduleConf: {
-    10: { id: 10, actId: 5, betStart: start, betEnd: end, matchStart: end },
+    10: {
+      id: 10,
+      actId: 5,
+      matchType: 1,
+      betStart: start,
+      betEnd: end,
+      matchStart: end,
+    },
   },
   FootballMatchConstantConf: {
     footballMatchStart: start,
@@ -106,7 +113,7 @@ test("批量从众仅按全服票数，缺少全服票数时跳过，不按已�
   const f = fixture({ shared: false });
   assert.match(
     actionCost("batchFootballBet", {}, null, ["popular"]),
-    /从众.*全服.*跳过/,
+    /当前票数多的那队.*全服.*跳过/,
   );
   await f.run("popular");
   assert.equal(f.status(), "skipped");

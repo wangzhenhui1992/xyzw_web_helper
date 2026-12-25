@@ -1,20 +1,24 @@
 import { LINEUP_RULES } from "../utils/HeroList.js";
 
 const contenders = ["camp-attack", "apex-guess", "salt-cup"];
+export const defaultCupPick = "popular";
 export const cupChoices = [
+  { value: defaultCupPick, label: "当前票数多的那队" },
   { value: 1, label: "主胜" },
   { value: 2, label: "平局" },
   { value: 3, label: "客胜" },
-  { value: "popular", label: "从众" },
 ];
 export const cupLabel = (value) =>
   cupChoices.find((c) => c.value === value)?.label;
 export const popularCupNotice =
-  "从众只跟随每场游戏全服票数最高的选项。并列、全零或缺票时跳过。当前无法读取全服票数，从众会跳过竞猜。";
-export const cupChoiceNotice = (value) =>
-  value === "popular"
-    ? `仅参与未选的免费对阵。${popularCupNotice}已提交的选择不能撤回。`
-    : `所有未选的免费对阵选「${cupLabel(value)}」，已提交的选择不能撤回。`;
+  "只比较两队的全服票数，同票或票数不全时跳过，不自动选平局。当前盐杯无法读取双方支持率或票数，此策略会跳过竞猜。";
+export function cupChoiceNotice(value) {
+  if (value === defaultCupPick)
+    return `未选的免费对阵选「${cupLabel(value)}」。${popularCupNotice}已提交的选择不能撤回。`;
+  if (value === 2)
+    return "仅在积分赛选「平局」，淘汰赛或赛制不明时跳过。已提交的选择不能撤回。";
+  return `所有未选的免费对阵选「${cupLabel(value)}」，已提交的选择不能撤回。`;
+}
 export const extraOptIns = [
   "evo-fight",
   "bottle-auto",
@@ -113,7 +117,7 @@ export const extras = [
     "apex-guess",
     "盐山竞猜",
     "C17",
-    "开赛前选助威数领先的一方，平票跳过，不投鼓槌",
+    "按两队助威数计算支持率，选领先队。平票跳过，不投鼓槌。",
   ],
   [
     "salt-cup",

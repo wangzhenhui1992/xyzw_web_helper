@@ -16,6 +16,7 @@ function fixture() {
   const schedule = {
     id: 31,
     actId: 3,
+    matchType: 1,
     betStart: start,
     betEnd: end,
     matchStart: end + 1,
@@ -220,11 +221,20 @@ test("从众仅在盐杯已授权时可保存，保留旧数字策略", () => {
   }
   for (const pick of [true, false, 0, 4, "1", "", {}, null, ["popular"]])
     assert.ok(!validPlan({ ...base, cupPick: pick }));
-  assert.equal(cupLabel("popular"), "从众");
-  assert.match(
-    cupChoiceNotice("popular"),
-    /全服票数.*并列.*全零.*缺票.*无法读取.*跳过/,
-  );
+  assert.equal(cupLabel("popular"), "当前票数多的那队");
+  assert.match(cupChoiceNotice("popular"), /全服票数.*同票.*无法读取.*跳过/);
+});
+
+test("固定平局只投积分赛，淘汰赛及未知赛制不提交，也不改选其他队", async () => {
+  for (const type of [2, 3, 4, 5, 6, 7, 8, undefined, "1"]) {
+    const f = fixture();
+    f.ctx.cupPick = 2;
+    f.schedule.matchType = type;
+    const result = await f.run();
+    assert.equal(result.status, "skipped");
+    assert.match(result.reason, /平局仅限积分赛/);
+    assert.deepEqual(f.writes, []);
+  }
 });
 
 test("从众没有全服票数时跳过，不能把胜局、个人记录或自填票数当作全服票数", async () => {
@@ -271,12 +281,12 @@ test("全服票数逐场比较，沿用最新回读，提交数字选项，不�
   const order = [];
   f.ctx.serverCupVotes = (response, scheduleId, matchId) => {
     order.push([matchId, response.serial]);
-    const counts = [null, [9, 2, 3], [2, 5, 3], [10, 9, 11]][response.serial];
+    const counts = [null, [9, 2, 3], [2, 5, 3], [10, 11]][response.serial];
     return { scheduleId, matchId, counts };
   };
   const result = await f.run();
   assert.equal(result.status, "completed");
-  assert.match(result.reason, /4\/4.*从众/);
+  assert.match(result.reason, /4\/4.*当前票数多的那队/);
   assert.deepEqual(order, [
     ["a", 1],
     ["c", 2],
@@ -284,7 +294,7 @@ test("全服票数逐场比较，沿用最新回读，提交数字选项，不�
   ]);
   assert.deepEqual(f.writes, [
     { matchId: "a", pick: 1 },
-    { matchId: "c", pick: 2 },
+    { matchId: "c", pick: 3 },
     { matchId: "d", pick: 3 },
   ]);
   assert.equal((await f.run()).status, "checked");
@@ -293,18 +303,18 @@ test("全服票数逐场比较，沿用最新回读，提交数字选项，不�
 
 test("从众缺票、并列、全零、数据异常均不猜，其他对阵仍能独立完成", async () => {
   for (const invalid of [
-    [2, 2, 0],
+    [2, 2],
     [2, 1, 2],
-    [1, 2, 2],
+    [1, 9, 1],
     [0, 0, 0],
     [],
-    [3, 0],
+    [3],
     [2, 1, 3, 4],
-    [1, undefined, 2],
-    [1, -1, 2],
+    [1, 2, undefined],
+    [1, 2, -1],
     [1.5, 1, 0],
-    [1, "4", 2],
-    [1, Infinity, 2],
+    [1, "4"],
+    [1, Infinity],
     [Number.MAX_SAFE_INTEGER + 1, 1, 2],
     [null, 1, 0],
     undefined,
@@ -315,7 +325,7 @@ test("从众缺票、并列、全零、数据异常均不猜，其他对阵仍�
     assert.match(result.reason, /2\/3.*跳过/);
     assert.deepEqual(f.writes, [{ matchId: "c", pick: 3 }]);
   }
-  const f = popular({ a: [2, 2, 1], c: [0, 0, 0] });
+  const f = popular({ a: [2, 1, 2], c: [0, 0, 0] });
   const result = await f.run();
   assert.equal(result.status, "skipped");
   assert.match(result.reason, /并列.*全零/);

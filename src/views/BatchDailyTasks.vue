@@ -3139,7 +3139,7 @@ import { $emit } from "@/stores/events/index.ts";
 
 import { tokenGroups, useTokenStore } from "@/stores/tokenStore";
 import { api } from "@/tasks/api";
-import { cupChoices, cupLabel } from "@/tasks/plan";
+import { cupChoices, cupLabel, defaultCupPick } from "@/tasks/plan";
 // Import batch task modules
 import {
   addTaskSaveLog,
@@ -6374,7 +6374,7 @@ const onCampChallengeModeChange = async (val) => {
 };
 
 // 盐杯竞猜 pick 选择
-const footballPick = ref(3);
+const footballPick = ref(defaultCupPick);
 const onFootballPickChange = async (val) => {
   footballPick.value = val;
   await runImmediate("batchFootballBet", val);

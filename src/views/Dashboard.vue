@@ -1853,7 +1853,8 @@ function confirmRun(list, mode, once = false) {
     tower: towerRoundNotice,
     "camp-attack":
       "将按角色设置进行篝火挑战，最多 10 次或 3 胜，本机角色用阵容 1。",
-    "apex-guess": "盐山竞猜会选助威数领先的一方，已提交的选择不能撤回。",
+    "apex-guess":
+      "盐山竞猜按双方助威数选支持率较高的队伍，平票跳过。已提交的选择不能撤回。",
   };
   for (const t of extras.filter(
     (t) => Object.hasOwn(challenges, t.id) || extraOptIns.includes(t.id),

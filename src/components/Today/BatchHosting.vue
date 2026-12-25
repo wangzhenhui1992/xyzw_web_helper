@@ -80,7 +80,12 @@
           </p>
           <section v-for="group in groups" :key="group.name">
             <h3>{{ group.name }}</h3>
-            <label v-for="item in group.items" :key="item.id" class="field-row">
+            <label
+              v-for="item in group.items"
+              :key="item.id"
+              class="field-row"
+              :class="{ 'cup-field': item.id === 'salt-cup' }"
+            >
               <span
                 >{{ item.name
                 }}<small v-if="item.note" class="muted">{{
@@ -500,6 +505,12 @@ select {
   padding: 6px;
   font: inherit;
   max-width: 42%;
+}
+.cup-field {
+  flex-wrap: wrap;
+}
+.cup-field select {
+  max-width: 100%;
 }
 select.changed {
   border-color: var(--teal, #087862);

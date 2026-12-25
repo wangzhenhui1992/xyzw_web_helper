@@ -553,13 +553,17 @@ test("功法和赛事可分角色授权，补领与挑战、选队分开确认�
     await expect(check(label)).not.toBeChecked();
     await check(label).check();
   }
-  await expect(btn("保存计划")).toBeDisabled();
+  const popular = page.getByRole("radio", { name: "当前票数多的那队" });
+  await expect(popular).toBeChecked();
+  await expect(btn("保存计划")).toBeEnabled();
+  await expect(page.locator(".plan")).toContainText("平局仅限积分赛");
   const draw = page.getByRole("radio", { name: "平局" });
   await draw.check();
   await expect(btn("保存计划")).toBeEnabled();
   await check("盐杯竞猜").uncheck();
   await check("盐杯竞猜").check();
   await expect(draw).not.toBeChecked();
+  await expect(popular).toBeChecked();
   await draw.check();
   await expect(page.locator(".camp-settings")).toContainText("阵容 1");
   await btn("保存计划").click();
@@ -586,7 +590,7 @@ test("功法和赛事可分角色授权，补领与挑战、选队分开确认�
       await expect(page.getByText(/已提交的选择不能撤回/)).toBeVisible();
     if (label === "盐杯竞猜")
       await expect(
-        page.getByText(/所有未选的免费对阵选「平局」/),
+        page.getByText(/仅在积分赛选「平局」.*淘汰赛.*跳过/),
       ).toBeVisible();
     if (label === "挑战营地")
       await expect(page.getByText(/最多 10 次或 3 胜，本机角色/)).toBeVisible();

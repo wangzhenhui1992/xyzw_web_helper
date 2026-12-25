@@ -149,7 +149,7 @@
 ### 逐鹿盐山和盐杯
 
 - 盐山按 `ApexScheduleConf` 的赛季、期次与日期处理第 4～10 阶段。起点是 `serverDate` 北京时间零点，同日同一期还有前场时改用其 `endTime`，截止于 `fightTime`。按 `advanceNum` 限制名额，季军赛为 1。前端使用 `apexStageMap` 快照，服务使用实时配置。
-- `apex_getroleinfo` 返回的 `apexRoleInfo.guessMap[scheduleId]` 包含已选队伍。整张表缺失时不提交。分页查询 `apex_getguesslist { scheduleId, idx }` 的 `apexGuessList`，使用与游戏功能共用的 [apexPicks.js](../../src/utils/apexPicks.js) 筛选双方。只有未选对阵且双方 `cheerCnt` 有效并有唯一领先方，才考虑发送 `apex_guess { teamId }`。发出前再次检查截止时间，每次提交后核对原记录保留且仅新增目标队。没有确认时不继续，不调用 `apex_vote`。
+- `apex_getroleinfo` 返回的 `apexRoleInfo.guessMap[scheduleId]` 包含已选队伍。整张表缺失时不提交。分页查询 `apex_getguesslist { scheduleId, idx }` 的 `apexGuessList`，使用与游戏功能共用的 [apexPicks.js](../../src/utils/apexPicks.js) 筛选双方。只有未选对阵且双方 `cheerCnt` 有效并有唯一领先方，才考虑发送 `apex_guess { teamId }`。发出前再次检查截止时间，每次提交后核对原记录保留且仅新增目标队。没有确认时不继续，不调用 `apex_vote`。托管执行记录按选中队助威数除以两队助威数之和显示最近一次支持率，保留一位小数。选队时直接比较助威数。
 
 #### 盐杯竞猜
 
@@ -157,11 +157,13 @@
 
 核对 Android 配置 `71fa9` 和公开配置 `da6870e190` 的 64 个历史窗口，要求对应 `ActFestivalConf` 类型为 32、价格和道具 ID 均为 0，活动与 `FootballMatchConstantConf` 覆盖赛程且存在竞猜和参与奖励。有费用字段提示消耗、记录矛盾或窗口重叠时停止。只向未选对阵发送 `saltcup26_placebet { matchId, pick }`，逐次重查整场记录，要求仅目标对阵按选项变化。回读未确认时停止本轮。
 
-[竞猜策略](../../src/tasks/plan.js)保留数字 `cupPick` 1、2、3，新增 `"popular"` 表示「从众」。该字符串只用于选择策略，提交时仍只允许数字赛果。**当前没有可核实的游戏全服票数，选择从众会跳过竞猜。**
+[竞猜策略](../../src/tasks/plan.js)保留数字 `cupPick` 1、2、3，新开启时默认使用 `"popular"`（「当前票数多的那队」，原「从众」），不改已存选择。只比较主客两队，提交时仅使用数字 1 或 3。**当前没有可核实的盐杯全服票数或支持率，按票数选队会跳过竞猜。**
+
+- 2026-12-25 对照 Android 0.36.0 的[官方配置 94cad](https://xxz-xyzw-res.hortorgames.com/remote/config/import/3f/3fb341dd-e495-4c76-bb4e-7d24cd3308eb.5126a.json) 中的 `C_Football_Match_Rule1` 第 9 条。积分赛（`matchType = 1`）允许平局，淘汰赛只选一队。固定选项 2 在淘汰赛或赛制不明时跳过。复核[协议 9caa6](https://xxz-xyzw-res.hortorgames.com/remote/TEST_REMOTE_MODULE/index.9caa6.jsc)，仍未找到双方票数或百分比字段。盐山的 `cheerCnt` 仅对应盐山对阵。
 
 - 2026-12-24 对照官方生成协议 `TEST_REMOTE_MODULE` 的 [dcdf9](https://xxz-xyzw-res.hortorgames.com/remote/TEST_REMOTE_MODULE/index.dcdf9.jsc)、[4a0ef](https://xxz-xyzw-res.hortorgames.com/remote/TEST_REMOTE_MODULE/index.4a0ef.jsc)、[fcdb6](https://xxz-xyzw-res.hortorgames.com/remote/TEST_REMOTE_MODULE/index.fcdb6.jsc) 三版。最新一版来自 Android 0.36.0 当日清单。`SaltCup26_GetBetInfoResp` 包含 `roleData` 和 `matchList`。`SaltCup26BetEntry` 记录个人选择、结果、时间和领奖状态，`GDSaltCup26Match` 中的 `leftWins`、`rightWins` 表示比赛胜局，均不能表示全服投注人数。
 - 保留竞猜界面的官方 [game 22c3b](https://xxz-xyzw-res.hortorgames.com/remote/game/index.22c3b.jsc) 中，`SummerBetDetailCompController` 根据个人选项更新三个按钮，`SummerFootBallBetData` 通过赛程和对阵 ID 读取个人记录。没有查到主胜、平局和客胜三项全服票数的读取接口。
-- [策略测试](../../test/saltCup.test.js)使用合成票数，验证只有当前赛程和对阵的三项全服票数齐全、有效且最高票唯一时才选择该项。缺票、异常、并列或全零时跳过该场，不使用个人记录、其他角色选择或比分代替。真实票数接入仍需官方数据来源和字段核实。
+- [策略测试](../../test/saltCup.test.js)使用合成票数，验证只在本赛程、本场两队票数有效且不同的情况下选择领先方，即使另有平局票也不参与比较。缺票、异常、并列或全零时跳过该场，不使用个人记录、其他角色选择或比分代替。真实票数接入仍需官方数据来源和字段核实。
 
 ## 灯神免费挑战
 
