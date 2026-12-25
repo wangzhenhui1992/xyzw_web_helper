@@ -143,7 +143,7 @@ src/
 
 ### 个人数据库与扫码登录
 
-安装依赖后执行 `pnpm run build` 和 `pnpm run automation`，将服务数据目录中 `login.path` 的内容接到 `http://127.0.0.1:3000` 后打开，保存完整的专用地址。普通访客打开首页会看到 404。首次使用 `admin` 和部署时生成的临时密码，按提示设置新密码。登录后可扫码，管理员还可从「用户管理」查看全部用户和创建账号。对外开放时使用 HTTPS 443 反向代理，3000 仅在本机监听，仍需登录才能扫码或查看角色。参阅[启动与部署](docs/guides/automation.md#启动常驻服务)和[账号、角色与备份](docs/guides/database-workspace.md)。
+安装依赖后执行 `pnpm run build` 和 `pnpm run automation`，将服务数据目录中 `login.path` 的内容接到 `http://127.0.0.1:3000` 后打开，保存完整的专用地址。普通访客打开首页会看到 404。首次使用 `admin` 和部署时生成的临时密码，按提示设置新密码。登录后可扫码，管理员还可从「用户管理」查看全部用户和创建账号。管理员和普通用户均可为本人[开启验证器 MFA 并保存恢复码](docs/guides/database-workspace.md#多因素认证)。对外开放时使用 HTTPS 443 反向代理，3000 仅在本机监听，仍需登录才能扫码或查看角色。参阅[启动与部署](docs/guides/automation.md#启动常驻服务)和[账号、角色与备份](docs/guides/database-workspace.md)。
 
 ### 安装与运行
 

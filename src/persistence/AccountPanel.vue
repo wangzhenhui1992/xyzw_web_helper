@@ -18,6 +18,10 @@
       <button class="btn" :disabled="busy" @click="logout">退出登录</button>
     </div>
     <PasswordForm v-if="editing" />
+    <MfaPanel
+      v-else-if="session && account.mfa && !httpSite"
+      :key="account.id"
+    />
     <template v-if="admin">
       <div class="tools">
         <h3>
@@ -117,7 +121,8 @@
 <script setup>
 import { useDialog, useMessage } from "naive-ui";
 import { computed, onMounted, ref } from "vue";
-import { account, api } from "../tasks/api";
+import { account, api, httpSite, session } from "../tasks/api";
+import MfaPanel from "./MfaPanel.vue";
 import PasswordForm from "./PasswordForm.vue";
 import { flushWorkspace, notifyLogout } from "./store";
 const message = useMessage();

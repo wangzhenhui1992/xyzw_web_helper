@@ -26,6 +26,18 @@
         autocomplete="new-password"
         maxlength="128"
     /></label>
+    <label v-if="account?.mfa?.enabled"
+      >动态码或恢复码
+      <input
+        v-model.trim="code"
+        required
+        autocomplete="one-time-code"
+        autocapitalize="off"
+        :spellcheck="false"
+        maxlength="24"
+        placeholder="请输入未使用的动态码或恢复码"
+      />
+    </label>
     <p v-if="error" role="alert">{{ error }}</p>
     <button type="submit" class="btn primary" :disabled="busy">
       保存密码并退出所有设备
@@ -34,12 +46,13 @@
 </template>
 <script setup>
 import { ref } from "vue";
-import { api } from "../tasks/api";
+import { account, api } from "../tasks/api";
 import { flushWorkspace, notifyLogout } from "./store";
 const password = ref("");
 const next = ref("");
 const repeat = ref("");
 const busy = ref(false);
+const code = ref("");
 const error = ref("");
 async function save() {
   if (busy.value) return;
@@ -53,10 +66,12 @@ async function save() {
     await api("change-password", {
       password: password.value,
       newPassword: next.value,
+      code: code.value || undefined,
     });
     notifyLogout();
     window.location.reload();
   } catch (e) {
+    code.value = "";
     error.value = e.message;
   } finally {
     busy.value = false;

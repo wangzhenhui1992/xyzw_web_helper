@@ -7,6 +7,7 @@ import { TaskError } from "../src/tasks/run.js";
 import { consoleEntry } from "./consoleEntry.js";
 import { callbackPath, createDouyin, serveDouyinCallback } from "./douyin.js";
 import { forwardLogin, loginRoute } from "./login.js";
+import { MfaError } from "./mfa.js";
 import { PlanConflict } from "./scheduler.js";
 import { createUsers } from "./users.js";
 import { WorkspaceConflict } from "./workspace.js";
@@ -224,16 +225,18 @@ export function createApp({
             const now = clock();
             attempts = attempts.filter((t) => now - t < 60000);
             if (attempts.length >= 8 || busy()) return limited();
-            const row = await hashJob(() => users.authenticate(data));
-            if (!row) {
+            const auth = await hashJob(() =>
+              users.authenticate(data, allowed, httpSite),
+            );
+            if (!auth) {
               attempts.push(now);
               const active = users.loginLock();
               if (active) return locked(active);
               return json(401, { error: "用户名或密码不正确" });
             }
-            if (row.requireChange) return json(200, { requireChange: true });
-            const trusted = !httpSite && data.remember === true;
-            const session = users.issue(row, allowed, trusted);
+            if (auth.requireChange || auth.requireMfa) return json(200, auth);
+            const { row, remember: trusted, recovered } = auth;
+            const session = users.issue(row, allowed, trusted, recovered);
             users.revoke(digest);
             scan.revoke(digest);
             const cookies = [
@@ -291,9 +294,26 @@ export function createApp({
             throw error;
           }
         }
+        if (
+          [
+            "mfa-start",
+            "mfa-confirm",
+            "mfa-cancel",
+            "mfa-disable",
+            "mfa-regenerate",
+          ].includes(action)
+        ) {
+          if (httpSite)
+            return json(403, { error: "请通过 HTTPS 管理多因素认证" });
+          if (busy()) return json(429, { error: "请稍后再试" });
+          const result = await hashJob(() =>
+            users.manageMfa(user, digest, action, data ?? {}),
+          );
+          return sameUser() ? json(200, result) : expired();
+        }
         if (action === "change-password") {
           if (busy()) return json(429, { error: "请稍后再试" });
-          await hashJob(() => users.change(user, data));
+          await hashJob(() => users.change(user, digest, data));
           return logout();
         }
         if (action === "sign-out-others") {
@@ -343,7 +363,7 @@ export function createApp({
             return json(200, scheduler.workspace.claim(data, clock()));
           if (action === "workspace")
             return json(200, {
-              user,
+              user: { ...user, mfa: users.mfaInfo(user.id, digest) },
               records: scheduler.workspace.read(),
               loginNotice: users.loginNotice(user),
             });
@@ -449,6 +469,10 @@ export function createApp({
         .on("error", () => res.destroy())
         .pipe(res);
     } catch (e) {
+      if (!res.headersSent && e instanceof MfaError) {
+        if (e.retryAfter) res.setHeader("Retry-After", String(e.retryAfter));
+        return json(e.status, { error: e.message, retryAfter: e.retryAfter });
+      }
       if (!res.headersSent)
         json(
           e instanceof WorkspaceConflict || e instanceof PlanConflict

@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { TaskError } from "../src/tasks/run.js";
+import { createMfa, MfaError } from "./mfa.js";
 import { createScheduler } from "./scheduler.js";
 
 const derive = promisify(scrypt);
@@ -83,6 +84,7 @@ export function createUsers({
       throw new Error("管理员初始凭据格式无效");
     insert.run("admin", "admin", digest, forceInitialChange ? 1 : 0, clock());
   }
+  const mfa = createMfa(db, access, clock);
   const ephemeral = new Map();
   const identify = (token, site) =>
     token &&
@@ -93,6 +95,7 @@ export function createUsers({
   );
   function revoke(id) {
     if (!id) return;
+    mfa.revoke(id);
     ephemeral.delete(id);
     forget.run(id);
   }
@@ -113,7 +116,7 @@ export function createUsers({
     }
     return safeUser(row);
   }
-  function issue(row, site, remember) {
+  function issue(row, site, remember, recovered) {
     const now = clock();
     const token = randomBytes(32).toString("base64url");
     const id = identify(token, site);
@@ -131,9 +134,10 @@ export function createUsers({
       );
     else ephemeral.set(id, { user_id: row.id, version: row.version, expires });
     db.prepare("UPDATE users SET last_login=? WHERE id=?").run(now, row.id);
+    if (recovered) mfa.recovered(row.id, id);
     return { token, lifetime };
   }
-  async function replacePassword(row, oldPassword, next) {
+  function newPasswordDigest(oldPassword, next) {
     if (
       typeof next !== "string" ||
       next.trim().length < 10 ||
@@ -141,14 +145,16 @@ export function createUsers({
       next === oldPassword
     )
       throw new TaskError("新密码需 10 至 128 个字符，并与原密码不同");
-    const digest = await passwordDigest(next);
+    return passwordDigest(next);
+  }
+  function replacePassword(row, digest) {
     const result = db
       .prepare(
         "UPDATE users SET digest=?,must_change=0,version=version+1 WHERE id=? AND version=?",
       )
       .run(digest, row.id, row.version);
     if (!result.changes) throw new TaskError("密码已更新，请重新登录");
-    db.prepare("DELETE FROM sessions WHERE user_id=?").run(row.id);
+    signOutOthers(row.id);
     return byId.get(row.id);
   }
   const guard = db.prepare("SELECT * FROM login_guard WHERE id=1");
@@ -185,7 +191,14 @@ export function createUsers({
     lockedUntil=CASE WHEN failures=2 THEN ? ELSE lockedUntil END,
     unread=unread+(failures=2)
     WHERE id=1 AND (lockedUntil IS NULL OR lockedUntil<=?)`);
-  async function authenticate(data) {
+  async function authenticate(data, site, httpSite) {
+    if (data && Object.hasOwn(data, "challenge")) {
+      if (httpSite) throw new MfaError(403, "请通过 HTTPS 进行二次验证");
+      const result = mfa.complete(data, site, (id) => byId.get(id));
+      if (result.newDigest)
+        result.row = replacePassword(result.row, result.newDigest);
+      return result;
+    }
     const name = normalize(data?.username);
     if (
       !name ||
@@ -209,15 +222,83 @@ export function createUsers({
     db.prepare(
       "UPDATE login_guard SET failures=0 WHERE id=1 AND failures>0",
     ).run();
-    if (!row.must_change) return row;
-    if (!data.newPassword) return { requireChange: true };
-    return replacePassword(row, data.password, data.newPassword);
+    const enabled = mfa.info(row.id).enabled;
+    if (enabled && httpSite)
+      throw new MfaError(403, "请通过 HTTPS 进行二次验证");
+    if (row.must_change && !data.newPassword) return { requireChange: true };
+    const next = row.must_change
+      ? await newPasswordDigest(data.password, data.newPassword)
+      : null;
+    if (row.version !== byId.get(row.id)?.version) return null;
+    const remember = !httpSite && data.remember === true;
+    if (enabled) return mfa.challenge(row, site, remember, next);
+    return { row: next ? replacePassword(row, next) : row, remember };
   }
-  async function change(user, data) {
+
+  async function confirmPassword(user, session, data) {
     const row = byId.get(user.id);
-    if (!(await matches(data?.password, row.digest)))
-      throw new TaskError("原密码不正确");
-    await replacePassword(row, data.password, data.newPassword);
+    mfa.checkLimit(user.id);
+    const valid = await matches(data?.password, row.digest);
+    if (
+      current(session)?.id !== user.id ||
+      row.version !== byId.get(user.id)?.version
+    )
+      throw new TaskError("登录状态已变更，请重新登录");
+    mfa.checkLimit(user.id);
+    if (!valid) mfa.fail(user.id, "原密码不正确");
+    return row;
+  }
+  async function change(user, session, data) {
+    const row = await confirmPassword(user, session, data);
+    const next = await newPasswordDigest(data.password, data.newPassword);
+    if (
+      current(session)?.id !== row.id ||
+      row.version !== byId.get(row.id)?.version
+    )
+      throw new TaskError("登录状态已变更，请重新登录");
+    if (mfa.info(row.id).enabled)
+      mfa.verify(row.id, data.code, { keepLast: true });
+    replacePassword(row, next);
+  }
+
+  async function manageMfa(user, session, action, data) {
+    if (action === "mfa-cancel") return mfa.cancel(session, data.setupId);
+    const row =
+      action === "mfa-confirm"
+        ? byId.get(user.id)
+        : await confirmPassword(user, session, data);
+    if (action === "mfa-start") return mfa.start(row, session, data.code);
+    const update = mfa.prepareChange(row, session, action, data);
+    // The binding and session versions change together. Retain only this
+    // verified browser's session, with its original expiry and trust level.
+    const version = row.version + 1;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      update.save();
+      db.prepare("UPDATE users SET version=? WHERE id=?").run(version, user.id);
+      db.prepare("UPDATE sessions SET version=? WHERE id=? AND user_id=?").run(
+        version,
+        session,
+        user.id,
+      );
+      db.prepare("DELETE FROM sessions WHERE user_id=? AND id<>?").run(
+        user.id,
+        session,
+      );
+      db.exec("COMMIT");
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
+    const active = ephemeral.get(session);
+    if (active) active.version = version;
+    mfa.invalidate(user.id);
+    for (const [id, record] of ephemeral)
+      if (id !== session && record.user_id === user.id) ephemeral.delete(id);
+    return {
+      mfa: mfa.info(user.id, session),
+      recoveryCodes: update.recoveryCodes,
+    };
   }
   async function create(name, stillAdmin) {
     const username = normalize(name);
@@ -233,6 +314,7 @@ export function createUsers({
     return { username, temporaryPassword };
   }
   function signOutOthers(userId, except) {
+    mfa.invalidate(userId, except);
     for (const [id, record] of ephemeral)
       if (id !== except && record.user_id === userId) ephemeral.delete(id);
     db.prepare("DELETE FROM sessions WHERE user_id=? AND id<>?").run(
@@ -285,6 +367,8 @@ export function createUsers({
     loginNotice,
     acknowledgeLoginNotice,
     authenticate,
+    mfaInfo: mfa.info,
+    manageMfa,
     change,
     create,
     list: () =>

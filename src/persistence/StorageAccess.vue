@@ -14,10 +14,19 @@
         </svg>
         咸鱼助手
       </div>
-      <h1>
+      <h1 v-if="challenge">二次验证</h1>
+      <h1 v-else>
         {{ !databasePage ? "页面加载失败" : setup ? "设置新密码" : "账号登录" }}
       </h1>
-      <p v-if="databasePage">
+      <p v-if="challenge">
+        账号 <strong>{{ username }}</strong> ·
+        {{
+          recovery
+            ? "请输入一组尚未使用的恢复码。"
+            : "请输入验证器 App 中的 6 位动态码。"
+        }}
+      </p>
+      <p v-else-if="databasePage">
         {{
           setup
             ? `首次登录，请为 ${username} 设置独立密码。临时密码将立即失效。`
@@ -30,26 +39,55 @@
           密码连续输错 3 次，全站暂停新登录 3 小时。预计
           {{ resumeAt }}（北京时间）恢复。
         </p>
-        <label v-if="!setup"
-          >用户名<input
-            type="text"
-            v-model.trim="username"
-            autocomplete="username"
-            required
-            maxlength="32"
-            :readonly="!!account"
-            :disabled="!!resumeAt"
-        /></label>
-        <label v-if="!setup"
-          >密码<input
-            v-model="password"
-            type="password"
-            placeholder="首次登录请输入临时密码"
-            maxlength="256"
-            required
-            autocomplete="current-password"
-            :disabled="!!resumeAt"
-        /></label>
+        <template v-if="challenge">
+          <label>
+            {{ recovery ? "恢复码" : "动态码" }}
+            <input
+              ref="codeInput"
+              v-model="code"
+              type="text"
+              :inputmode="recovery ? 'text' : 'numeric'"
+              :autocomplete="recovery ? 'off' : 'one-time-code'"
+              :placeholder="recovery ? 'XXXX-XXXX-XXXX-XXXX' : '6 位数字'"
+              autocapitalize="off"
+              :spellcheck="false"
+              aria-describedby="code-help"
+              maxlength="32"
+              required
+              :readonly="pending"
+            />
+          </label>
+          <p id="code-help">
+            {{
+              recovery
+                ? "每组恢复码仅可使用一次，可直接粘贴。"
+                : "动态码每 30 秒更新。若当前码已用过，请等下一个。"
+            }}
+          </p>
+        </template>
+        <template v-else-if="!setup">
+          <label
+            >用户名<input
+              type="text"
+              v-model.trim="username"
+              autocomplete="username"
+              required
+              maxlength="32"
+              :readonly="!!account || pending"
+              :disabled="!!resumeAt"
+          /></label>
+          <label
+            >密码<input
+              v-model="password"
+              type="password"
+              placeholder="首次登录请输入临时密码"
+              maxlength="256"
+              required
+              autocomplete="current-password"
+              :disabled="!!resumeAt"
+              :readonly="pending"
+          /></label>
+        </template>
         <template v-else>
           <label
             >新密码<input
@@ -74,11 +112,11 @@
         <p v-if="httpSite" class="warning">
           当前使用 HTTP，传输未加密。请在可信网络使用专用密码。
         </p>
-        <label v-else class="choice"
+        <label v-else-if="!challenge" class="choice"
           ><input
             type="checkbox"
             v-model="remember"
-            :disabled="!!resumeAt"
+            :disabled="pending || !!resumeAt"
           />信任此设备 30 天</label
         >
         <p v-if="notice" role="alert">{{ notice }}</p>
@@ -88,25 +126,32 @@
               ? "登录已暂停"
               : pending
                 ? "正在验证…"
-                : setup
-                  ? "保存并登录"
-                  : "登录"
+                : challenge
+                  ? "验证并登录"
+                  : setup
+                    ? "保存并登录"
+                    : "登录"
           }}
         </button>
-        <button
-          v-if="setup"
-          type="button"
-          class="link"
-          @click="reset"
-          :disabled="pending"
-        >
-          返回登录
-        </button>
+        <div v-if="setup || challenge" class="actions">
+          <button
+            v-if="challenge"
+            class="link"
+            type="button"
+            :disabled="pending"
+            @click="switchCode"
+          >
+            {{ recovery ? "使用动态码" : "使用恢复码" }}
+          </button>
+          <button type="button" class="link" @click="reset" :disabled="pending">
+            返回登录
+          </button>
+        </div>
       </form>
       <p v-else role="alert">
         {{ notice || "当前地址未启用账号登录，请使用正式服务入口。" }}
       </p>
-      <p v-if="loginAvailable && !setup">
+      <p v-if="loginAvailable && !setup && !challenge">
         普通账号忘记密码或已停用，请联系管理员核实身份，补发临时密码或恢复登录。
       </p>
       <button
@@ -122,7 +167,7 @@
   </main>
 </template>
 <script setup>
-import { onUnmounted, ref } from "vue";
+import { nextTick, onUnmounted, ref } from "vue";
 import { account, httpSite, loginAvailable } from "../tasks/api";
 import { databasePage } from "./store";
 const props = defineProps({
@@ -135,12 +180,17 @@ const password = ref("");
 const next = ref("");
 const repeat = ref("");
 const setup = ref(false);
+const challenge = ref("");
+const recovery = ref(false);
+const code = ref("");
+const codeInput = ref();
 const notice = ref(account.value ? "" : props.error);
 const canRetry = ref(!!props.error);
 const pending = ref(false);
 const remember = ref(false);
 const resumeAt = ref("");
 let unlockTimer;
+let expiryTimer;
 function showLock(lock) {
   if (
     !Number.isSafeInteger(lock?.lockedUntil) ||
@@ -161,10 +211,32 @@ function showLock(lock) {
   return true;
 }
 showLock(props.initialLock);
-onUnmounted(() => clearTimeout(unlockTimer));
+onUnmounted(() => {
+  clearTimeout(unlockTimer);
+  clearTimeout(expiryTimer);
+});
 function reset() {
+  clearTimeout(expiryTimer);
+  challenge.value = code.value = "";
+  recovery.value = false;
   setup.value = false;
   password.value = next.value = repeat.value = notice.value = "";
+}
+function switchCode() {
+  code.value = notice.value = "";
+  recovery.value = !recovery.value;
+  nextTick(() => codeInput.value?.focus());
+}
+function promptMfa(result) {
+  reset();
+  canRetry.value = false;
+  challenge.value = result.challenge;
+  nextTick(() => codeInput.value?.focus());
+  expiryTimer = setTimeout(() => {
+    if (pending.value) return;
+    reset();
+    notice.value = "二次验证已过期，请重新输入密码。";
+  }, result.expiresIn * 1000);
 }
 async function submit(login) {
   if (pending.value || resumeAt.value) return;
@@ -173,19 +245,35 @@ async function submit(login) {
     notice.value = "两次输入的密码不一致";
     return;
   }
+  let credentials = null;
+  if (login && challenge.value) {
+    const value = recovery.value
+      ? code.value.replace(/[\s-]/g, "").toUpperCase()
+      : code.value.replace(/\s/g, "");
+    if (
+      recovery.value ? !/^[0-9A-F]{16}$/.test(value) : !/^\d{6}$/.test(value)
+    ) {
+      notice.value = recovery.value ? "请检查 16 位恢复码" : "请输入 6 位数字";
+      codeInput.value?.select();
+      return;
+    }
+    credentials = { challenge: challenge.value, code: value };
+  } else if (login) {
+    credentials = {
+      username: username.value,
+      password: password.value,
+      remember: remember.value,
+      ...(setup.value ? { newPassword: next.value } : {}),
+    };
+  }
   pending.value = true;
   notice.value = "";
   try {
-    const result = await props.retry(
-      login
-        ? {
-            username: username.value,
-            password: password.value,
-            remember: remember.value,
-            ...(setup.value ? { newPassword: next.value } : {}),
-          }
-        : null,
-    );
+    const result = await props.retry(credentials);
+    if (result?.requireMfa) {
+      promptMfa(result);
+      return;
+    }
     if (result?.requireChange) {
       setup.value = true;
       canRetry.value = false;
@@ -194,7 +282,16 @@ async function submit(login) {
     reset();
   } catch (e) {
     if ((e.status === 429 || e.status === 401) && showLock(e)) return;
-    if (e.status === 401) reset();
+    if (
+      e.status === 401 ||
+      e.status === 410 ||
+      (e.status === 429 && e.retryAfter)
+    )
+      reset();
+    else if (challenge.value) {
+      code.value = "";
+      nextTick(() => codeInput.value?.focus());
+    }
     canRetry.value = !e.status || e.status >= 500;
     notice.value = e.message;
   } finally {
@@ -242,6 +339,7 @@ h1 {
 p {
   margin: 0;
   color: #5e7279;
+  overflow-wrap: anywhere;
 }
 form {
   display: grid;
@@ -284,6 +382,16 @@ input::placeholder {
   align-items: center;
   font-weight: 400;
   color: #4b605e;
+}
+.actions {
+  display: flex;
+}
+.actions button {
+  padding-inline: 4px;
+}
+#code-help {
+  font-size: 13px;
+  margin-top: -8px;
 }
 input[type="checkbox"] {
   accent-color: #087960;

@@ -28,7 +28,7 @@ function lock(error, initialLock) {
     retry: async (credentials) => {
       if (credentials) {
         const result = await api("login", credentials);
-        if (result.requireChange) return result;
+        if (result.requireChange || result.requireMfa) return result;
       }
       await load();
       gate.unmount();

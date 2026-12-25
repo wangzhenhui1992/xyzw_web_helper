@@ -69,6 +69,21 @@
       :key="loginNotice.lockedAt"
       :notice="loginNotice"
     />
+    <div
+      v-if="session && account?.mfa?.canRebind"
+      class="today-ui recovery-hint"
+    >
+      <div class="between server-warning">
+        <span role="status"
+          >已使用恢复码，剩余
+          {{ account.mfa.remaining }} 个。若原设备丢失，请在使用恢复码后 5
+          分钟内凭密码更换验证器。</span
+        >
+        <button type="button" class="btn" @click="show = true">
+          管理验证器
+        </button>
+      </div>
+    </div>
     <WorkspacePanel ref="panel" />
     <RouterView />
     <NModal
@@ -216,6 +231,14 @@ provide("automation", {
 });
 </script>
 <style scoped lang="scss">
+.recovery-hint {
+  max-width: 1920px;
+  margin: auto;
+  padding: 12px 2% 0;
+  span {
+    flex: 1 1 28rem;
+  }
+}
 .default-layout {
   background: var(--canvas);
   min-height: 100vh;

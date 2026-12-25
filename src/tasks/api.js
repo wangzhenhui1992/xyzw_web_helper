@@ -3,6 +3,7 @@ import { ref } from "vue";
 import { databasePage, persistence } from "../persistence/store.js";
 const remembered = new Set();
 let statusRequest = 0;
+let rebindTimer;
 export const httpSite =
   databasePage &&
   location.protocol === "http:" &&
@@ -28,7 +29,18 @@ export function accountHeaders() {
 }
 // The database service checks its HttpOnly cookie on every page load.
 export const session = ref(false);
+export function updateMfa(state) {
+  clearTimeout(rebindTimer);
+  account.value.mfa = state;
+  const mfa = account.value.mfa;
+  if (mfa?.canRebind)
+    rebindTimer = setTimeout(
+      () => (mfa.canRebind = false),
+      mfa.rebindSeconds * 1000,
+    );
+}
 export function disconnect() {
+  clearTimeout(rebindTimer);
   noticeVersion++;
   loginNotice.value = null;
   session.value = false;
@@ -71,6 +83,7 @@ export async function api(action, data = {}, closing = false) {
     noticeVersion++;
     loginNotice.value = payload.loginNotice ?? null;
     account.value = payload.user;
+    updateMfa(payload.user.mfa);
     session.value = true;
   }
   if (request === statusRequest) {
