@@ -21,13 +21,13 @@ import { currentRole } from "./helpers/currentRole.js";
 const bin = (id) => Buffer.from(`synthetic-refresh-${id}`).toString("base64");
 const plan = { ...defaults(), enabled: false, keepOnline: true, tasks: ["2"] };
 
-async function fixture(t, count = 1) {
+async function fixture(t, count = 1, loginId) {
   const dir = mkdtempSync(join(tmpdir(), "xyzw-renew-"));
   const path = join(dir, "state.sqlite");
   const start = Date.parse("2026-12-23T23:59:30+08:00");
   let time = start;
   const events = [];
-  const f = { events, path, fault: "登录凭据已过期" };
+  const f = { events, path, loginId, fault: "登录凭据已过期" };
   const options = {
     key: Buffer.alloc(32, 42),
     path,
@@ -37,16 +37,22 @@ async function fixture(t, count = 1) {
       events.push(["exchange", value]);
       if (f.block) await f.block(signal);
       if (f.failure) throw new Error("private-network-diagnostic");
-      return { roleToken: `synthetic-new-${value.split("-").at(-1)}` };
+      return {
+        roleToken: `synthetic-new-${value.split("-").at(-1)}`,
+        roleId: f.loginId,
+        ...(f.direct && { token: "synthetic-direct-1" }),
+      };
     },
     async transport(token) {
-      const fresh = token.startsWith("{");
-      const id = (fresh ? JSON.parse(token).roleToken : token)
-        .split("-")
-        .at(-1);
-      events.push(["dial", id, fresh]);
+      const auth = token.startsWith("{") ? JSON.parse(token) : null;
+      const value = auth?.roleToken ?? token;
+      const fresh = value.startsWith("synthetic-new-");
+      const id = value.split("-").at(-1);
+      events.push(["dial", id, fresh, auth?.roleId]);
       return {
-        close() {},
+        close() {
+          if (fresh) f.closed = true;
+        },
         async send(cmd) {
           events.push([cmd, id]);
           if (!fresh && f.expired) throw new ConnectionError(f.fault);
@@ -62,7 +68,12 @@ async function fixture(t, count = 1) {
   });
   for (let i = 1; i <= count; i++) {
     const id = String(i);
-    await s.authorize({ id, token: `synthetic-old-${id}`, name: `测试${id}` });
+    const old = `synthetic-old-${id}`;
+    const token =
+      loginId == null
+        ? old
+        : JSON.stringify({ roleToken: old, roleId: loginId });
+    await s.authorize({ id, token, name: `测试${id}` });
     s.configure(currentRole(s, id), plan);
   }
   f.expired = true;
@@ -125,6 +136,95 @@ test("九个托管角色仅在登录过期后续期，逐个核验并保持原�
       .status()
       .roles.every((r) => r.connection.state === "online"),
   );
+});
+
+test("九个角色共享登录字段，续期仍逐个核对真实角色，重启后保留登录字段", async (t) => {
+  const f = await fixture(t, 9, 71001);
+  for (let i = 1; i <= 9; i++) f.enable(String(i));
+  await f.tick();
+  await f.tick(15000);
+  const { roles } = f.service().status();
+  assert.equal(
+    roles.filter(
+      (r) =>
+        r.connection.state === "online" &&
+        r.renewal.lastAt &&
+        !r.renewal.pending,
+    ).length,
+    9,
+  );
+  f.restart();
+  await f.tick();
+  const renewed = f.events.filter(
+    ([type, , fresh]) => type === "dial" && fresh,
+  );
+  assert.equal(renewed.length, 18);
+  assert.ok(renewed.every(([, , , loginId]) => loginId === 71001));
+  assert.equal(f.exchanges(), 9);
+  assert.equal(
+    f.events.filter(([cmd]) => cmd === "role_getroleinfo").length,
+    27,
+  );
+  assert.doesNotMatch(JSON.stringify(roles), /71001|synthetic-new/);
+});
+
+test("不同登录信息、非法 ID 或非结构化凭据不能沿用历史字段", async (t) => {
+  for (const [previous, next, direct] of [
+    [71001, 81001, false],
+    [undefined, 71001, false],
+    [71001, 71001, true],
+    [71001, [1], false],
+    [71001, -1, false],
+    [71001, null, false],
+    [71001, "071001", false],
+    [Number.MAX_SAFE_INTEGER + 1, Number.MAX_SAFE_INTEGER + 1, false],
+  ]) {
+    const f = await fixture(t, 1, previous);
+    f.enable();
+    f.loginId = next;
+    f.direct = direct;
+    await f.tick();
+    await f.tick(15000);
+    assert.equal(f.events.filter(([cmd]) => cmd === "dial").length, 1);
+    assert.equal(
+      f.state().connection.reason,
+      "续期登录信息与该角色的已验证记录不匹配",
+    );
+    assert.equal(f.state().renewal.pending, true);
+  }
+});
+
+test("同一登录编号的数字与标准十进制字符串可以互换，不更改游戏角色 ID", async (t) => {
+  const f = await fixture(t, 1, 71001);
+  f.enable();
+  f.loginId = "71001";
+  await f.tick();
+  await f.tick(15000);
+  assert.equal(f.state().connection.state, "online");
+  assert.equal(f.state().gameId, "1");
+  assert.equal(f.state().renewal.pending, false);
+});
+
+test("即使登录字段与历史一致，游戏身份不符时只核对身份并关闭连接", async (t) => {
+  const f = await fixture(t, 1, 71001);
+  const db = new DatabaseSync(f.path, { readOnly: true });
+  t.after(() => db.close());
+  const original = () => db.prepare("SELECT secret FROM roles").get().secret;
+  const before = original();
+  f.enable();
+  f.wrong = true;
+  await f.tick();
+  await f.tick(15000);
+  assert.deepEqual(
+    f.events.map(([cmd]) => cmd),
+    ["dial", "role_getroleinfo", "exchange", "dial", "role_getroleinfo"],
+  );
+  assert.equal(f.closed, true);
+  assert.equal(f.state().connection.reason, "游戏角色 ID 不匹配");
+  assert.equal(f.state().renewal.pending, true);
+  assert.equal(f.state().renewal.lastAt, null);
+  assert.deepEqual(original(), before);
+  assert.equal(f.service().status().runs.length, 0);
 });
 
 test("未授权、网络断开及异地登录不触发续期，普通重连不改变计划", async (t) => {
@@ -373,4 +473,127 @@ test("批量设置只合并指定开关，保留各自阵容、任务、星期�
   assert.deepEqual(f.state().plan.spend, ["box-all"]);
   assert.equal(f.state().plan.cupPick, undefined);
   assert.deepEqual(f.state().plan.tasks, ["camp-attack", "tower-rewards"]);
+});
+
+test("升级仅提前一次复查旧版误拒的待续期角色，暂停、接管与正常退避不受影响", async (t) => {
+  const f = await fixture(t, 7, 71001);
+  const s = f.service();
+  for (let i = 1; i <= 6; i++) f.enable(String(i));
+  await f.tick();
+  const original = s.status().roles.map((r) => r.plan);
+  const db = new DatabaseSync(f.path);
+  t.after(() => db.close());
+  const future = f.state().connection.retryAt + 3600000;
+  db.prepare("UPDATE reconnect SET reason=?,retryAt=?,failures=5").run(
+    "游戏角色 ID 不匹配",
+    future,
+  );
+  db.exec(`
+    UPDATE reconnect SET reason='游戏连接握手失败' WHERE id='2';
+    UPDATE renewals SET pending=0 WHERE id='3';
+    UPDATE roles SET plan=json_set(plan,'$.keepOnline',json('false')) WHERE id='4';
+    PRAGMA user_version=1;
+  `);
+  db.prepare("INSERT INTO foreground(id,until) VALUES(?,?)").run("5", future);
+  db.prepare("UPDATE roles SET secret=? WHERE id=?").run(Buffer.alloc(16), "6");
+  f.restart();
+  assert.equal(f.exchanges(), 0);
+  await f.tick();
+  assert.equal(f.exchanges(), 1);
+  assert.equal(f.state().connection.state, "online");
+  assert.equal(f.state().renewal.pending, false);
+  assert.deepEqual(f.state().plan, original[0]);
+  assert.equal(f.state(4).connection.state, "held");
+  assert.equal(
+    db
+      .prepare("SELECT count(*) AS n FROM reconnect WHERE retryAt=?")
+      .get(future).n,
+    6,
+  );
+  assert.equal(f.service().status().runs.length, 0);
+  assert.equal(db.prepare("PRAGMA user_version").get().user_version, 2);
+});
+
+test("升级复查时真实身份不符，重启仍尊重新的重连等待时间", async (t) => {
+  const f = await fixture(t, 1, 71001);
+  f.enable();
+  await f.tick();
+  const db = new DatabaseSync(f.path);
+  t.after(() => db.close());
+  db.exec(
+    "PRAGMA user_version=1; UPDATE reconnect SET reason='游戏角色 ID 不匹配',failures=4",
+  );
+  f.wrong = true;
+  f.restart();
+  await f.tick();
+  const failure = f.state().connection;
+  assert.equal(f.exchanges(), 1);
+  assert.equal(failure.reason, "游戏角色 ID 不匹配");
+  assert.equal(failure.state, "cooldown");
+  assert.equal(f.state().renewal.pending, true);
+  f.restart();
+  await f.tick(15000);
+  assert.equal(f.exchanges(), 1);
+  assert.equal(f.state().connection.retryAt, failure.retryAt);
+});
+
+test("换证回执遇到写锁会释放候选连接，锁释放后只保存重试时间，不重放换证", async (t) => {
+  const f = await fixture(t, 1, 71001);
+  const db = new DatabaseSync(f.path);
+  t.after(() => db.close());
+  const original = () => db.prepare("SELECT secret FROM roles").get().secret;
+  const before = original();
+  const pending = Promise.withResolvers();
+  f.block = () => pending.promise;
+  f.enable();
+  await f.tick();
+  await f.tick(15000);
+  assert.equal(f.exchanges(), 1);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    pending.resolve();
+    await setImmediate();
+    assert.equal(f.closed, true);
+    assert.equal(f.state().renewal.pending, true);
+    assert.equal(f.state().connection.state, "waiting");
+    assert.equal(f.state().connection.failures, 1);
+    assert.deepEqual(before, original());
+  } finally {
+    db.exec("ROLLBACK");
+  }
+  const due = f.state().connection.retryAt;
+  await f.tick(15000);
+  f.restart();
+  assert.equal(f.state().connection.retryAt, due);
+  await f.tick(284999);
+  assert.equal(f.exchanges(), 1);
+  await f.tick(1);
+  assert.equal(f.exchanges(), 2);
+  assert.equal(f.state().connection.state, "online");
+  assert.equal(f.state().renewal.pending, false);
+  assert.equal(f.service().status().runs.length, 0);
+});
+
+test("写锁释放后撤销托管会一并取消尚未保存的重连记录", async (t) => {
+  const f = await fixture(t, 1, 71001);
+  f.enable();
+  const db = new DatabaseSync(f.path);
+  t.after(() => db.close());
+  const pending = Promise.withResolvers();
+  f.block = () => pending.promise;
+  await f.tick();
+  await f.tick(15000);
+  db.exec("BEGIN EXCLUSIVE");
+  try {
+    pending.resolve();
+    await setImmediate();
+    assert.equal(f.closed, true);
+  } finally {
+    db.exec("ROLLBACK");
+  }
+  f.service().revoke(currentRole(f.service(), "1"));
+  await f.tick(3600000);
+  assert.equal(f.exchanges(), 1);
+  assert.equal(db.prepare("SELECT count(*) n FROM reconnect").get().n, 0);
+  assert.equal(f.service().status().roles.length, 0);
 });

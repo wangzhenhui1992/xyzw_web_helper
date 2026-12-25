@@ -845,8 +845,15 @@ test("模拟微信扫码，确认时保存全部选中角色，仅托管勾选�
       }),
     }),
   );
+  // The two server roles have separate credentials but share a login ID.
+  let issued = 0;
   await page.route("**/login/authuser?*", (route) =>
-    route.fulfill({ body: reply({ token: "synthetic-qr-only" }) }),
+    route.fulfill({
+      body: reply({
+        roleToken: `synthetic-qr-only-${++issued}`,
+        roleId: 71001,
+      }),
+    }),
   );
   await page.goto("/tokens");
   await page
@@ -891,11 +898,18 @@ test("模拟微信扫码，确认时保存全部选中角色，仅托管勾选�
     server: "1000服",
     startFree: true,
   });
-  expect(
-    JSON.parse(records.get("gameTokens").value).filter(
-      (t) => t.importMethod === "wxQrcode",
-    ),
-  ).toHaveLength(2);
+  expect(JSON.parse(requests[0].token)).toMatchObject({
+    roleToken: "synthetic-qr-only-1",
+    roleId: 71001,
+  });
+  const saved = JSON.parse(records.get("gameTokens").value).filter(
+    (t) => t.importMethod === "wxQrcode",
+  );
+  expect(saved).toMatchObject([
+    { roleId: 201, serverId: 1027 },
+    { roleId: 202, serverId: 1028 },
+  ]);
+  expect(saved.map((t) => JSON.parse(t.token).roleId)).toEqual([71001, 71001]);
   expect(await page.evaluate(() => localStorage.length)).toBe(0);
 });
 

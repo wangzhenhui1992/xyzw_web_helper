@@ -70,19 +70,27 @@ export function campUnverified(id, remote = [], local = localCache()) {
 }
 
 const releasing = new Set();
+// The initial role and battle-version requests can still be queued on a fast
+// return. A "get" prefix alone isn't safe: warguess_getguesscoinreward claims a reward.
+const cancellableOnReturn = new Set([
+  "role_getroleinfo",
+  "fight_startlevel",
+  "legion_getinfo",
+  "club_getinfo",
+  "presetteam_getinfo",
+  "heart_beat",
+]);
 export async function handBack(store, id, refresh, remote) {
   if (releasing.has(id)) throw new Error("该角色正在交还，请稍候");
   if (isDailyTaskActive(id) || store.getWebSocketStatus(id) === "connecting")
     throw new Error("该角色正在连接或执行任务，请等待结束后交还");
   const client = store.getWebSocketClient(id);
-  // Never cancel a queued or unanswered game write to hand the role back early.
-  // GameFeatures initializes the battle version with fight_startlevel.
-  // Settling a fight is a separate command and must still block release.
-  const writes = Object.values(client?.promises ?? {}).some(
-    ({ originalCmd }) =>
-      !/^(?:\w+_get|fight_startlevel$)/i.test(originalCmd ?? ""),
-  );
-  if (writes || client?.sendQueue?.length)
+  if (
+    Object.values(client?.promises ?? {}).some(
+      (request) => !cancellableOnReturn.has(request?.originalCmd),
+    ) ||
+    client?.sendQueue?.some((task) => !cancellableOnReturn.has(task?.cmd))
+  )
     throw new Error("仍在等待游戏回执，请稍后交还");
   releasing.add(id);
   try {

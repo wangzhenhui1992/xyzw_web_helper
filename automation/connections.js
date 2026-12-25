@@ -5,6 +5,10 @@ const retryLimit = 5;
 const retryDelay = 15000;
 const cooldown = 60 * 60 * 1000;
 
+export function databaseBusy(error) {
+  return error?.code === "ERR_SQLITE_ERROR" && error.errcode === 5;
+}
+
 // The scheduler owns the clock. A retry never sleeps in the serial task queue.
 export function createConnections({ db, now, dial, renewals, onVerified }) {
   db.exec(`CREATE TABLE IF NOT EXISTS reconnect(
@@ -26,6 +30,9 @@ export function createConnections({ db, now, dial, renewals, onVerified }) {
     "INSERT OR REPLACE INTO reconnect(id,failures,retryAt,reason) VALUES(?,?,?,?)",
   );
   const links = new Map();
+  // A socket can close while another process holds the database. Keep only
+  // the retry metadata until it can be saved, never the socket or credential.
+  const deferred = new Map();
   let opening = 0;
 
   function release(id) {
@@ -37,21 +44,33 @@ export function createConnections({ db, now, dial, renewals, onVerified }) {
     link.session?.close();
   }
 
+  function persistFailure(id, { failures, retryAt, reason }) {
+    if (reason === expiredLogin) renewals.expired(id);
+    save.run(id, failures, retryAt, reason);
+    deferred.delete(id);
+  }
+
   function lost(id, link, error) {
     if (links.get(id) !== link) return;
     const failures = link.attempt;
     let reason = link.session ? "游戏连接已断开" : "未能建立游戏连接";
     if (error instanceof ConnectionError) reason = error.message;
     else if (error?.gameCode) reason = gameRejection(error.gameCode);
-    if (reason === expiredLogin) renewals.expired(id);
+    else if (databaseBusy(error)) reason = "托管数据库暂忙，稍后重试";
     const delay = link.renewing ? 5 * 60000 : retryDelay;
-    save.run(
-      id,
+    const failure = {
       failures,
-      now() + (failures >= retryLimit ? cooldown : delay),
+      retryAt: now() + (failures >= retryLimit ? cooldown : delay),
       reason,
-    );
+    };
     release(id);
+    try {
+      persistFailure(id, failure);
+    } catch (writeError) {
+      if (!databaseBusy(writeError)) throw writeError;
+      deferred.set(id, failure);
+      console.warn("托管数据库暂忙，重连记录将在下轮调度保存");
+    }
   }
 
   async function verify(account, link) {
@@ -109,6 +128,7 @@ export function createConnections({ db, now, dial, renewals, onVerified }) {
 
   function acquire(account) {
     const { id } = account;
+    if (deferred.has(id)) return Promise.resolve(null);
     let link = links.get(id);
     if (link?.pending) return link.pending;
     if (link?.session && !link.session.idle)
@@ -136,7 +156,7 @@ export function createConnections({ db, now, dial, renewals, onVerified }) {
             ...(link.renewing && { renewing: true }),
           }
         : { state: "online" };
-    const wait = waiting.get(id);
+    const wait = deferred.get(id) ?? waiting.get(id);
     if (!wait) return { state: "offline" };
     return {
       state: wait.failures >= retryLimit ? "cooldown" : "waiting",
@@ -148,10 +168,13 @@ export function createConnections({ db, now, dial, renewals, onVerified }) {
     acquire,
     status,
     release,
+    flushFailures() {
+      for (const [id, failure] of deferred) persistFailure(id, failure);
+    },
     cancelRenewal(id) {
       if (links.get(id)?.renewing) release(id);
     },
-    hasCapacity: () => opening < 3,
+    hasCapacity: () => !deferred.size && opening < 3,
     current: (id) => links.get(id)?.session,
     adopt(id, session) {
       // The authorization handshake just verified this identity. Keep its
@@ -163,6 +186,7 @@ export function createConnections({ db, now, dial, renewals, onVerified }) {
     reset(id) {
       release(id);
       clear.run(id);
+      deferred.delete(id);
     },
     close() {
       for (const id of links.keys()) release(id);

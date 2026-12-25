@@ -6,6 +6,41 @@ export function isQrMethod(method) {
   return method === "wxQrcode" || isDouyinMethod(method);
 }
 
+const positiveId = (id) =>
+  typeof id === "string"
+    ? /^[1-9]\d{0,19}$/.test(id)
+    : Number.isSafeInteger(id) && id > 0;
+
+export function validQrRole(role) {
+  return (
+    positiveId(role?.roleId) &&
+    positiveId(role.serverId) &&
+    Number.isSafeInteger(Number(role.serverId))
+  );
+}
+
+// A structured login may share its ID across servers. Keep the selected
+// server-list identity for the subsequent role_getroleinfo check.
+export function validQrCredentials(data, role) {
+  if (!data || !validQrRole(role)) return false;
+  if (
+    data.serverId !== undefined &&
+    (!positiveId(data.serverId) ||
+      String(data.serverId) !== String(role.serverId))
+  )
+    return false;
+  if (data.roleId !== undefined && !positiveId(data.roleId)) return false;
+  if (data.token != null || data.gameToken != null) {
+    const direct = data.token || data.gameToken;
+    return (
+      typeof direct === "string" &&
+      !!direct.trim() &&
+      (data.roleId === undefined || String(data.roleId) === String(role.roleId))
+    );
+  }
+  return typeof data.roleToken === "string" && !!data.roleToken.trim();
+}
+
 export function usesBinRefresh(method) {
   return method === "bin" || method === "mobile" || isQrMethod(method);
 }

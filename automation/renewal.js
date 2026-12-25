@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import { setTimeout as wait } from "node:timers/promises";
-import { TaskError } from "../src/tasks/run.js";
+import { getIdentity, TaskError } from "../src/tasks/run.js";
 import { g_utils } from "../src/utils/bonProtocol.js";
 import { forwardLogin } from "./login.js";
 import { ConnectionError, expiredLogin } from "./session.js";
@@ -45,15 +45,56 @@ export function createLoginQueue(post = forwardLogin, interval = 2500) {
 }
 const exchangeLogin = createLoginQueue();
 
-// Like transformToken followed by parseBase64Token, accept the game login's
-// direct token or construct fresh session metadata for a roleToken.
-function loginToken(data, gameId, now) {
-  if (data?.roleId != null && String(data.roleId) !== gameId)
-    throw new ConnectionError("游戏角色 ID 不匹配");
+// The login envelope can carry the same roleId across different servers.
+// Accept that value only if this exact role already used it successfully.
+// The live role_getroleinfo check still gates every write and task.
+function verifiedLoginId(account, key) {
+  try {
+    const previous = JSON.parse(
+      open(key, `${account.id}:${account.gameId}`, account.secret),
+    );
+    if (
+      typeof previous?.roleToken !== "string" ||
+      !previous.roleToken.trim() ||
+      previous.token != null ||
+      previous.gameToken != null
+    )
+      return null;
+    return getIdentity({ roleId: previous.roleId });
+  } catch {
+    return null;
+  }
+}
+
+function matchesVerifiedLogin(account, key, roleId, structured) {
+  try {
+    const id = getIdentity({ roleId });
+    return (
+      id === account.gameId ||
+      (structured && id === verifiedLoginId(account, key))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function loginToken(data, account, key, now) {
   let token = data?.token || data?.gameToken;
-  if (!token && typeof data?.roleToken === "string" && data.roleToken.trim())
+  const structured =
+    data?.token == null &&
+    data?.gameToken == null &&
+    typeof data?.roleToken === "string" &&
+    !!data.roleToken.trim();
+  const loginId = data?.roleId;
+  if (
+    loginId !== undefined &&
+    !matchesVerifiedLogin(account, key, loginId, structured)
+  )
+    throw new ConnectionError("续期登录信息与该角色的已验证记录不匹配");
+  if (structured)
     token = JSON.stringify({
       roleToken: data.roleToken,
+      roleId: loginId,
       sessId: now * 100 + Math.floor(Math.random() * 100),
       connId: now + Math.floor(Math.random() * 10),
       isRestore: 0,
@@ -79,6 +120,33 @@ export function createRenewals({ db, key, now, exchange = exchangeLogin }) {
     "SELECT secret FROM renewals WHERE id=? AND pending=1",
   );
   return {
+    // Version 1 used the same error before and after connecting. Only advance
+    // an old deadline when the verified login itself shows the known mismatch.
+    // Keep failure counts and leave all logins to the normal scheduler queue.
+    recoverLegacy(eligible) {
+      if (db.prepare("PRAGMA user_version").get().user_version !== 1) return;
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const at = now();
+        const candidates = db
+          .prepare(
+            `SELECT r.id,r.gameId,r.secret,r.plan
+          FROM roles r JOIN renewals v USING(id) JOIN reconnect c USING(id)
+          WHERE v.pending=1 AND c.reason='游戏角色 ID 不匹配' AND c.retryAt>?`,
+          )
+          .all(at);
+        const advance = db.prepare("UPDATE reconnect SET retryAt=? WHERE id=?");
+        for (const account of candidates) {
+          if (!eligible(account.id, JSON.parse(account.plan))) continue;
+          const id = verifiedLoginId(account, key);
+          if (id && id !== account.gameId) advance.run(at, account.id);
+        }
+        db.exec("PRAGMA user_version=2; COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
     status(id) {
       const r = status.get(id);
       return r
@@ -131,7 +199,7 @@ export function createRenewals({ db, key, now, exchange = exchangeLogin }) {
         );
         const data = await exchange(bytes, signal);
         signal.throwIfAborted();
-        return loginToken(data, account.gameId, now());
+        return loginToken(data, account, key, now());
       } catch (error) {
         if (error instanceof ConnectionError) throw error;
         throw new ConnectionError("自动续期暂未成功，稍后重试");

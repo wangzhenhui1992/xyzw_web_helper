@@ -23,7 +23,7 @@ import {
 import { runTower } from "../src/tasks/tower.js";
 import { roleLevels, taskLocks } from "../src/tasks/unlocks.js";
 import { createBattleChecks } from "./battleChecks.js";
-import { createConnections } from "./connections.js";
+import { createConnections, databaseBusy } from "./connections.js";
 import { createProgressReviews } from "./progressReviews.js";
 import { createRenewals } from "./renewal.js";
 import { connect, ConnectionError, expiredLogin } from "./session.js";
@@ -100,7 +100,9 @@ export function createScheduler({
   sleep,
 }) {
   requireValue(Buffer.isBuffer(key) && key.length === 32, "需要 32 字节密钥");
-  const db = new DatabaseSync(path);
+  // Give short-lived readers time to finish without blocking every workspace
+  // on the shared event loop for a full scheduling interval.
+  const db = new DatabaseSync(path, { timeout: 100 });
   db.exec(`PRAGMA foreign_keys=ON;
  PRAGMA secure_delete=ON;
  CREATE TABLE IF NOT EXISTS roles(
@@ -185,6 +187,7 @@ export function createScheduler({
   const heldUntil = db.prepare("SELECT until,owner FROM foreground WHERE id=?");
   let suspension = 0;
   const authorizing = new Set();
+  renewals.recoverLegacy(eligible);
   let active = false;
   const row = (id) => db.prepare("SELECT * FROM roles WHERE id=?").get(id);
   // A verified reconnect can fill a missing or outdated cell without a second
@@ -489,6 +492,7 @@ export function createScheduler({
   }
   function renewal(id, data) {
     requireValue(!authorizing.has(id), "正在核验授权，请稍后再试");
+    links.flushFailures();
     renewals.configure(row(id), data, links.status(id));
     links.cancelRenewal(id);
   }
@@ -523,7 +527,7 @@ export function createScheduler({
     const { id } = confirmed(proof);
     requireValue(!authorizing.has(id), "正在核验授权，请稍后再试");
     stop(id);
-    links.release(id);
+    links.reset(id);
     db.prepare("DELETE FROM batch_receipts WHERE id=?").run(id);
     db.prepare("DELETE FROM roles WHERE id=?").run(id);
     reviews.remove(id);
@@ -957,12 +961,23 @@ export function createScheduler({
   function tick() {
     if (closed) return;
     const day = gameDay(now());
-    db.prepare("DELETE FROM spend WHERE day<?").run(day);
-    db.prepare("DELETE FROM runs WHERE start<?").run(now() - 14 * 86400000);
-    db.prepare("DELETE FROM batch_receipts WHERE day<?").run(day);
-    for (const account of db
-      .prepare("SELECT id,plan,needsSync FROM roles ORDER BY rowid")
-      .all()) {
+    let accounts;
+    try {
+      links.flushFailures();
+      db.prepare("DELETE FROM spend WHERE day<?").run(day);
+      db.prepare("DELETE FROM runs WHERE start<?").run(now() - 14 * 86400000);
+      db.prepare("DELETE FROM batch_receipts WHERE day<?").run(day);
+      accounts = db
+        .prepare("SELECT id,plan,needsSync FROM roles ORDER BY rowid")
+        .all();
+    } catch (error) {
+      // SQLITE_BUSY before dispatch. The next tick can safely repeat this
+      // maintenance without retrying game commands or consuming task slots.
+      if (!databaseBusy(error)) throw error;
+      console.warn("托管数据库暂忙，已推迟本轮调度");
+      return;
+    }
+    for (const account of accounts) {
       const { id } = account;
       if (jobs.has(id)) continue;
       const plan = JSON.parse(account.plan);

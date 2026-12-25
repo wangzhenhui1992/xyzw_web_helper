@@ -5,6 +5,53 @@ import { computed, ref } from "vue";
 import * as tokenImport from "../src/utils/tokenImport.js";
 import { loadModule } from "./helpers/loadModule.js";
 
+test("扫码登录编号可跨区服共用，区服角色身份取自选服列表", () => {
+  const login = { roleToken: "synthetic-role-token", roleId: 71001 };
+  for (const role of [
+    { roleId: 201, serverId: 1027 },
+    { roleId: "202", serverId: "1001027" },
+  ]) {
+    assert.equal(tokenImport.validQrCredentials(login, role), true);
+    assert.equal(
+      tokenImport.validQrCredentials(
+        { ...login, serverId: Number(role.serverId) },
+        role,
+      ),
+      true,
+    );
+  }
+});
+
+test("扫码导入拒绝不同区服、错误的直接凭据和畸形编号", () => {
+  const role = { roleId: 201, serverId: 1001027 };
+  const valid = (data) => tokenImport.validQrCredentials(data, role);
+  const login = { roleToken: "synthetic-role-token", roleId: 71001 };
+  assert.equal(valid({ ...login, serverId: 1027 }), false);
+  for (const key of ["token", "gameToken"]) {
+    const direct = { [key]: "synthetic-direct-token" };
+    assert.equal(valid(direct), true);
+    assert.equal(valid({ ...direct, roleId: "201" }), true);
+    assert.equal(valid({ ...direct, roleId: 71001 }), false);
+    assert.equal(valid({ ...direct, ...login }), false);
+  }
+  for (const id of [
+    0,
+    -1,
+    "01",
+    [201],
+    true,
+    1.1,
+    Number.MAX_SAFE_INTEGER + 1,
+  ]) {
+    assert.equal(valid({ ...login, roleId: id }), false);
+    assert.equal(tokenImport.validQrRole({ ...role, roleId: id }), false);
+    assert.equal(tokenImport.validQrRole({ ...role, serverId: id }), false);
+  }
+  for (const roleToken of [" ", 1, null, [], {}])
+    assert.equal(valid({ roleToken, roleId: 71001 }), false);
+  assert.equal(valid({ ...login, serverId: [role.serverId] }), false);
+});
+
 test("微信扫码和抖音版的两种扫码都保留 BIN 刷新能力，手动升级只延长存储", () => {
   for (const method of ["wxQrcode", "dyWxQrcode", "dyQrcode"]) {
     assert.equal(tokenImport.isQrMethod(method), true);

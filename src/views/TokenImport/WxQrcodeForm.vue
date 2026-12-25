@@ -232,7 +232,11 @@ import { g_utils } from "@/utils/bonProtocol";
 import { ScanError, scanGame } from "@/utils/qrLogin";
 import { getServerList, getTokenId, transformToken } from "@/utils/token";
 
-import { isQrMethod } from "@/utils/tokenImport";
+import {
+  isQrMethod,
+  validQrCredentials,
+  validQrRole,
+} from "@/utils/tokenImport";
 // TokenImport keys the component by channel. All scan data is local to that instance.
 const { method = "wxQrcode" } = defineProps<{ method?: ScanMethod }>();
 const emit = defineEmits(["cancel", "ok", "staged", "saving"]);
@@ -389,13 +393,7 @@ const addSelectedRole = async (roleInfo: any) => {
 
     const roleToken = await transformToken(newBinBuffer);
     if (scan.signal.aborted || !session.value) return;
-    const credentials = JSON.parse(roleToken);
-    const gameToken = credentials?.token || credentials?.gameToken;
-    if (
-      typeof gameToken !== "string" ||
-      !gameToken.trim() ||
-      (credentials.roleId != null && !sameRole(credentials.roleId))
-    ) {
+    if (!validQrCredentials(JSON.parse(roleToken), roleInfo)) {
       return message.error("游戏未确认所选角色，请重新扫码");
     }
     if (!useComb) stageBin(tokenId, newBinBuffer);
@@ -494,12 +492,7 @@ async function generateQRCode() {
     const bin = g_utils.encode(payload, "lx");
     const list = JSON.parse(await getServerList(bin));
     signal.throwIfAborted();
-    const roles = Object.values(list ?? {}).filter(
-      (role: any) =>
-        /^[1-9]\d*$/.test(String(role?.roleId)) &&
-        /^[1-9]\d*$/.test(String(role?.serverId)) &&
-        Number.isSafeInteger(Number(role.serverId)),
-    );
+    const roles = Object.values(list ?? {}).filter(validQrRole);
     if (!roles.length)
       throw new ScanError("该登录渠道未返回可用角色，请核对账号和区服");
     serverListData.value = roles.sort((a: any, b: any) => b.power - a.power);
