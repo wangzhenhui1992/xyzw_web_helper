@@ -87,11 +87,12 @@ export function connect(token, Socket = WebSocket, signal) {
     const abort = () => close("已取消连接");
     signal?.addEventListener("abort", abort, { once: true });
     const timer = setTimeout(() => close("游戏连接握手超时"), 15000);
-    function close(reason = "游戏连接已断开") {
+    function close(reason = "游戏连接已断开", code) {
       if (closed) return;
       closed = true;
       signal?.removeEventListener("abort", abort);
       const error = new ConnectionError(reason);
+      if (code === 200400) error.gameCode = code;
       ended.resolve(error);
       clearTimeout(timer);
       clearInterval(heartbeat);
@@ -167,7 +168,7 @@ export function connect(token, Socket = WebSocket, signal) {
         if (Number.isInteger(packet.seq) && packet.seq >= 0) ack = packet.seq;
         const code = Number(packet.code ?? 0);
         if (packet.cmd === "_sys/error" || packet.cmd === "_sys/fatal") {
-          close(gameRejection(code, packet.error));
+          close(gameRejection(code, packet.error), code);
           return;
         }
         if (!pending || String(packet.resp) !== String(pending.id)) return;

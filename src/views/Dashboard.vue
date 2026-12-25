@@ -43,6 +43,15 @@
     <div v-if="unreachable" class="server-warning warn">
       托管服务连接异常，当前为上次同步结果。请检查服务后再试。
     </div>
+    <p
+      v-else-if="cooldownUntil > now"
+      class="server-warning info"
+      role="status"
+    >
+      游戏请求过快，后台已暂停任务。预计
+      {{ gameDay(cooldownUntil) === day ? "" : "明天 "
+      }}{{ gameTime(cooldownUntil).slice(11, 19) }} 后自动恢复，无需重复提交。
+    </p>
     <p v-if="manualPending" class="server-warning info" role="status">
       正在本页执行，请保持页面打开。离开会中断尚未完成的本机任务。
     </p>
@@ -1161,12 +1170,15 @@ import {
   dailyBottleNotice,
   extraOptIns,
   extras,
+  gameDay,
+  gameTime,
   goals,
 } from "@/tasks/plan";
 const {
   rows,
   runs,
   batches,
+  cooldownUntil,
   day,
   now,
   unreachable,

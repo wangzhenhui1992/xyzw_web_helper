@@ -147,7 +147,7 @@ export function taskReview(
       const note = !throttled
         ? run.note
         : run.kind === "auto"
-          ? "本轮限流（200400），冷却 5 分钟后仅续做时段内未开始的项目"
+          ? "本轮限流（200400），冷却 5～6 分钟后仅续做时段内未开始的项目"
           : "本轮限流（200400），请稍后同步进度再补做";
       issues[mode] = { at: run.start, status: run.status, note, throttled };
     } else if (run.status === "done" && !run.results?.[mode])

@@ -1,49 +1,28 @@
 import { loadPeriodicTaskConfig } from "../utils/periodicTaskConfig.js";
+import { readManifest } from "./marketConfig.js";
 import { TaskError } from "./run.js";
 
-// The /data feed omits costs. Trust the checked supplementary tables only for
-// the audited Android bundle, and keep using the server's real-time progress.
+export { marketConfig } from "./marketConfig.js";
+
+// The public /data feed omits the cost tables. Only supplement the two
+// audited Android versions. Black market quotes have their own freshness check.
 let cached;
 async function load() {
-  const raw = await loadPeriodicTaskConfig();
-  let versions, battleVersion;
-  try {
-    const res = await fetch(
-      "https://xxz-xyzw.hortorgames.com/login/manifest?platform=hortor&version=0.36.0-android",
-      { signal: AbortSignal.timeout(10000) },
-    );
-    if (res.ok) {
-      const { body } = await res.json();
-      versions = JSON.parse(body.bundleVers);
-      battleVersion = body.battleVersion;
-    }
-  } catch {
-    /* An unavailable manifest disables cost-sensitive actions. */
-  }
+  const raw = { ...(await loadPeriodicTaskConfig()) };
+  for (const key of [
+    "blackMarketOrder",
+    "GoodsConf",
+    "genieConf",
+    "BossLoopConfig",
+    "LegionBossCostConf",
+    "CoinGetConf",
+    "genieSweepConf",
+  ])
+    delete raw[key];
+  const { config, battleVersion } = await readManifest().catch(() => ({}));
   const extra =
-    versions?.config === "71fa9"
+    config === "71fa9" || config === "94cad"
       ? {
-          // Audited StoreConf 1, single-item prices in gold bricks. Refresh
-          // costs are separate and never authorize a purchase.
-          blackMarketOrder: Array.from({ length: 16 }, (_, i) => i + 1),
-          GoodsConf: Object.fromEntries(
-            [
-              400, 375, 625, 300, 200, 2500, 400, 300, 200, 1000, 1000, 2500,
-              300, 1600, 500, 800,
-            ].map((price, i) => [
-              i + 1,
-              {
-                id: i + 1,
-                price,
-                coin: 3,
-                costItemID: 0,
-                limit: 1,
-                ...(i === 0 && {
-                  merchandise: [{ type: 3, itemId: 2002, value: 2 }],
-                }),
-              },
-            ]),
-          ),
           genieConf: Object.fromEntries(
             [1, 2, 3, 4, 5].map((id) => [
               id,
@@ -65,10 +44,14 @@ async function load() {
             2: { diamondSpend: 0 },
             3: { diamondSpend: 0 },
           },
-          genieSweepConf: { 1: { price: 0 }, 2: { price: 0 }, 3: { price: 0 } },
+          genieSweepConf: {
+            1: { paymentType: 0, price: 0 },
+            2: { paymentType: 0, price: 0 },
+            3: { paymentType: 0, price: 0 },
+          },
         }
       : {};
-  return { raw: { ...raw, ...extra }, battleVersion };
+  return { raw: Object.assign(raw, extra), battleVersion };
 }
 export function gameConfig() {
   if (!cached || Date.now() > cached.expires) {

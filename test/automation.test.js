@@ -107,6 +107,7 @@ function fixture() {
       session,
       plan: defaults(),
       config: raw,
+      loadMarket: async () => raw,
       now: () => morning,
       sleep,
       ...opts,
@@ -227,7 +228,7 @@ async function idle(scheduler) {
   }
   assert.fail("queue did not drain");
 }
-function backend(t) {
+function backend(t, random = Math.random) {
   const dir = mkdtempSync(join(tmpdir(), "xyzw-test-"));
   const path = join(dir, "state.sqlite");
   const f = fixture();
@@ -236,6 +237,8 @@ function backend(t) {
     key: Buffer.alloc(32, 17),
     path,
     sleep,
+    random,
+    loadMarket: async () => f.raw,
     transport: async (token) => {
       assert.equal(token, credentials.token);
       return f.session;
@@ -2021,8 +2024,14 @@ test("已启用角色每个时段只核对到期项，按挂机次数分时领�
   assert.equal(daily.complete[5], -1);
 });
 
-test("限流后暂停五分钟并跨重启续做未开始项，不重复发已尝试的操作", async (t) => {
-  const { service: s, session, count, advance, restart } = backend(t);
+test("限流后暂停至少五分钟并跨重启续做未开始项，不重复发已尝试的操作", async (t) => {
+  const {
+    service: s,
+    session,
+    count,
+    advance,
+    restart,
+  } = backend(t, () => 0.999999);
   const old = session.send;
   session.send = async (cmd, data) => {
     const ret = await old(cmd, data);
@@ -2040,9 +2049,10 @@ test("限流后暂停五分钟并跨重启续做未开始项，不重复发已�
   await idle(s);
   assert.equal(s.status().runs[0].status, "failed");
   assert.equal(count("friend_batch"), 0);
-  assert.equal(s.status().roles[0].upcoming["3"], morning + 300000);
+  assert.equal(s.status().roles[0].upcoming["3"], morning + 360000);
   const next = restart();
-  advance(299999);
+  assert.equal(next.status().cooldownUntil, morning + 360000);
+  advance(359999);
   next.tick();
   await idle(next);
   assert.equal(next.status().runs.length, 1);
@@ -2329,9 +2339,10 @@ test("托管中途截止保留已打层数，后续到期任务仍可执行", as
     plan: { ...defaults(), tasks: ["tower", "evo-tower-rewards"] },
     slots: [
       // Allow the initial tower refresh, role read and first battle only.
-      { id: "tower", until: morning + 5000 },
+      { id: "tower", until: morning + 8000 },
       { id: "evo-tower-rewards", until: morning + 60000 },
     ],
+    random: () => 0.5,
     now: () => now,
     sleep: async (n) => {
       now += n;
@@ -3011,7 +3022,8 @@ test("普通塔长轮次逐场间隔至少五秒，十场后额外休息，截�
   const outcome = await f.run({
     plan: { ...defaults(), tasks: ["tower"] },
     scheduled: true,
-    slots: [{ id: "tower", until: morning + 58000 }],
+    random: () => 0,
+    slots: [{ id: "tower", until: morning + 61000 }],
     now: () => now,
     sleep: async (ms) => {
       now += ms;
@@ -4277,4 +4289,248 @@ test("已发未明的免费单抽自动读到今日已用后消除异常，未�
   assert.equal(review.issues.gacha, undefined);
   assert.equal(roles[0].reviewAt, undefined);
   assert.ok(calls.every((c) => c.cmd === "role_getroleinfo"));
+});
+
+test("托管业务调用每次重新抽取间隔，跨角色也保留上次发送时间", async () => {
+  const f = fixture();
+  const pacing = {};
+  let at = morning;
+  let index = 0;
+  const gaps = [];
+  const options = {
+    hosted: true,
+    pacing,
+    mode: "sync",
+    random: () => [0, 0.999999, 0.5][index++],
+    now: () => at,
+    sleep: async (ms) => {
+      gaps.push(ms);
+      at += ms;
+    },
+  };
+  for (let i = 0; i < 4; i++) {
+    f.role.roleId++;
+    await f.run(options);
+  }
+  assert.deepEqual(gaps, [1800, 3200, 2500]);
+});
+
+test("限流后同工作台其余角色留在队列，冷却可查看、可取消、到期续做", async (t) => {
+  const f = fixture();
+  let at = morning;
+  const attempts = [];
+  const s = createScheduler({
+    path: ":memory:",
+    key: Buffer.alloc(32, 3),
+    now: () => at,
+    random: () => 0.5,
+    sleep: async (ms) => {
+      at += ms;
+    },
+    configuration: async () => ({ raw: f.raw }),
+    transport: async (token) => ({
+      close() {},
+      async send(cmd) {
+        const id = Number(token.slice(-1));
+        attempts.push([id, cmd, at]);
+        if (cmd === "system_mysharecallback" && id === 1)
+          throw Object.assign(new Error("busy"), { gameCode: 200400 });
+        return { role: { ...structuredClone(f.role), roleId: id } };
+      },
+    }),
+  });
+  t.after(() => s.close());
+  for (const id of ["1", "2", "3"]) {
+    await s.authorize({ ...credentials, id, token: `test-token-${id}` });
+    s.configure(currentRole(s, id), { ...defaults(), tasks: ["2"] });
+  }
+  attempts.length = 0;
+  s.enqueueBatch({
+    roles: ["1", "2", "3"].map((id) => currentRole(s, id)),
+    mode: "2",
+  });
+  await setImmediate();
+  const until = at + 330000;
+  assert.equal(s.status().cooldownUntil, until);
+  assert.ok(attempts.every(([id]) => id === 1));
+  assert.equal(s.status().runs.filter((r) => r.status === "queued").length, 2);
+  s.stop("3");
+  at = until - 1;
+  s.tick();
+  await setImmediate();
+  assert.ok(attempts.every(([id]) => id === 1));
+  at = until;
+  s.tick();
+  await idle(s);
+  assert.equal(s.status().cooldownUntil, undefined);
+  assert.deepEqual(
+    attempts
+      .filter(([, cmd]) => cmd === "system_mysharecallback")
+      .map(([id]) => id),
+    [1, 2],
+  );
+  assert.equal(s.status().runs.find((r) => r.id === "3").status, "stopped");
+});
+
+test("购买前独立刷新当期价格，不沿用日常快照，失败不占消费额度", async () => {
+  const f = marketFixture();
+  f.shelf.goodsList = Object.fromEntries(
+    f.raw.blackMarketOrder.map((id) => [
+      id,
+      { buy_quantity: 0, discount: 0.5 },
+    ]),
+  );
+  const plan = { ...defaults(), tasks: [], spend: ["market"] };
+  let loads = 0;
+  let reserved = 0;
+  const opts = {
+    mode: "12",
+    plan,
+    reserve: () => {
+      reserved++;
+      return true;
+    },
+    loadMarket: async () => {
+      loads++;
+      return {};
+    },
+  };
+  const missing = await f.run(opts);
+  assert.equal(missing.results["12"].status, "blocked");
+  assert.equal(reserved, 0);
+  assert.equal(f.count("store_buy"), 0);
+  const fresh = structuredClone(f.raw);
+  delete f.raw.GoodsConf;
+  delete f.raw.blackMarketOrder;
+  const result = await f.run({
+    ...opts,
+    loadMarket: async () => {
+      loads++;
+      return fresh;
+    },
+  });
+  assert.equal(result.results["12"].status, "completed");
+  assert.match(result.results["12"].note, /200 金砖/);
+  assert.equal(loads, 2);
+  assert.equal(f.count("store_goodslist"), 2);
+  assert.equal(f.count("store_buy"), 1);
+  assert.equal(reserved, 1);
+});
+
+test("查完货架后等待期间取消，不占额度、不发购买", async () => {
+  const f = marketFixture();
+  let stopped = false;
+  const options = {
+    mode: "12",
+    plan: { ...defaults(), tasks: [], spend: ["market"] },
+    sleep: async () => {
+      if (f.count("store_goodslist")) stopped = true;
+    },
+    check: () => {
+      if (stopped) throw new Error("stopped");
+    },
+    reserve: () => assert.fail("reserved after cancel"),
+  };
+  await assert.rejects(f.run(options), /stopped/);
+  assert.equal(f.count("store_buy"), 0);
+});
+
+test("查价后报价过期或工作台收到限流时不提交购买，不占用额度", async () => {
+  for (const limited of [false, true]) {
+    const f = marketFixture();
+    let at = morning;
+    const pacing = {};
+    const run = f.run({
+      mode: "12",
+      plan: { ...defaults(), tasks: [], spend: ["market"] },
+      pacing,
+      now: () => at,
+      sleep: async (ms) => {
+        at += ms;
+        if (f.count("store_goodslist")) {
+          if (limited) pacing.cooldownUntil = at + 300000;
+          else at += 31000;
+        }
+      },
+      reserve: () => assert.fail("unexpected market reservation"),
+    });
+    if (limited) await assert.rejects(run, /游戏限流/);
+    else assert.match((await run).results["12"].note, /报价已过期/);
+    assert.equal(f.count("store_buy"), 0);
+  }
+});
+
+test("等待角色回读使用独立的更长间隔，等待后仍校验游戏日", async () => {
+  for (const [random, gap] of [
+    [0, 2500],
+    [0.999999, 4500],
+  ]) {
+    const f = fixture();
+    f.session.lastRoleAt = morning;
+    let at = morning;
+    const options = {
+      hosted: true,
+      mode: "sync",
+      now: () => at,
+      random: () => random,
+      sleep: async (ms) => {
+        at += ms;
+      },
+    };
+    await f.run(options);
+    assert.equal(at, morning + gap);
+    at = morning;
+    await assert.rejects(
+      f.run({
+        ...options,
+        sleep: async () => {
+          at += 86400000;
+        },
+      }),
+      /游戏日/,
+    );
+    assert.equal(f.count("role_getroleinfo"), 1);
+  }
+});
+
+test("系统限流帧保留限流分类，关闭连接不泄露回执内容", async () => {
+  class Socket {
+    constructor() {
+      queueMicrotask(() => this.onopen());
+    }
+    send() {
+      this.onmessage({
+        data: JSON.stringify({
+          cmd: "_sys/error",
+          code: 200400,
+          error: "private",
+        }),
+      });
+    }
+    close() {}
+  }
+  const socket = await connect("fake", Socket);
+  await assert.rejects(socket.send("role_getroleinfo"), { gameCode: 200400 });
+  const err = await socket.closed;
+  assert.equal(err.gameCode, 200400);
+  assert.doesNotMatch(err.message, /private/);
+});
+
+test("日常附带的积分与活跃奖励等待后已过时段时不再提交", async () => {
+  const f = fixture();
+  f.daily.complete = { 1: -1, 2: 1 };
+  let at = morning;
+  await f.run({
+    scheduled: true,
+    plan: { ...defaults(), tasks: ["2", "points", "weekly-points"] },
+    slots: [{ id: "2", until: morning + 1000 }],
+    now: () => at,
+    sleep: async (ms) => {
+      at += ms;
+    },
+    random: () => 0,
+  });
+  assert.equal(f.count("task_claimdailypoint"), 0);
+  assert.equal(f.count("task_claimdailyreward"), 0);
+  assert.equal(f.count("task_claimweekreward"), 0);
 });

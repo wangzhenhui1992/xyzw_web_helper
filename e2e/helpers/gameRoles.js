@@ -1,4 +1,5 @@
 import { gameDay } from "../../src/tasks/plan.js";
+import { g_utils } from "../../src/utils/bonProtocol.js";
 
 export function fixtureRoles() {
   return [
@@ -58,6 +59,52 @@ export async function seedGameRoles(page, settings = {}) {
   });
   await mockGameConnections(page);
   return records;
+}
+
+export async function answerRoleReads(page) {
+  await page.exposeFunction("testPacketHeader", (bytes) => {
+    const { cmd, seq } = g_utils.parse(Uint8Array.from(bytes), "auto");
+    return { cmd, seq };
+  });
+  await page.evaluate((date) => {
+    const dailyTime = Date.parse(`${date}T00:00:00+08:00`) / 1000;
+    window.readGaps = [];
+    // 走真实的 Pinia 连接和收发队列。每条连接先初始化，再同步进度。
+    window.WebSocket.prototype.send = async function (data) {
+      // A heartbeat can occur between reads. It never consumes a request ID.
+      const { cmd, seq: resp } = await window.testPacketHeader([
+        ...new Uint8Array(data),
+      ]);
+      if (cmd === "_sys/ack") return;
+      if (resp === 1) this.firstRead = performance.now();
+      if (resp === 2) window.readGaps.push(performance.now() - this.firstRead);
+      const roleId = window.__testWebSockets.created + 100;
+      const role = {
+        roleId,
+        levelId: 8001,
+        level: 6000,
+        dailyTask: {
+          dailyTime,
+          weekTime: dailyTime,
+          complete: { 1: 1 },
+          dailyPoint: 0,
+          weekPoint: 0,
+          dailyReward: {},
+          weekReward: {},
+        },
+        statistics: {},
+        legionId: 0,
+      };
+      this.onmessage({
+        data: JSON.stringify({
+          cmd: "role_getroleinforesp",
+          resp,
+          seq: resp,
+          body: { role },
+        }),
+      });
+    };
+  }, gameDay(Date.now()));
 }
 
 export async function mockGameConnections(page) {

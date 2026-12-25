@@ -10,7 +10,14 @@ export function databaseBusy(error) {
 }
 
 // The scheduler owns the clock. A retry never sleeps in the serial task queue.
-export function createConnections({ db, now, dial, renewals, onVerified }) {
+export function createConnections({
+  db,
+  now,
+  dial,
+  renewals,
+  onVerified,
+  onThrottle,
+}) {
   db.exec(`CREATE TABLE IF NOT EXISTS reconnect(
     id TEXT PRIMARY KEY REFERENCES roles(id) ON DELETE CASCADE,
     failures INTEGER NOT NULL, retryAt INTEGER NOT NULL, reason TEXT)`);
@@ -52,6 +59,7 @@ export function createConnections({ db, now, dial, renewals, onVerified }) {
 
   function lost(id, link, error) {
     if (links.get(id) !== link) return;
+    onThrottle?.(error);
     const failures = link.attempt;
     let reason = link.session ? "游戏连接已断开" : "未能建立游戏连接";
     if (error instanceof ConnectionError) reason = error.message;
@@ -60,7 +68,14 @@ export function createConnections({ db, now, dial, renewals, onVerified }) {
     const delay = link.renewing ? 5 * 60000 : retryDelay;
     const failure = {
       failures,
-      retryAt: now() + (failures >= retryLimit ? cooldown : delay),
+      retryAt: Math.max(
+        now() + (failures >= retryLimit ? cooldown : delay),
+        link.renewing &&
+          error instanceof ConnectionError &&
+          Number.isSafeInteger(error.retryAt)
+          ? error.retryAt
+          : 0,
+      ),
       reason,
     };
     release(id);

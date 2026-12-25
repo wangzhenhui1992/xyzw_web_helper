@@ -32,6 +32,7 @@ import {
 import { runEvoTower } from "./evoTower.js";
 import { clubBossProgress, collectBottles, runFreeDaily } from "./freeDaily.js";
 import { genieReview, verifyGenie } from "./genieChallenge.js";
+import { marketConfig } from "./marketConfig.js";
 import { runMoreEvents } from "./moreEvents.js";
 import {
   allowed,
@@ -207,6 +208,9 @@ export async function runPlan({
   previous,
   roleId,
   config: raw,
+  loadMarket = marketConfig,
+  pacing = {},
+  random = Math.random,
   check = () => {},
   report = () => {},
   reserve = () => false,
@@ -228,7 +232,7 @@ export async function runPlan({
   let opening;
   let serverDay;
   let lastRead = session.lastRoleAt ?? -Infinity;
-  let lastSent = -Infinity;
+  const interval = (min, max) => min + Math.floor(random() * (max - min + 1));
   let lastTowerStart = -Infinity;
   let towerStarts = 0;
   const results = {};
@@ -291,23 +295,38 @@ export async function runPlan({
   };
   async function send(cmd, params = {}, guard) {
     const towerStart = cmd === "fight_starttower";
-    // Include time spent waiting for the previous result or another role.
-    const pace = towerStarts % 10 === 0 ? 10000 : 5000;
-    const delay = Math.max(
-      towerStart ? lastTowerStart + pace - now() : 0,
-      lastSent + (selected ? 1050 : 550) - now(),
-      cmd === "role_getroleinfo"
-        ? lastRead + (selected ? 1700 : 1100) - now()
-        : 0,
-    );
+    // The serial scheduler shares the most recent send across roles and
+    // batches. Allow time already spent waiting for replies to count.
+    let earliest =
+      pacing.lastSent == null
+        ? -Infinity
+        : pacing.lastSent +
+          (hosted ? interval(1800, 3200) : interval(1200, 2200));
+    if (cmd === "role_getroleinfo" && Number.isFinite(lastRead))
+      earliest = Math.max(
+        earliest,
+        lastRead + (hosted ? interval(2500, 4500) : interval(1800, 3000)),
+      );
+    if (towerStart && towerStarts)
+      earliest = Math.max(
+        earliest,
+        lastTowerStart +
+          (towerStarts % 10 === 0
+            ? interval(10000, 15000)
+            : interval(5000, 8000)),
+      );
+    const delay = earliest - now();
     if (delay > 0) await sleep(delay);
     assertLive();
+    if (pacing.cooldownUntil > now())
+      throw new TaskError("游戏限流，已暂停后续请求");
     if (cmd !== "role_getroleinfo" && view?.locks[currentTask])
       throw new StepDeferred(view.locks[currentTask]);
     if (cmd !== "role_getroleinfo" && selected?.get(currentTask) <= now())
       throw new StepDeferred("本轮任务时段已结束");
     guard?.();
-    lastSent = now();
+    const lastSent = now();
+    pacing.lastSent = lastSent;
     if (towerStart) {
       lastTowerStart = lastSent;
       towerStarts++;
@@ -622,11 +641,18 @@ export async function runPlan({
       );
     }
     if (condition === 12) {
+      // The per-role shelf normally has only discounts and purchase counts.
+      // The calendar cache is not a source of current prices.
+      const catalog = await loadMarket();
+      assertLive();
+      const quotedAt = now();
       const shelf = await send("store_goodslist", { storeId: 1 });
-      const offer = catalogOffer(shelf, raw, role);
+      const offer = catalogOffer(shelf, catalog, role);
       if (offer.reason) return result(id, "blocked", offer.reason);
       const balance = role.diamond;
       await send("store_buy", { goodsId: offer.id }, () => {
+        if (now() < quotedAt || now() - quotedAt > 30000)
+          throw new StepSkipped("黑市报价已过期，未购买");
         if (!reserve(started, "market", 1, 1))
           throw new StepSkipped("今日黑市购买已尝试，不重复购买");
       });
@@ -731,6 +757,12 @@ export async function runPlan({
   const attempted = new Set();
   let dailyClaimed = 0;
   let weeklyClaimed = 0;
+  // A reward can be implicit in a daily task and have no slot of its own.
+  // Re-evaluate the same eligibility after pacing, before sending the claim.
+  function claimWindow(reward, goal) {
+    if (!active(reward) && !(goal && active(goal)))
+      throw new StepSkipped("领取时段已结束，未提交");
+  }
   async function collectProgress() {
     for (const task of view.states) {
       const id = String(task.condition);
@@ -745,7 +777,9 @@ export async function runPlan({
       attempted.add(key);
       await step(key, async () => {
         if (active("points")) onStart("points");
-        await send("task_claimdailypoint", { taskId: task.id });
+        await send("task_claimdailypoint", { taskId: task.id }, () =>
+          claimWindow("points", id),
+        );
         await read();
         const ok = state(task.condition).status === "claimed";
         result(
@@ -762,7 +796,9 @@ export async function runPlan({
           if (ids.some((id) => attempted.has(`day-${id}`)))
             return result("points", "deferred", "日奖励标记变化，请重新同步");
           for (const id of ids) attempted.add(`day-${id}`);
-          await send("task_claimdailyreward", { rewardId: 0 });
+          await send("task_claimdailyreward", { rewardId: 0 }, () =>
+            claimWindow("points"),
+          );
           await read();
           if (
             !ids.every((id) =>
@@ -794,7 +830,9 @@ export async function runPlan({
                 "周奖励标记变化，请重新同步",
               );
             attempted.add(key);
-            await send("task_claimweekreward", { rewardId });
+            await send("task_claimweekreward", { rewardId }, () =>
+              claimWindow("weekly-points"),
+            );
             await read();
             if (
               stamp !== role.dailyTask.weekTime ||
@@ -1116,7 +1154,12 @@ export async function runPlan({
           return result(id, "skipped", "尚未解锁或缺少次数");
         for (let i = 0; i < 3 && count() < 3; i++) {
           const n = count();
-          if (raw.genieSweepConf?.[n + 1]?.price !== 0) break;
+          const ticket = raw.genieSweepConf?.[n + 1];
+          if (
+            ticket?.price !== 0 ||
+            (ticket.paymentType !== undefined && ticket.paymentType !== 0)
+          )
+            break;
           await send("genie_buysweep");
           await read();
           if (!(count() > n)) break;

@@ -96,6 +96,8 @@ export function createScheduler({
   transport = connect,
   exchange,
   configuration = gameConfig,
+  loadMarket,
+  random = Math.random,
   now = Date.now,
   sleep,
 }) {
@@ -111,6 +113,7 @@ export function createScheduler({
  CREATE TABLE IF NOT EXISTS role_levels(
  id TEXT PRIMARY KEY REFERENCES roles(id) ON DELETE CASCADE, levels TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS spend(gameId TEXT,day TEXT,kind TEXT,used INTEGER,PRIMARY KEY(gameId,day,kind));
+ CREATE TABLE IF NOT EXISTS task_cooldown(id INTEGER PRIMARY KEY CHECK(id=1), until INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS runs(
  n INTEGER PRIMARY KEY,id TEXT REFERENCES roles(id) ON DELETE CASCADE, day TEXT, mode TEXT,kind TEXT,
  start INTEGER, end INTEGER,status TEXT, note TEXT, results TEXT);
@@ -144,6 +147,31 @@ export function createScheduler({
   const battles = createBattleChecks(db, now);
   const reviews = createProgressReviews(db, now);
   const renewals = createRenewals({ db, key, now, exchange });
+  // One durable pause for this workspace. Neither queued jobs nor the 15 s
+  // scheduler tick should keep extending it after the original rejection.
+  const pacing = {
+    cooldownUntil:
+      db.prepare("SELECT until FROM task_cooldown WHERE id=1").get()?.until ??
+      0,
+  };
+  const cooling = () => now() < pacing.cooldownUntil;
+  let pendingCooldown = false;
+  function saveCooldown() {
+    db.prepare(
+      "INSERT OR REPLACE INTO task_cooldown(id,until) VALUES(1,?)",
+    ).run(pacing.cooldownUntil);
+    pendingCooldown = false;
+  }
+  function onThrottle(error) {
+    if (closed || error?.gameCode !== 200400 || cooling()) return;
+    pacing.cooldownUntil = now() + 300000 + Math.floor(random() * 60001);
+    try {
+      saveCooldown();
+    } catch (e) {
+      if (!databaseBusy(e)) throw e;
+      pendingCooldown = true;
+    }
+  }
   const dial = (account, signal, candidate) =>
     transport(
       candidate ?? open(key, `${account.id}:${account.gameId}`, account.secret),
@@ -163,6 +191,7 @@ export function createScheduler({
     now,
     dial,
     renewals,
+    onThrottle,
     onVerified(account, role, current) {
       remember(account.id, role);
       return fillTower(account, role, current);
@@ -175,7 +204,12 @@ export function createScheduler({
       : undefined;
   }
   function scheduleFor(account, plan) {
-    return timetable.select(account.id, plan, dreamUntil(account));
+    return timetable.select(
+      account.id,
+      plan,
+      dreamUntil(account),
+      pacing.cooldownUntil,
+    );
   }
   const confirmedGift = db.prepare(`SELECT 1 FROM runs WHERE id=? AND day=?
     AND json_extract(results,?) IN ('completed','checked') LIMIT 1`);
@@ -335,6 +369,7 @@ export function createScheduler({
         );
     }
     requireValue(!inUse(id), "请断开前台游戏连接，等待接管保护结束");
+    requireValue(!cooling(), "游戏限流中，请在今日进度查看恢复时间");
     const epoch = suspension;
     authorizing.add(id);
     links.release(id);
@@ -381,6 +416,9 @@ export function createScheduler({
         session = null;
       }
       return gameId;
+    } catch (error) {
+      onThrottle(error);
+      throw error;
     } finally {
       session?.close();
       authorizing.delete(id);
@@ -745,6 +783,7 @@ export function createScheduler({
       ).run(n);
       const { raw, battleVersion } = await configuration();
       check();
+      requireValue(!cooling(), "游戏限流，后台稍后自动恢复");
       if (account.revision !== job.revision || revision(id) !== job.revision)
         throw new PlanConflict(changed);
       const saved = JSON.parse(account.plan);
@@ -817,6 +856,9 @@ export function createScheduler({
         },
         plan,
         config: raw,
+        loadMarket,
+        pacing,
+        random,
         roleId: account.gameId,
         sleep,
         check,
@@ -855,6 +897,7 @@ export function createScheduler({
       finish(job, status, note);
     } catch (e) {
       if (closed) return;
+      onThrottle(e);
       if (
         !job.cancelled &&
         !job.persistent &&
@@ -878,7 +921,7 @@ export function createScheduler({
     if (active) return;
     active = true;
     try {
-      while (jobs.size) {
+      while (jobs.size && !cooling()) {
         const job = jobs.values().next().value;
         job.paused = Promise.withResolvers();
         job.done ??= perform(job);
@@ -894,6 +937,7 @@ export function createScheduler({
     return wantsConnection(schedule) && !inUse(id) && !authorizing.has(id);
   }
   function scheduleDue({ id, plan, needsSync }) {
+    if (cooling()) return;
     const schedule = JSON.parse(plan);
     if (
       jobs.has(id) ||
@@ -943,7 +987,7 @@ export function createScheduler({
   }
   // Limit concurrent handshakes, not the number of accounts served in one tick.
   function fillConnections() {
-    if (closed) return;
+    if (closed || cooling()) return;
     while (toConnect.size && links.hasCapacity()) {
       const id = toConnect.values().next().value;
       toConnect.delete(id);
@@ -963,7 +1007,9 @@ export function createScheduler({
     const day = gameDay(now());
     let accounts;
     try {
+      if (pendingCooldown) saveCooldown();
       links.flushFailures();
+      if (cooling()) return;
       db.prepare("DELETE FROM spend WHERE day<?").run(day);
       db.prepare("DELETE FROM runs WHERE start<?").run(now() - 14 * 86400000);
       db.prepare("DELETE FROM batch_receipts WHERE day<?").run(day);
@@ -977,6 +1023,7 @@ export function createScheduler({
       console.warn("托管数据库暂忙，已推迟本轮调度");
       return;
     }
+    if (jobs.size) void drain();
     for (const account of accounts) {
       const { id } = account;
       if (jobs.has(id)) continue;
@@ -1039,7 +1086,11 @@ export function createScheduler({
           needsSync,
           pendingChecks,
           ...(review && {
-            reviewAt: Math.max(review.at, state.retryAt ?? 0),
+            reviewAt: Math.max(
+              review.at,
+              state.retryAt ?? 0,
+              cooling() ? pacing.cooldownUntil : 0,
+            ),
             reviewTasks: review.tasks,
           }),
           heldUntil: held ? lease.until : undefined,
@@ -1072,7 +1123,13 @@ export function createScheduler({
       .prepare("SELECT * FROM runs WHERE day=? ORDER BY n DESC")
       .all(day)
       .map((r) => ({ ...r, results: JSON.parse(r.results) }));
-    return { day, roles, runs, batches: batches(day) };
+    return {
+      day,
+      roles,
+      runs,
+      batches: batches(day),
+      ...(cooling() && { cooldownUntil: pacing.cooldownUntil }),
+    };
   }
   const workspace = createWorkspace(db, key);
   function roleSummaries() {

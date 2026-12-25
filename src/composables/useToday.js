@@ -330,6 +330,8 @@ export function useToday() {
       message.warning("执行记录保存失败");
     }
   }
+  const localPacing = {};
+  let localQueue = Promise.resolve();
   async function manual(row, mode) {
     const id = row.id;
     const token = store.gameTokens.find((t) => t.id === id);
@@ -383,6 +385,7 @@ export function useToday() {
       await runWithDailyTaskLock(id, () =>
         runPlan({
           roleId: token.roleId,
+          pacing: localPacing,
           // An explicit, confirmed local action never changes scheduled permissions.
           plan: ["camp-attack", "apex-guess"].includes(mode)
             ? { ...defaults(), tasks: [mode] }
@@ -414,6 +417,9 @@ export function useToday() {
       );
       Object.assign(log, runSummary(mode, log.results));
     } catch (e) {
+      if (e.gameCode === 200400)
+        localPacing.cooldownUntil =
+          Date.now() + 300000 + Math.floor(Math.random() * 60001);
       log.status = pending.value.has(id) ? "failed" : "stopped";
       log.note = taskFailure(e);
       if (!disposed) message.error(`${row.name} · ${log.note}`);
@@ -543,10 +549,22 @@ export function useToday() {
         for (const id of ids) pending.value.delete(id);
       }
     }
+    let warned = false;
     for (const row of localRows) {
       try {
-        if (disposed || !pending.value.has(row.id)) continue;
-        await manual(row, mode);
+        // Separate clicks on different roles share the same page queue.
+        const action = localQueue.then(() => {
+          if (disposed || !pending.value.has(row.id)) return;
+          if (localPacing.cooldownUntil > Date.now()) {
+            if (!warned)
+              message.warning("游戏请求过快，本页已暂停后续操作，请稍后再试");
+            warned = true;
+            return;
+          }
+          return manual(row, mode);
+        });
+        localQueue = action.catch(() => {});
+        await action;
       } catch (e) {
         message.error(`${row.name} · ${e.message}`);
       } finally {
@@ -578,6 +596,7 @@ export function useToday() {
     rows,
     runs: computed(() => runs.value.map(reviewRun)),
     batches: computed(() => state.value.batches ?? []),
+    cooldownUntil: computed(() => state.value.cooldownUntil),
     todayContext,
     lastRefresh,
     manualPending,

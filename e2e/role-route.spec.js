@@ -1,7 +1,11 @@
 import { Buffer } from "node:buffer";
 import { expect, test } from "@playwright/test";
-import { gameDay, goals } from "../src/tasks/plan.js";
-import { fixtureRoles, seedGameRoles } from "./helpers/gameRoles.js";
+import { goals } from "../src/tasks/plan.js";
+import {
+  answerRoleReads,
+  fixtureRoles,
+  seedGameRoles,
+} from "./helpers/gameRoles.js";
 
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 
@@ -91,36 +95,7 @@ test("首次同步只读取本次新增角色，跳过重复项，保留未托�
   await page.route("**/login/manifest?*", (route) =>
     route.fulfill({ status: 503 }),
   );
-  await page.evaluate((date) => {
-    const dailyTime = Date.parse(`${date}T00:00:00+08:00`) / 1000;
-    window.WebSocket.prototype.send = function () {
-      const seq = (this.sequence = (this.sequence || 0) + 1);
-      const role = {
-        roleId: 100 + window.__testWebSockets.created,
-        levelId: 8001,
-        level: 6000,
-        legionId: 0,
-        statistics: {},
-        dailyTask: {
-          dailyTime,
-          weekTime: dailyTime,
-          complete: { 1: 1 },
-          dailyPoint: 0,
-          weekPoint: 0,
-          dailyReward: {},
-          weekReward: {},
-        },
-      };
-      this.onmessage({
-        data: JSON.stringify({
-          cmd: "role_getroleinforesp",
-          seq,
-          resp: seq,
-          body: { role },
-        }),
-      });
-    };
-  }, gameDay(Date.now()));
+  await answerRoleReads(page);
   await sync.click();
   await expect
     .poll(() => page.evaluate(() => window.__testWebSockets), {

@@ -6,6 +6,7 @@ import { createScheduler } from "../automation/scheduler.js";
 import { gameDay, goals } from "../src/tasks/plan.js";
 import { g_utils } from "../src/utils/bonProtocol.js";
 import {
+  answerRoleReads,
   fixtureRoles,
   mockGameConnections,
   seedGameRoles,
@@ -633,42 +634,7 @@ test("本机多号同步识别新建的连接，读取成功后逐个释放", as
   await page
     .getByRole("button", { name: "测试主号 招募 —" })
     .waitFor({ state: "attached" });
-  await page.evaluate((date) => {
-    const dailyTime = Date.parse(`${date}T00:00:00+08:00`) / 1000;
-    window.readGaps = [];
-    // 走真实的 Pinia 连接和收发队列。每条连接先初始化，再同步进度。
-    window.WebSocket.prototype.send = function () {
-      this.sequence = (this.sequence || 0) + 1;
-      const resp = this.sequence;
-      if (resp === 1) this.firstRead = performance.now();
-      if (resp === 2) window.readGaps.push(performance.now() - this.firstRead);
-      const roleId = window.__testWebSockets.created + 100;
-      const role = {
-        roleId,
-        levelId: 8001,
-        level: 6000,
-        dailyTask: {
-          dailyTime,
-          weekTime: dailyTime,
-          complete: { 1: 1 },
-          dailyPoint: 0,
-          weekPoint: 0,
-          dailyReward: {},
-          weekReward: {},
-        },
-        statistics: {},
-        legionId: 0,
-      };
-      this.onmessage({
-        data: JSON.stringify({
-          cmd: "role_getroleinforesp",
-          resp,
-          seq: resp,
-          body: { role },
-        }),
-      });
-    };
-  }, gameDay(Date.now()));
+  await answerRoleReads(page);
   await page.getByRole("button", { name: "同步进度" }).click();
   await expect
     .poll(() => page.evaluate(() => window.__testWebSockets), {
@@ -682,7 +648,7 @@ test("本机多号同步识别新建的连接，读取成功后逐个释放", as
   await expect(page.locator(".matrix .points")).toHaveCount(2);
   const gaps = await page.evaluate(() => window.readGaps);
   expect(gaps).toHaveLength(2);
-  expect(Math.min(...gaps)).toBeGreaterThanOrEqual(1000);
+  expect(Math.min(...gaps)).toBeGreaterThanOrEqual(1700);
 });
 
 test("今日进度按角色显示托管在线、重连序号和跨日冷却，不绕过等待补做", async ({
@@ -1037,4 +1003,30 @@ test("今日进度按筛选批量设置托管，续期单独授权、支持多�
   await expect(page.getByText("1 / 1 个角色已关闭自动续期")).toBeVisible();
   expect(calls.at(-1)).toEqual({ id: "role-a", gameId: "101", enabled: false });
   expect(await page.evaluate(() => window.__testWebSockets.created)).toBe(0);
+});
+
+test("工作台限流期间显示跨日自动恢复时间，冷却结束后提示自动消失", async ({
+  page,
+}) => {
+  await seedGameRoles(page);
+  const now = Date.parse("2026-12-21T23:58:00+08:00");
+  await page.clock.setFixedTime(new Date(now));
+  let cooling = true;
+  await page.route("**/api/automation/status", (route) =>
+    route.fulfill({
+      json: {
+        roles: [],
+        runs: [],
+        day: gameDay(now),
+        ...(cooling && { cooldownUntil: now + 321000 }),
+      },
+    }),
+  );
+  await page.goto("/");
+  const notice = page.getByText(/游戏请求过快，后台已暂停任务/);
+  await expect(notice).toContainText("明天 00:03:21");
+  await expect(notice).toContainText("无需重复提交");
+  cooling = false;
+  await page.getByText("刷新状态", { exact: true }).first().click();
+  await expect(notice).toHaveCount(0);
 });

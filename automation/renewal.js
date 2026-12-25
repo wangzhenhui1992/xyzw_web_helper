@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import { setTimeout as wait } from "node:timers/promises";
+import timers from "node:timers/promises";
 import { getIdentity, TaskError } from "../src/tasks/run.js";
 import { g_utils } from "../src/utils/bonProtocol.js";
 import { forwardLogin } from "./login.js";
@@ -7,16 +7,29 @@ import { ConnectionError, expiredLogin } from "./session.js";
 import { open, seal } from "./vault.js";
 
 // Share a single queue across workspaces. The browser's authuser limit is 25/min.
-export function createLoginQueue(post = forwardLogin, interval = 2500) {
+export function createLoginQueue(
+  post = forwardLogin,
+  interval,
+  random = Math.random,
+) {
   let tail = Promise.resolve();
   let next = 0;
+  let retryAt = 0;
+  function throttled() {
+    const error = new ConnectionError("续期请求过快，稍后重试");
+    error.retryAt = retryAt;
+    return error;
+  }
   return (bin, signal) => {
     const task = tail.then(async () => {
       signal.throwIfAborted();
-      if (next > Date.now())
-        await wait(next - Date.now(), undefined, { signal });
+      // Release handshake capacity immediately. Only the scheduler may retry
+      // after checking that the role is still eligible and authorized.
+      if (Date.now() < retryAt) throw throttled();
+      const delay = next - Date.now();
+      if (delay > 0) await timers.setTimeout(delay, undefined, { signal });
       signal.throwIfAborted();
-      next = Date.now() + interval;
+      next = Date.now() + (interval ?? 2500 + Math.floor(random() * 2001));
       const { status, body } = await post(
         {
           target: new URL(
@@ -28,10 +41,12 @@ export function createLoginQueue(post = forwardLogin, interval = 2500) {
         bin,
         signal,
       );
-      if (status !== 200) throw new ConnectionError("续期服务暂时不可用");
-      const packet = g_utils.parse(body);
-      if (packet.code === 200400)
-        throw new ConnectionError("续期请求过快，稍后重试");
+      const packet = status === 200 ? g_utils.parse(body) : null;
+      if (status === 429 || packet?.code === 200400) {
+        retryAt = Date.now() + 300000 + Math.floor(random() * 60001);
+        throw throttled();
+      }
+      if (!packet) throw new ConnectionError("续期服务暂时不可用");
       if (packet.code || packet.error)
         throw new ConnectionError("续期资料已失效，请重新扫码授权");
       return packet.getData();

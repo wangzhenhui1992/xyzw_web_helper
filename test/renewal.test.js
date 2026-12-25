@@ -597,3 +597,24 @@ test("写锁释放后撤销托管会一并取消尚未保存的重连记录", as
   assert.equal(db.prepare("SELECT count(*) n FROM reconnect").get().n, 0);
   assert.equal(f.service().status().roles.length, 0);
 });
+
+test("换证被限流后沿用较晚的队列截止时间，重启不提前重试", async (t) => {
+  const f = await fixture(t);
+  f.enable();
+  await f.tick();
+  const until = f.state().connection.retryAt + 345000;
+  f.block = async () => {
+    throw Object.assign(new ConnectionError("续期请求过快，稍后重试"), {
+      retryAt: until,
+    });
+  };
+  await f.tick(15000);
+  assert.equal(f.state().connection.retryAt, until);
+  f.restart();
+  f.block = null;
+  await f.tick(344999);
+  assert.equal(f.exchanges(), 1);
+  await f.tick(1);
+  assert.equal(f.exchanges(), 2);
+  assert.equal(f.state().connection.state, "online");
+});
