@@ -393,6 +393,7 @@ export function createApp({
           case "status":
             return json(200, {
               ...scheduler.status(),
+              mfa: users.mfaInfo(user.id, digest),
               loginNotice: users.loginNotice(user),
             });
           case "authorize":
@@ -429,7 +430,8 @@ export function createApp({
           case "release":
             return json(200, scheduler.release(id, data.owner, data.uncertain));
           case "hold":
-            scheduler.hold(id, data.owner, data.renew);
+            scheduler.hold(id, data.owner, data.renew, data.game);
+            if (data.game) return json(200, { ok: true, window: true });
             break;
           default:
             return json(404, {});

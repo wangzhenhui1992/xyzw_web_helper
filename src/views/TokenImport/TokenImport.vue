@@ -800,7 +800,6 @@ import {
   SyncCircle,
   TrashBin,
 } from "@vicons/ionicons5";
-import lz4 from "lz4js";
 import { NAlert, NIcon, useDialog, useMessage } from "naive-ui";
 import { computed, h, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
@@ -826,7 +825,7 @@ import {
   getRoleBinFileName,
 } from "@/utils/binFile";
 import { validateBackup } from "@/utils/fullBackup";
-import { prepareMultiGameLaunch } from "@/utils/gameLauncher";
+import { convertBinToLx, prepareMultiGameLaunch } from "@/utils/gameLauncher";
 import {
   pruneTokenSelection,
   selectAllTokenIds,
@@ -838,6 +837,7 @@ import {
   isDouyinMethod,
   isPermanentToken,
   isQrMethod,
+  roleLoginBin,
   usesBinRefresh,
 } from "@/utils/tokenImport";
 import {
@@ -947,7 +947,11 @@ const savedRoles = computed(() =>
   tokenStore.gameTokens.filter((r) => savedIds.value.includes(r.id)),
 );
 function planSummary(role) {
-  const managed = online.managed(role.id);
+  const managed =
+    online.managed(role.id) ??
+    online.backend?.state.value.roles.find(
+      (r) => r.gameId != null && String(r.gameId) === String(role.roleId),
+    );
   if (!databasePage) return "仅本页可用";
   if (online.backend?.unreachable.value) return "托管状态未知，请稍后核对";
   if (!managed)
@@ -1638,17 +1642,14 @@ const copyToken = async (token) => {
 
 const downloadTokenBin = async (token) => {
   try {
-    let sourceBin;
-    if (!isDouyinMethod(token.importMethod) && token.combUser) {
-      sourceBin = generateBinFromCombUser(token.combUser, token.serverId);
-    } else {
-      sourceBin = await getArrayBuffer(token.id);
-      if (!sourceBin && !isDouyinMethod(token.importMethod))
-        sourceBin = await getArrayBuffer(token.name);
-      if (!sourceBin) {
-        throw new Error("该账号未保存 BIN 登录凭据，无法下载");
-      }
-    }
+    let sourceBin = await roleLoginBin(
+      token,
+      getArrayBuffer,
+      generateBinFromCombUser,
+    );
+    if (!sourceBin && !isDouyinMethod(token.importMethod))
+      sourceBin = await getArrayBuffer(token.name);
+    if (!sourceBin) throw new Error("该账号未保存 BIN 登录凭据，无法下载");
 
     const payload = getBinPayload(sourceBin);
     const serverId = token.serverId ?? payload.serverId;
@@ -2078,69 +2079,6 @@ const goToPushingLevels = () => {
   router.push("/admin/PushingLevels");
 };
 
-// ============ BIN 格式转换（来自 convertBin.mjs） ============
-
-function extractKey(bytes) {
-  return (
-    (((bytes[2] >> 6) & 1) << 7) |
-    (((bytes[2] >> 4) & 1) << 6) |
-    (((bytes[2] >> 2) & 1) << 5) |
-    ((bytes[2] & 1) << 4) |
-    (((bytes[3] >> 6) & 1) << 3) |
-    (((bytes[3] >> 4) & 1) << 2) |
-    (((bytes[3] >> 2) & 1) << 1) |
-    (bytes[3] & 1)
-  );
-}
-
-function encodeKey(bytes, r) {
-  bytes[2] =
-    (bytes[2] & 0b10101010) |
-    (((r >> 7) & 1) << 6) |
-    (((r >> 6) & 1) << 4) |
-    (((r >> 5) & 1) << 2) |
-    ((r >> 4) & 1);
-  bytes[3] =
-    (bytes[3] & 0b10101010) |
-    (((r >> 3) & 1) << 6) |
-    (((r >> 2) & 1) << 4) |
-    (((r >> 1) & 1) << 2) |
-    (r & 1);
-}
-
-function xDecrypt(buf) {
-  const e = new Uint8Array(buf);
-  const t = extractKey(e);
-  const out = new Uint8Array(e);
-  for (let n = out.length; --n >= 4;) out[n] ^= t;
-  return out.subarray(4);
-}
-
-function lxEncrypt(plain) {
-  const compressed = lz4.compress(plain);
-  const out = new Uint8Array(compressed.length);
-  out.set(compressed);
-  const r = 2 + ~~(Math.random() * 248);
-  for (let n = Math.min(out.length, 100); --n >= 0;) out[n] ^= r;
-  out[0] = 112; // 'p'
-  out[1] = 108; // 'l'
-  encodeKey(out, r);
-  return out;
-}
-
-function convertBinToLx(buf) {
-  const e = new Uint8Array(buf);
-  // 已经是 lx 格式
-  if (e.length > 4 && e[0] === 112 && e[1] === 108) return e;
-  // x 格式，转换为 lx
-  if (e.length > 4 && e[0] === 112 && e[1] === 120) {
-    const plain = xDecrypt(e);
-    return lxEncrypt(plain);
-  }
-  // 其他格式原样返回
-  return e;
-}
-
 async function openSelectedGames() {
   if (selectedMultiGameTokens.value.length === 0 || isOpeningMultiGame.value)
     return;
@@ -2149,7 +2087,8 @@ async function openSelectedGames() {
   try {
     const { launch, failures } = await prepareMultiGameLaunch({
       tokens: tokensToOpen,
-      getArrayBuffer,
+      getArrayBuffer: (_id, role) =>
+        roleLoginBin(role, getArrayBuffer, generateBinFromCombUser),
       localStorage: launchStorage,
       sessionStorage: launchStorage,
     });
@@ -2178,33 +2117,37 @@ const openGame = async () => {
     return;
   }
   // 读取当前角色的 BIN，仅在本次启动中传给游戏窗口
-  const binData = await getArrayBuffer(token.id);
-  if (!binData) {
-    message.error("未找到该Token的BIN数据");
-    return;
-  }
-  // 转换为 lx 格式供游戏使用
-  const converted = convertBinToLx(binData);
-  const hex = Array.from(converted)
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-  launchStorage.setItem(`bin_data_${token.id}`, hex);
-  launchStorage.setItem("current_bin_id", token.id);
-  let binList = [];
   try {
-    binList = JSON.parse(launchStorage.getItem("bin_file_list") || "[]");
-  } catch (e) {}
-  if (!binList.find((i) => i.id === token.id)) {
-    binList.push({
-      id: token.id,
-      name: token.name || "Token",
-      byteLength: binData.byteLength,
-      size: `${(binData.byteLength / 1024).toFixed(1)} KB`,
-      order: binList.length,
-    });
-    launchStorage.setItem("bin_file_list", JSON.stringify(binList));
+    const binData = await roleLoginBin(
+      token,
+      getArrayBuffer,
+      generateBinFromCombUser,
+    );
+    if (!binData) throw new Error("未找到角色的 BIN 数据，请重新导入");
+    if (token !== tokenStore.selectedToken)
+      throw new Error("角色已变化，请重新选择");
+    const hex = Array.from(convertBinToLx(binData), (b) =>
+      b.toString(16).padStart(2, "0"),
+    ).join("");
+    launchStorage.clear();
+    launchStorage.setItem(`bin_data_${token.id}`, hex);
+    launchStorage.setItem("current_bin_id", token.id);
+    launchStorage.setItem(
+      "bin_file_list",
+      JSON.stringify([
+        {
+          id: token.id,
+          name: token.name || "Token",
+          byteLength: binData.byteLength,
+          size: `${(binData.byteLength / 1024).toFixed(1)} KB`,
+          order: 0,
+        },
+      ]),
+    );
+    await router.push("/game");
+  } catch (error) {
+    message.error(error.message || "打开游戏失败，请检查角色登录资料");
   }
-  router.push("/game");
 };
 
 // URL参数处理函数

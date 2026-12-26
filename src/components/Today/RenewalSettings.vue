@@ -80,7 +80,7 @@ import { appStorage } from "@/persistence/store";
 import { useTokenStore } from "@/stores/tokenStore";
 import { account, api, session } from "@/tasks/api";
 import { gameTime } from "@/tasks/plan";
-import { isDouyinMethod } from "@/utils/tokenImport";
+import { isDouyinMethod, roleLoginBin, validQrRole } from "@/utils/tokenImport";
 import { generateBinFromCombUser } from "@/utils/wechatForceLogout";
 
 const props = defineProps({ ids: { type: Array, required: true } });
@@ -105,8 +105,10 @@ function source(role) {
     (t.roleId != null && String(t.roleId) !== String(role.gameId))
   )
     return;
-  if (t.combUser && !isDouyinMethod(t.importMethod) && Number(t.serverId) > 0)
-    return () => abToBase64(generateBinFromCombUser(t.combUser, t.serverId));
+  if (t.combUser && !isDouyinMethod(t.importMethod)) {
+    if (!validQrRole(t)) return;
+    return () => abToBase64(roleLoginBin(t, null, generateBinFromCombUser));
+  }
   const raw = appStorage.getItem(`bin:${role.id}`);
   if (!raw) return;
   return () => {

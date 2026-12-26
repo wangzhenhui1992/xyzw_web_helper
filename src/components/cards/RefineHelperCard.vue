@@ -14,7 +14,11 @@
       <div class="refine-container">
         <!-- 工具栏 -->
         <div class="toolbar">
-          <n-button type="primary" size="small" @click="refreshHeroes"
+          <n-button
+            type="primary"
+            size="small"
+            :disabled="state.isRunning || loading || locking"
+            @click="refreshHeroes"
             >刷新阵容</n-button
           >
           <n-button size="small" @click="resetCount">清零</n-button>
@@ -102,8 +106,9 @@
                 }"
               >
                 <n-checkbox
-                  v-model:checked="slot.isLocked"
-                  @change="handleSlotLock(slot.id, slot.isLocked)"
+                  :checked="slot.isLocked"
+                  :disabled="state.isRunning || locking"
+                  @update:checked="handleSlotLock(slot.id, $event)"
                 ></n-checkbox>
                 <span class="slot-label">孔{{ slot.id }}</span>
                 <div v-if="slot.attrId" class="slot-attr">
@@ -156,7 +161,7 @@
             <n-button
               type="primary"
               size="small"
-              :disabled="state.isRunning"
+              :disabled="state.isRunning || locking || loading"
               @click="quenchOnce"
             >
               淬炼一次
@@ -164,7 +169,7 @@
             <n-button
               type="success"
               size="small"
-              :disabled="state.isRunning"
+              :disabled="state.isRunning || locking || loading"
               @click="quenchContinuous"
             >
               连续淬炼
@@ -172,7 +177,7 @@
             <n-button
               type="warning"
               size="small"
-              :disabled="state.isRunning"
+              :disabled="state.isRunning || locking || loading"
               @click="startAutoQuench"
             >
               自动淬炼
@@ -204,6 +209,7 @@
                   <div class="form-item">
                     <span class="form-label">属性</span>
                     <n-select
+                      :disabled="state.isRunning"
                       v-model:value="condition.attrId"
                       :options="attrOptions"
                       placeholder="选择属性"
@@ -214,6 +220,7 @@
                   <div class="form-item">
                     <span class="form-label">≥</span>
                     <n-input-number
+                      :disabled="state.isRunning"
                       v-model:value="condition.attrValue"
                       :min="1"
                       :max="100"
@@ -226,7 +233,9 @@
                       type="error"
                       size="small"
                       @click="removeCondition(conditionIndex)"
-                      :disabled="targetConditions.length <= 1"
+                      :disabled="
+                        state.isRunning || targetConditions.length <= 1
+                      "
                     >
                       删除
                     </n-button>
@@ -236,7 +245,12 @@
             </div>
             <!-- 添加条件按钮 -->
             <div class="add-condition">
-              <n-button type="primary" size="small" @click="addCondition">
+              <n-button
+                type="primary"
+                size="small"
+                :disabled="state.isRunning"
+                @click="addCondition"
+              >
                 + 添加条件
               </n-button>
             </div>
@@ -245,6 +259,7 @@
               <div class="form-item">
                 <span class="form-label">延迟(ms)</span>
                 <n-input-number
+                  :disabled="state.isRunning"
                   v-model:value="delay"
                   :min="0"
                   :step="100"
@@ -262,7 +277,7 @@
 
 <script setup>
 import { useMessage } from "naive-ui";
-import { computed, ref } from "vue";
+import { computed, onScopeDispose, ref, watch } from "vue";
 import { useTokenStore } from "@/stores/tokenStore";
 import { HERO_DICT } from "@/utils/HeroList.js";
 import MyCard from "../Common/MyCard.vue";
@@ -292,17 +307,10 @@ const isPasswordValidated = ref(false);
 const passwordError = ref("");
 const isVerifying = ref(false);
 
-// 状态
-const state = ref({
-  isRunning: false,
-  continuousQuenching: false,
-  autoQuenching: false,
-  stopRequested: false,
-});
-
-// WebSocket相关
-let continuousTimer = null;
-let autoTimer = null;
+const state = ref({ isRunning: false });
+const locking = ref(false);
+let roleVersion = 0;
+let run = null;
 
 // 属性映射
 const attrMap = {
@@ -365,6 +373,8 @@ const equipParts = computed(() => {
 
 // 刷新阵容
 const refreshHeroes = async () => {
+  if (run || loading.value || locking.value) return;
+  const version = roleVersion;
   const token = tokenStore.selectedToken;
   if (!token) {
     message.warning("请先选择Token");
@@ -386,6 +396,7 @@ const refreshHeroes = async () => {
       tokenStore.sendMessageWithPromise(tokenId, "role_getroleinfo", {}),
     ]);
 
+    if (version !== roleVersion) return;
     // 解析队伍数据
     const teamData = parseTeamData(presetTeamInfo);
     const role = roleInfo?.role || roleInfo;
@@ -400,12 +411,17 @@ const refreshHeroes = async () => {
     const heroList = buildHeroList(teamData, heroData);
     heroes.value = heroList;
     allHeroesData.value = heroData;
+    if (selectedHeroId.value) {
+      const heroId = selectedHeroId.value;
+      selectHero(heroData[String(heroId)] ? heroId : null);
+    }
 
     message.success("阵容刷新成功");
   } catch (error) {
-    message.error(`刷新阵容失败: ${error.message}`);
+    if (version === roleVersion)
+      message.error(`刷新阵容失败: ${error.message}`);
   } finally {
-    loading.value = false;
+    if (version === roleVersion) loading.value = false;
   }
 };
 
@@ -505,6 +521,7 @@ const buildHeroList = (teamData, heroData) => {
 
 // 选择英雄
 const selectHero = (heroId) => {
+  if (run || locking.value) return;
   selectedHeroId.value = heroId;
   selectedPart.value = null;
   quenchCount.value = 0;
@@ -516,6 +533,7 @@ const selectHero = (heroId) => {
 
 // 选择装备部位
 const selectPart = (partId) => {
+  if (run || locking.value) return;
   selectedPart.value = partId;
   quenchCount.value = 0;
 
@@ -572,6 +590,8 @@ const getAttrName = (attrId) => {
 
 // 密码验证
 const verifyPassword = async () => {
+  if (isVerifying.value) return;
+  const version = roleVersion;
   if (!password.value) {
     passwordError.value = "请输入密码";
     return;
@@ -599,13 +619,15 @@ const verifyPassword = async () => {
       passwordType: 1,
     });
 
+    if (version !== roleVersion) return;
     isPasswordValidated.value = true;
     message.success("密码验证成功");
   } catch (error) {
+    if (version !== roleVersion) return;
     passwordError.value = `验证失败: ${error.message}`;
     message.error(`密码验证失败: ${error.message}`);
   } finally {
-    isVerifying.value = false;
+    if (version === roleVersion) isVerifying.value = false;
   }
 };
 
@@ -618,6 +640,8 @@ const resetPasswordValidation = () => {
 
 // 处理孔位锁定
 const handleSlotLock = async (slotId, isLocked) => {
+  if (run || locking.value || loading.value) return;
+  const version = roleVersion;
   const token = tokenStore.selectedToken;
   if (!token || !selectedHeroId.value || !selectedPart.value) {
     message.warning("请先选择武将和装备");
@@ -636,6 +660,7 @@ const handleSlotLock = async (slotId, isLocked) => {
   }
 
   const tokenId = token.id;
+  locking.value = true;
   try {
     await tokenStore.sendMessageWithPromise(
       tokenId,
@@ -648,6 +673,9 @@ const handleSlotLock = async (slotId, isLocked) => {
       },
     );
 
+    if (version !== roleVersion) return;
+    const saved = heroEquipment.value[selectedPart.value]?.quenches?.[slotId];
+    if (saved) saved.isLocked = isLocked;
     // 更新孔位状态
     const slot = slots.value.find((s) => s.id === slotId);
     if (slot) {
@@ -656,54 +684,11 @@ const handleSlotLock = async (slotId, isLocked) => {
 
     message.success(isLocked ? "孔位已锁定" : "孔位已解锁");
   } catch (error) {
-    message.error(`锁定孔位失败: ${error.message}`);
+    if (version === roleVersion)
+      message.error(`锁定孔位失败: ${error.message}`);
+  } finally {
+    if (version === roleVersion) locking.value = false;
   }
-};
-
-// 淬炼一次
-const quenchOnce = async () => {
-  if (!selectedHeroId.value || !selectedPart.value) {
-    message.warning("请先选择武将和装备部位");
-    return;
-  }
-
-  await executeQuench();
-};
-
-// 连续淬炼
-const quenchContinuous = () => {
-  if (state.value.continuousQuenching) return;
-
-  if (!selectedHeroId.value || !selectedPart.value) {
-    message.warning("请先选择武将和装备部位");
-    return;
-  }
-
-  state.value.continuousQuenching = true;
-  state.value.isRunning = true;
-  message.info("开始连续淬炼，出现橙色或红色属性时自动暂停");
-
-  const continuousQuench = async () => {
-    if (!state.value.continuousQuenching) return;
-
-    try {
-      const result = await executeQuench();
-      if (result && checkHighQualityAttr(result)) {
-        message.success("发现橙色或红色属性，已自动暂停");
-        stopQuench();
-        return;
-      }
-
-      // 随机延迟
-      const randomDelay = Math.floor(Math.random() * 150) + delay.value;
-      continuousTimer = setTimeout(continuousQuench, randomDelay);
-    } catch (error) {
-      message.error(`连续淬炼失败: ${error.message}`);
-      stopQuench();
-    }
-  };
-
-  continuousQuench();
 };
 
 // 添加条件
@@ -723,314 +708,181 @@ const removeCondition = (index) => {
   targetConditions.value.splice(index, 1);
 };
 
-// 自动淬炼
-const startAutoQuench = () => {
-  // 检查是否有有效的条件
-  const hasValidCondition = targetConditions.value.some(
-    (condition) => condition.attrId !== null && condition.attrValue !== null,
-  );
+// A stopped request can still resolve. Only its own run may update equipment
+// or arrange another turn, including after a stop followed by a quick restart.
+function cancelQuench() {
+  if (run) clearTimeout(run.timer);
+  run = null;
+  state.value.isRunning = false;
+}
 
-  if (!hasValidCondition) {
-    message.warning("请至少设置一个有效的目标属性和数值");
-    return;
-  }
+function stopQuench() {
+  cancelQuench();
+  message.info("淬炼已停止");
+}
 
-  if (!selectedHeroId.value || !selectedPart.value) {
-    message.warning("请先选择武将和装备部位");
-    return;
-  }
+function resetRole() {
+  roleVersion++;
+  cancelQuench();
+  resetPasswordValidation();
+  loading.value = locking.value = isVerifying.value = false;
+  heroes.value = [];
+  allHeroesData.value = {};
+  selectHero(null);
+  slots.value = [];
+  jadeCount.value = colorJadeCount.value = 0;
+}
 
-  state.value.autoQuenching = true;
-  state.value.isRunning = true;
+watch(
+  [
+    () => tokenStore.selectedToken?.id,
+    () => tokenStore.getWebSocketStatus(tokenStore.selectedToken?.id),
+    () => tokenStore.getWebSocketClient(tokenStore.selectedToken?.id),
+  ],
+  resetRole,
+  { flush: "sync" },
+);
+onScopeDispose(resetRole);
 
-  // 生成条件描述
-  const conditionDescriptions = targetConditions.value
-    .filter((condition) => condition.attrId && condition.attrValue)
-    .map(
-      (condition) =>
-        `${getAttrName(condition.attrId)} ≥ ${condition.attrValue}`,
+const quenchOnce = () => startQuench("once");
+const quenchContinuous = () => startQuench("continuous");
+const startAutoQuench = () => startQuench("auto");
+
+function startQuench(mode) {
+  if (run || locking.value || loading.value) return;
+  const tokenId = tokenStore.selectedToken?.id;
+  const heroId = selectedHeroId.value;
+  const part = selectedPart.value;
+  if (!tokenId || !heroId || !part)
+    return message.warning("请先选择武将和装备部位");
+  if (tokenStore.getWebSocketStatus(tokenId) !== "connected")
+    return message.error("WebSocket未连接，无法执行淬炼");
+  const equipment = heroEquipment.value[part];
+  if (!equipment?.quenches || !Object.keys(equipment.quenches).length)
+    return message.error("未获取到装备孔位信息");
+  if (part === 1 && !(equipment.level >= 4000))
+    return message.warning("武器需要达到 4000 级");
+  const conditions = targetConditions.value
+    .filter(
+      ({ attrId, attrValue }) =>
+        attrId && Number.isFinite(attrValue) && attrValue > 0,
+    )
+    .map(({ attrId, attrValue }) => ({ attrId, attrValue }));
+  if (mode === "auto") {
+    if (!conditions.length)
+      return message.warning("请至少设置一个有效的目标属性和数值");
+    const names = conditions.map(
+      (c) => `${getAttrName(c.attrId)} ≥ ${c.attrValue}`,
     );
+    message.info(`开始自动淬炼，目标为 ${names.join(" 或 ")}`);
+  } else if (mode === "continuous") {
+    message.info("开始连续淬炼，出现橙色或红色属性时自动暂停");
+  }
 
-  message.info(`开始自动淬炼，目标：${conditionDescriptions.join(" 或 ")}`);
-
-  const autoQuench = async () => {
-    if (!state.value.autoQuenching) return;
-
-    try {
-      const result = await executeQuench();
-      if (result && checkTargetAttr(result)) {
-        message.success(`已达到目标条件，自动淬炼已停止`);
-        stopQuench();
-        return;
-      }
-
-      // 随机延迟
-      const randomDelay = Math.floor(Math.random() * 150) + delay.value;
-      autoTimer = setTimeout(autoQuench, randomDelay);
-    } catch (error) {
-      message.error(`自动淬炼失败: ${error.message}`);
-      stopQuench();
-    }
+  const job = {
+    tokenId,
+    heroId,
+    part,
+    mode,
+    conditions,
+    delay: delay.value ?? 350,
   };
+  run = job;
+  state.value.isRunning = true;
+  return executeQuench(job);
+}
 
-  autoQuench();
-};
-
-// 执行淬炼
-const executeQuench = async () => {
-  const token = tokenStore.selectedToken;
-  if (!token) {
-    message.warning("请先选择Token");
-    return null;
-  }
-
-  const tokenId = token.id;
-  const status = tokenStore.getWebSocketStatus(tokenId);
-  if (status !== "connected") {
-    message.error("WebSocket未连接，无法执行淬炼");
-    return null;
-  }
-
-  // 检查武器等级（如果是武器）
-  if (selectedPart.value === 1) {
-    const equip = heroEquipment.value[selectedPart.value];
-    if (equip?.level < 4000) {
-      message.warning(
-        `武器等级不足，需要4000级以上（当前${equip?.level || 0}级）`,
-      );
-      return null;
-    }
-  }
-
+async function executeQuench(job) {
+  if (job !== run) return;
+  const { tokenId, heroId, part, mode, conditions } = job;
+  const equip = heroEquipment.value[part];
+  const params = { heroId, part, quenchId: 0, quenches: equip.quenches };
   try {
-    // 获取当前孔位信息
-    const currentEquip = heroEquipment.value[selectedPart.value];
-    if (!currentEquip?.quenches) {
-      message.error("未获取到装备孔位信息");
-      return null;
-    }
-
-    // 检查是否有孔位的attrNum值超过50且未被锁定
-    const highAttrSlots = Object.values(currentEquip.quenches).filter(
-      (slot) => slot.attrNum > 50 && !slot.isLocked,
-    );
-    const hasHighAttrSlot = highAttrSlots.length > 0;
-
-    // 如果有高属性孔位且未锁定，先发送equipment_confirm命令
-    let seedFromConfirm = 0;
-    if (hasHighAttrSlot) {
-      // 构建确认请求参数
-      const confirmParams = {
-        heroId: selectedHeroId.value,
-        part: selectedPart.value,
-        quenchId: 0,
-        quenches: currentEquip.quenches,
-      };
-
-      // 发送确认请求并获取响应
-      const confirmResult = await tokenStore.sendMessageWithPromise(
+    let seed = 0;
+    if (
+      Object.values(params.quenches).some(
+        (slot) => slot.attrNum > 50 && !(slot.isLocked ?? slot.locked),
+      )
+    ) {
+      const confirmed = await tokenStore.sendMessageWithPromise(
         tokenId,
         "equipment_confirm",
-        confirmParams,
+        params,
         15000,
       );
-
-      // 从确认响应中提取seed值 - WebSocket客户端已返回body部分
-      if (confirmResult?.role?.heroes) {
-        // 处理响应格式1: role.heroes[heroId].equipment[part].seed
-        const hero = confirmResult.role.heroes[String(selectedHeroId.value)];
-        if (hero?.equipment?.[selectedPart.value]?.seed) {
-          seedFromConfirm = hero.equipment[selectedPart.value].seed;
-          console.log("✅ 从Equipment_ConfirmResp中提取seed:", seedFromConfirm);
-        }
-      } else if (confirmResult?.seed) {
-        // 处理响应格式2: seed直接在body中
-        seedFromConfirm = confirmResult.seed;
-        console.log(
-          "✅ 从Equipment_ConfirmResp的body中提取seed:",
-          seedFromConfirm,
-        );
-      } else if (confirmResult?.equipment?.seed) {
-        // 处理响应格式3: equipment.seed
-        seedFromConfirm = confirmResult.equipment.seed;
-        console.log(
-          "✅ 从Equipment_ConfirmResp的equipment中提取seed:",
-          seedFromConfirm,
-        );
-      } else {
-        // 所有格式都未匹配，记录完整响应以便调试
-        console.log(
-          "❌ 未能从Equipment_ConfirmResp中提取seed，响应内容:",
-          JSON.stringify(confirmResult),
-        );
-      }
+      if (job !== run) return;
+      seed =
+        confirmed?.role?.heroes?.[heroId]?.equipment?.[part]?.seed ??
+        confirmed?.seed ??
+        confirmed?.equipment?.seed;
+      if (!Number.isSafeInteger(seed) || !seed)
+        throw new Error("未能确认装备，未继续淬炼");
     }
-
-    // 构建淬炼制请求参数
-    const quenchParams = {
-      heroId: selectedHeroId.value,
-      part: selectedPart.value,
-      quenchId: 0,
-      quenches: currentEquip.quenches,
-      seed: seedFromConfirm,
-      skipOrange: false,
-    };
-
-    // 发送淬炼请求（设置更长的超时时间，淬炼操作可能较慢）
     const result = await tokenStore.sendMessageWithPromise(
       tokenId,
       "equipment_quench",
-      quenchParams,
+      { ...params, seed, skipOrange: false },
       15000,
     );
+    if (job !== run) return;
+    const updated =
+      result?.role?.heroes?.[heroId]?.equipment?.[part] ?? result?.equipment;
+    const quenches = updated?.quenches ?? result?.quenches;
+    const attrs = Object.values(quenches ?? {});
+    if (
+      !attrs.length ||
+      attrs.some((slot) => !slot || !Number.isFinite(slot.attrNum))
+    )
+      throw new Error("未能确认淬炼结果，请刷新阵容核对");
 
-    // 更新淬炼次数
-    quenchCount.value++;
-
-    // 更新装备信息 - 处理不同格式的响应
-    let updatedEquip = null;
-
-    // 处理1: Equipment_QuenchResp响应直接包含装备数据
-    if (result?.equipment) {
-      updatedEquip = result.equipment;
-    }
-    // 处理2: 响应包含角色英雄数据
-    else if (result?.role?.heroes) {
-      const updatedHero = result.role.heroes[String(selectedHeroId.value)];
-      if (updatedHero?.equipment) {
-        updatedEquip = updatedHero.equipment[selectedPart.value];
-      }
-    }
-    // 处理3: 响应直接包含淬炼制结果
-    else if (result?.quenches) {
-      // 基于现有装备创建更新后的装备对象
-      updatedEquip = {
-        ...heroEquipment.value[selectedPart.value],
-        quenches: result.quenches,
-        quenchTimes:
-          (heroEquipment.value[selectedPart.value].quenchTimes || 0) + 1,
-      };
-    }
-
-    // 如果获取到了更新的装备数据，更新界面
-    if (updatedEquip) {
-      // 更新装备对象
-      heroEquipment.value[selectedPart.value] = updatedEquip;
-
-      // 更新淬炼次数和加成
-      quenchTimes.value = updatedEquip.quenchTimes || 0;
-      const bonusType =
-        selectedPart.value === 1
-          ? "quenchAttackExt"
-          : selectedPart.value === 3
-            ? "quenchDefenseExt"
-            : "quenchHpExt";
-      equipBonusValue.value = updatedEquip[bonusType] || 0;
-
-      // 更新孔位信息
-      if (updatedEquip.quenches) {
-        updateSlots(updatedEquip.quenches);
-      }
-    }
-
-    // 更新白玉和彩玉数量
-    if (result?.role?.items) {
-      const items = result.role.items;
-      jadeCount.value = items["1022"]?.quantity || jadeCount.value;
-      colorJadeCount.value = items["1023"]?.quantity || colorJadeCount.value;
-    }
-
-    return result;
-  } catch (error) {
-    message.error(`淬炼失败: ${error.message}`);
-    return null;
-  }
-};
-
-// 从响应中获取最新的装备数据
-const getEquipFromResult = (result) => {
-  // 处理1: Equipment_QuenchResp响应直接包含装备数据
-  if (result?.equipment) {
-    return result.equipment;
-  }
-  // 处理2: 响应包含角色英雄数据
-  else if (result?.role?.heroes) {
-    const updatedHero = result.role.heroes[String(selectedHeroId.value)];
-    if (updatedHero?.equipment) {
-      return updatedHero.equipment[selectedPart.value];
-    }
-  }
-  // 处理3: 响应直接包含淬炼制结果
-  else if (result?.quenches) {
-    // 基于现有装备创建更新后的装备对象
-    return {
-      ...heroEquipment.value[selectedPart.value],
-      quenches: result.quenches,
-      quenchTimes:
-        (heroEquipment.value[selectedPart.value].quenchTimes || 0) + 1,
+    const next = {
+      ...equip,
+      ...updated,
+      quenches,
+      quenchTimes: updated?.quenchTimes ?? (equip.quenchTimes || 0) + 1,
     };
-  }
-  // 处理4: 使用当前界面的装备数据（兜底）
-  return heroEquipment.value[selectedPart.value];
-};
+    heroEquipment.value[part] = next;
+    quenchCount.value++;
+    quenchTimes.value = next.quenchTimes;
+    const bonus =
+      part === 1
+        ? "quenchAttackExt"
+        : part === 3
+          ? "quenchDefenseExt"
+          : "quenchHpExt";
+    equipBonusValue.value = next[bonus] ?? 0;
+    updateSlots(quenches);
+    const items = result?.role?.items;
+    jadeCount.value = items?.[1022]?.quantity ?? jadeCount.value;
+    colorJadeCount.value = items?.[1023]?.quantity ?? colorJadeCount.value;
 
-// 检查高品质属性（橙色或红色）
-const checkHighQualityAttr = (result) => {
-  const equip = getEquipFromResult(result);
-  if (!equip?.quenches) return false;
-
-  // 检查是否有高品质属性（colorId >= 5）
-  for (const slot of Object.values(equip.quenches)) {
-    if (slot.colorId && slot.colorId >= 5) {
-      return true;
-    }
-  }
-
-  return false;
-};
-
-// 检查目标属性
-const checkTargetAttr = (result) => {
-  // 获取有效的条件
-  const validConditions = targetConditions.value.filter(
-    (condition) => condition.attrId && condition.attrValue,
-  );
-
-  if (validConditions.length === 0) return false;
-
-  const equip = getEquipFromResult(result);
-  if (!equip?.quenches) return false;
-
-  const slots = Object.values(equip.quenches);
-
-  // 检查是否有任何一个条件满足（OR关系）
-  return validConditions.some((condition) => {
-    return slots.some((slot) => {
-      return (
-        slot.attrId === condition.attrId && slot.attrNum >= condition.attrValue
+    if (mode === "once") return cancelQuench();
+    const done =
+      mode === "continuous"
+        ? attrs.some((slot) => slot.colorId >= 5)
+        : conditions.some((c) =>
+            attrs.some(
+              (slot) => slot.attrId === c.attrId && slot.attrNum >= c.attrValue,
+            ),
+          );
+    if (done) {
+      message.success(
+        mode === "continuous"
+          ? "发现橙色或红色属性，已自动暂停"
+          : "已达到目标条件，自动淬炼已停止",
       );
-    });
-  });
-};
-
-// 停止淬炼
-const stopQuench = () => {
-  state.value.continuousQuenching = false;
-  state.value.autoQuenching = false;
-  state.value.isRunning = false;
-
-  if (continuousTimer) {
-    clearTimeout(continuousTimer);
-    continuousTimer = null;
+      return cancelQuench();
+    }
+    job.timer = setTimeout(
+      () => executeQuench(job),
+      Math.floor(Math.random() * 150) + job.delay,
+    );
+  } catch (error) {
+    if (job !== run) return;
+    cancelQuench();
+    message.error(`淬炼已停止，请核对装备。 ${error.message}`);
   }
-
-  if (autoTimer) {
-    clearTimeout(autoTimer);
-    autoTimer = null;
-  }
-
-  message.success("淬炼已停止");
-};
+}
 
 // 重置淬炼次数
 const resetCount = () => {

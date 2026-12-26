@@ -41,6 +41,24 @@ export function validQrCredentials(data, role) {
   return typeof data.roleToken === "string" && !!data.roleToken.trim();
 }
 
+// Launch material stays in memory. Never resolve a game window by nickname.
+export function roleLoginBin(role, read, generate) {
+  if (role.combUser && !isDouyinMethod(role.importMethod)) {
+    if (!validQrRole(role)) throw new Error("请重新导入并确认角色和区服");
+    return generate(role.combUser, role.serverId);
+  }
+  return read(role.id);
+}
+
+export function hostedMatch(role, managed) {
+  return managed.find(
+    (r) =>
+      role.roleId != null &&
+      r.gameId != null &&
+      String(r.gameId) === String(role.roleId),
+  );
+}
+
 export function usesBinRefresh(method) {
   return method === "bin" || method === "mobile" || isQrMethod(method);
 }

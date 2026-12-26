@@ -70,8 +70,15 @@ test("管理员绑定验证器、动态码登录、丢失手机后用恢复码�
     await page.goto(origin + loginPath);
     await login();
     await button("用户管理").click();
+    const other = await page.context().newPage();
+    await other.goto(`${origin}/admin/profile`);
+    const verification = other.getByLabel("动态码或恢复码", { exact: true });
+    await expect(other.locator(".password-form")).toBeVisible();
+    await expect(verification).toHaveCount(0);
     await button("开启 MFA").click();
     const initial = await bind();
+    await expect(verification).toBeVisible({ timeout: 12000 });
+    await other.close();
     await expect(page.getByText("剩余 8 个恢复码")).toBeVisible();
     await button("退出登录").click();
     await login();

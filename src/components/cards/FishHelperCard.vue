@@ -21,8 +21,16 @@
           </div>
         </div>
         <div class="selects">
-          <n-select v-model:value="type" :options="typeOptions" />
-          <n-select v-model:value="number" :options="numberOptions" />
+          <n-select
+            :disabled="state.isRunning"
+            v-model:value="type"
+            :options="typeOptions"
+          />
+          <n-select
+            :disabled="state.isRunning"
+            v-model:value="number"
+            :options="numberOptions"
+          />
         </div>
       </div>
     </template>
@@ -43,8 +51,9 @@
 
 <script setup>
 import { useMessage } from "naive-ui";
-import { computed, ref } from "vue";
+import { computed, onScopeDispose, ref, watch } from "vue";
 import { useTokenStore } from "@/stores/tokenStore";
+import { buildTenBatchPlan } from "@/utils/helperTaskRunner.js";
 import MyCard from "../Common/MyCard.vue";
 
 const tokenStore = useTokenStore();
@@ -93,37 +102,51 @@ const state = ref({
   isRunning: false,
 });
 
+let generation = 0;
+function cancelFishing() {
+  generation++;
+  state.value.isRunning = false;
+}
+watch(
+  [
+    () => tokenStore.selectedToken?.id,
+    () => tokenStore.getWebSocketStatus(tokenStore.selectedToken?.id),
+    () => tokenStore.getWebSocketClient(tokenStore.selectedToken?.id),
+  ],
+  cancelFishing,
+  { flush: "sync" },
+);
+onScopeDispose(cancelFishing);
+
 const handleHelper = async () => {
-  if (!tokenStore.selectedToken) {
-    message.warning("请先选择Token");
-    return;
-  }
-  const tokenId = tokenStore.selectedToken.id;
+  if (state.value.isRunning) return;
+  const tokenId = tokenStore.selectedToken?.id;
+  if (!tokenId) return message.warning("请先选择Token");
+  if (tokenStore.getWebSocketStatus(tokenId) !== "connected")
+    return message.warning("请先连接角色");
+  const selected = type.value;
+  const batches = buildTenBatchPlan(number.value);
+  const current = ++generation;
   state.value.isRunning = true;
   message.info("钓鱼助手运行中");
-  console.log("🚀 ~ handleHelper ~ type.value:", type.value);
-  if (number.value >= 10) {
-    const batches = Math.floor(number.value / 10);
-    const remainder = number.value % 10;
-    for (let i = 0; i < batches; i++) {
+  try {
+    for (const lotteryNumber of batches) {
       await tokenStore.sendMessageWithPromise(tokenId, "artifact_lottery", {
-        type: type.value,
-        lotteryNumber: 10,
+        type: selected,
+        lotteryNumber,
         newFree: true,
       });
-    }
-    if (remainder > 0) {
-      await tokenStore.sendMessageWithPromise(tokenId, "artifact_lottery", {
-        type: type.value,
-        lotteryNumber: remainder,
-        newFree: true,
-      });
+      if (generation !== current) return;
     }
     await tokenStore.sendMessage(tokenId, "role_getroleinfo");
-    // 更新活动进度
+    if (generation !== current) return;
     tokenStore.sendMessage(tokenId, "activity_get");
     message.success("钓鱼完毕");
-    state.value.isRunning = false;
+  } catch {
+    if (generation === current)
+      message.warning("钓鱼已停止，请核对鱼竿和月度进度");
+  } finally {
+    if (generation === current) state.value.isRunning = false;
   }
 };
 </script>

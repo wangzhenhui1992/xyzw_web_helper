@@ -164,6 +164,7 @@
       <button
         v-if="!isClimbing && !isUsingItems && !isMerging"
         class="climb-button active"
+        :disabled="!isGachaOpen"
         @click="startUseItems"
       >
         一键使用道具
@@ -175,6 +176,7 @@
       <button
         v-if="!isClimbing && !isUsingItems && !isMerging"
         class="climb-button active"
+        :disabled="!isGachaOpen"
         @click="autoMergeItems"
       >
         {{ isMerging ? "合成中..." : "一键合成" }}
@@ -187,20 +189,22 @@
 import { useMessage } from "naive-ui";
 
 // 停止批量爬塔操作
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useEvoCalendar, useGameClock } from "@/composables/useGameClock.js";
 import { useTokenStore } from "@/stores/tokenStore";
+import { runWithDailyTaskLock } from "@/utils/dailyTaskState.js";
+import { climbEvoTower } from "@/utils/foregroundEvoFight.js";
 import { isSameGameValue } from "@/utils/gameValue.js";
-import {
-  DEFAULT_WEIRD_TOWER_MAX_CLIMB,
-  normalizeWeirdTowerMaxClimb,
-} from "@/utils/towerClimbLimit.js";
+import { activityOpen } from "@/utils/gameWindows.js";
+import { loadPeriodicTaskConfig } from "@/utils/periodicTaskConfig.js";
+import { roleOperation } from "@/utils/roleOperation.js";
+import { DEFAULT_WEIRD_TOWER_MAX_CLIMB } from "@/utils/towerClimbLimit.js";
 
-let stopFlag = false;
-let stopItemFlag = false;
-let stopMergeFlag = false;
+let climbId = 0;
+let disposed = false;
 
 const stopClimbing = () => {
-  stopFlag = true;
+  climbId++;
   if (climbTimeout.value) {
     clearTimeout(climbTimeout.value);
     climbTimeout.value = null;
@@ -210,7 +214,7 @@ const stopClimbing = () => {
 };
 
 const stopUsingItems = () => {
-  stopItemFlag = true;
+  gachaId++;
   if (itemTimeout.value) {
     clearTimeout(itemTimeout.value);
     itemTimeout.value = null;
@@ -286,7 +290,14 @@ const canClimb = computed(() => {
   const notClimbing = !isClimbing.value;
   const notUsingItems = !isUsingItems.value;
   const notMerging = !isMerging.value;
-  return hasEnergy && notClimbing && notUsingItems && notMerging;
+  return (
+    isWeirdTowerActivityOpen.value &&
+    (hasEnergy || pendingChapterRewards.value > 0) &&
+    notClimbing &&
+    notUsingItems &&
+    notMerging &&
+    !isBuying.value
+  );
 });
 
 // ==================== 购买小鱼干 ====================
@@ -378,29 +389,31 @@ const confirmBuyEnergy = async () => {
   }
 };
 
-const getCurrentActivityWeek = computed(() => {
-  const now = new Date();
-  const start = new Date("2025-12-12T12:00:00"); // 起始时间：黑市周开始
-  const weekDuration = 7 * 24 * 60 * 60 * 1000; // 一周毫秒数
-  const cycleDuration = 3 * weekDuration; // 三周期毫秒数
-
-  const elapsed = now - start;
-  if (elapsed < 0) return null; // 活动开始前
-
-  const cyclePosition = elapsed % cycleDuration;
-
-  if (cyclePosition < weekDuration) {
-    return "黑市周";
-  } else if (cyclePosition < 2 * weekDuration) {
-    return "招募周";
-  } else {
-    return "宝箱周";
-  }
-});
-
-const isWeirdTowerActivityOpen = computed(() => {
-  return getCurrentActivityWeek.value === "黑市周";
-});
+const gameClock = useGameClock();
+const calendar = useEvoCalendar(gameClock);
+const isWeirdTowerActivityOpen = computed(() =>
+  activityOpen("climbWeirdTower", gameClock.value, calendar.value),
+);
+const isGachaOpen = computed(() =>
+  activityOpen("batchUseItems", gameClock.value, calendar.value),
+);
+let gachaId = 0;
+async function gachaOperation(tokenId, current) {
+  const operation = roleOperation({
+    tokenStore,
+    tokenId,
+    stopped: () =>
+      disposed ||
+      current !== gachaId ||
+      tokenStore.selectedToken?.id !== tokenId,
+  });
+  const config = await loadPeriodicTaskConfig();
+  return async (cmd, args, timeout) => {
+    if (!activityOpen("batchUseItems", Date.now(), config))
+      throw new Error("当前不在怪异寻宝期");
+    return operation.send(cmd, args, timeout);
+  };
+}
 
 // 方法
 const startUseItems = async () => {
@@ -420,34 +433,25 @@ const startUseItems = async () => {
   }
 
   isUsingItems.value = true;
-  stopItemFlag = false;
+  const current = ++gachaId;
 
   // 设置超时保护，60秒后自动重置状态
   itemTimeout.value = setTimeout(() => {
     isUsingItems.value = false;
     itemTimeout.value = null;
-    stopItemFlag = true;
+    gachaId++;
     message.info("一键使用道具已超时自动停止");
   }, 60000);
 
   try {
     const tokenId = tokenStore.selectedToken.id;
+    const send = await gachaOperation(tokenId, current);
 
     // 1. 获取活动信息
-    const infoRes = await tokenStore.sendMessageWithPromise(
-      tokenId,
-      "mergebox_getinfo",
-      { actType: 1 },
-      5000,
-    );
+    const infoRes = await send("mergebox_getinfo", { actType: 1 }, 5000);
 
     // 获取怪异塔信息以读取剩余道具数量
-    const towerInfoRes = await tokenStore.sendMessageWithPromise(
-      tokenId,
-      "evotower_getinfo",
-      {},
-      5000,
-    );
+    const towerInfoRes = await send("evotower_getinfo", {}, 5000);
 
     if (!infoRes || !infoRes.mergeBox) {
       throw new Error("获取活动信息失败");
@@ -468,8 +472,8 @@ const startUseItems = async () => {
     );
     let processedCount = 0;
 
-    // eslint-disable-next-line no-unmodified-loop-condition -- The Stop button changes this flag while awaited requests yield.
-    while (lotteryLeftCnt > 0 && !stopItemFlag) {
+    while (lotteryLeftCnt > 0) {
+      if (current !== gachaId) return;
       let pos = {};
       if (costTotalCnt < 2) {
         pos = { gridX: 4, gridY: 5 };
@@ -480,8 +484,7 @@ const startUseItems = async () => {
       }
 
       // 2. 使用道具
-      await tokenStore.sendMessageWithPromise(
-        tokenId,
+      await send(
         "mergebox_openbox",
         {
           actType: 1,
@@ -497,27 +500,25 @@ const startUseItems = async () => {
       await new Promise((res) => setTimeout(res, 500));
     }
 
+    if (current !== gachaId) return;
     // 领取累计奖励
-    await tokenStore
-      .sendMessageWithPromise(
-        tokenId,
-        "mergebox_claimcostprogress",
-        { actType: 1 },
-        5000,
-      )
-      .catch(() => {});
+    await send("mergebox_claimcostprogress", { actType: 1 }, 5000).catch(
+      () => {},
+    );
 
+    if (current !== gachaId) return;
     message.success(`已使用道具 ${processedCount} 次`);
     // 刷新一下
     await getTowerInfo();
   } catch (error) {
-    message.error(`使用道具失败: ${error.message || "未知错误"}`);
+    if (current === gachaId)
+      message.error(`使用道具失败: ${error.message || "未知错误"}`);
   } finally {
-    if (itemTimeout.value) {
+    if (current === gachaId) {
       clearTimeout(itemTimeout.value);
       itemTimeout.value = null;
+      isUsingItems.value = false;
     }
-    isUsingItems.value = false;
   }
 };
 
@@ -533,34 +534,30 @@ const autoMergeItems = async () => {
   }
 
   isMerging.value = true;
-  stopMergeFlag = false;
+  const current = ++gachaId;
 
   // 设置超时保护，60秒后自动重置状态
   mergeTimeout.value = setTimeout(() => {
     isMerging.value = false;
     mergeTimeout.value = null;
-    stopMergeFlag = true;
+    gachaId++;
     message.info("一键合成已超时自动停止");
   }, 60000);
 
   try {
     const tokenId = tokenStore.selectedToken.id;
+    const send = await gachaOperation(tokenId, current);
     message.loading("正在执行一键合成...");
 
     let loopCount = 0;
     const MAX_LOOPS = 20;
 
-    // eslint-disable-next-line no-unmodified-loop-condition -- The Stop button changes this flag while awaited requests yield.
-    while (loopCount < MAX_LOOPS && !stopMergeFlag) {
+    while (loopCount < MAX_LOOPS) {
+      if (current !== gachaId) return;
       loopCount++;
 
       // 获取当前信息
-      const infoRes = await tokenStore.sendMessageWithPromise(
-        tokenId,
-        "mergebox_getinfo",
-        { actType: 1 },
-        5000,
-      );
+      const infoRes = await send("mergebox_getinfo", { actType: 1 }, 5000);
 
       if (!infoRes || !infoRes.mergeBox) {
         throw new Error("返回数据缺少 mergeBox");
@@ -572,16 +569,13 @@ const autoMergeItems = async () => {
         const taskClaimMap = infoRes.mergeBox.taskClaimMap || {};
 
         for (const taskId in taskMap) {
-          if (stopMergeFlag) break;
+          if (current !== gachaId) return;
           if (taskMap[taskId] !== 0 && !taskClaimMap[taskId]) {
-            await tokenStore
-              .sendMessageWithPromise(
-                tokenId,
-                "mergebox_claimmergeprogress",
-                { actType: 1, taskId: Number.parseInt(taskId) },
-                2000,
-              )
-              .catch(() => {});
+            await send(
+              "mergebox_claimmergeprogress",
+              { actType: 1, taskId: Number.parseInt(taskId) },
+              2000,
+            ).catch(() => {});
             await new Promise((res) => setTimeout(res, 500));
           }
         }
@@ -641,36 +635,28 @@ const autoMergeItems = async () => {
 
       if (isLevel8OrAbove) {
         // 8级以上使用智能合成
-        await tokenStore.sendMessageWithPromise(
-          tokenId,
-          "mergebox_automergeitem",
-          { actType: 1 },
-          10000,
-        );
+        await send("mergebox_automergeitem", { actType: 1 }, 10000);
         await new Promise((res) => setTimeout(res, 1500));
       } else {
         // 8级以下手动合成
         for (const id in groupedItems) {
-          if (stopMergeFlag) break;
+          if (current !== gachaId) return;
           const group = groupedItems[id];
           // 两两合成
           while (group.length >= 2) {
-            if (stopMergeFlag) break;
+            if (current !== gachaId) return;
             const source = group.shift();
             const target = group.shift();
 
-            await tokenStore
-              .sendMessageWithPromise(
-                tokenId,
-                "mergebox_mergeitem",
-                {
-                  actType: 1,
-                  sourcePos: { gridX: source.x, gridY: source.y },
-                  targetPos: { gridX: target.x, gridY: target.y },
-                },
-                1000,
-              )
-              .catch(() => {});
+            await send(
+              "mergebox_mergeitem",
+              {
+                actType: 1,
+                sourcePos: { gridX: source.x, gridY: source.y },
+                targetPos: { gridX: target.x, gridY: target.y },
+              },
+              1000,
+            ).catch(() => {});
             await new Promise((res) => setTimeout(res, 300));
           }
         }
@@ -680,17 +666,19 @@ const autoMergeItems = async () => {
       await new Promise((res) => setTimeout(res, 500));
     }
 
+    if (current !== gachaId) return;
     message.success("一键合成操作完成");
     // 刷新一下
     await getTowerInfo();
   } catch (error) {
-    message.error(`一键合成失败: ${error.message || "未知错误"}`);
+    if (current === gachaId)
+      message.error(`一键合成失败: ${error.message || "未知错误"}`);
   } finally {
-    if (mergeTimeout.value) {
+    if (current === gachaId) {
       clearTimeout(mergeTimeout.value);
       mergeTimeout.value = null;
+      isMerging.value = false;
     }
-    isMerging.value = false;
   }
 };
 
@@ -717,135 +705,51 @@ const startTowerClimb = async () => {
   }
 
   isClimbing.value = true;
-  stopFlag = false;
-  let climbCount = 0;
-  const maxClimb = normalizeWeirdTowerMaxClimb(maxClimbInput.value);
-  maxClimbInput.value = maxClimb;
-  // 设置超时保护，60秒后自动重置状态
+  const maxFights = maxClimbInput.value;
+  if (!Number.isSafeInteger(maxFights) || maxFights < 1) {
+    isClimbing.value = false;
+    return message.warning("请填写有效的挑战上限");
+  }
+  const { id: tokenId, roleId } = tokenStore.selectedToken;
+  const current = ++climbId;
+  const stopped = () =>
+    disposed || current !== climbId || tokenStore.selectedToken?.id !== tokenId;
   climbTimeout.value = setTimeout(() => {
+    climbId++;
     isClimbing.value = false;
     climbTimeout.value = null;
-    stopFlag = true;
-    message.info("批量爬塔已超时自动停止");
+    message.info("爬塔已超时，已停止后续挑战，请核实当前进度");
   }, 60000);
-
   try {
-    const tokenId = tokenStore.selectedToken.id;
-    // 爬塔前先补领未领取的章节奖励，否则 evotower_readyfight 会被拒绝（12200020）
-    await claimPendingChapterRewards(tokenId);
-
-    for (let i = 0; i < maxClimb; i++) {
-      if (stopFlag) break;
-
-      // 检查当前能量
-      await getTowerInfo();
-      const currentEnergy = towerEnergy.value;
-      if (currentEnergy <= 0) break;
-
-      // 准备战斗
-      await tokenStore.sendMessageWithPromise(
+    const result = await runWithDailyTaskLock(tokenId, () =>
+      climbEvoTower({
+        tokenStore,
         tokenId,
-        "evotower_readyfight",
-        {},
-        5000,
-      );
-
-      // 执行战斗
-      await tokenStore.sendMessageWithPromise(
-        tokenId,
-        "evotower_fight",
-        {
-          battleNum: 1,
-          winNum: 1,
-        },
-        10000,
-      );
-
-      climbCount++;
-      message.success(`第${climbCount}次爬塔命令已发送`);
-
-      // 更新爬塔信息
-      await getTowerInfo();
-
-      // 检查并领取每日任务奖励
-      const towerData = evoTowerInfo.value?.evoTower;
-      if (towerData && towerData.taskClaimMap) {
-        const now = new Date();
-        const year = now.getFullYear().toString().slice(2);
-        const month = (now.getMonth() + 1).toString().padStart(2, "0");
-        const day = now.getDate().toString().padStart(2, "0");
-        const dateKey = `${year}${month}${day}`;
-
-        const dailyTasks = towerData.taskClaimMap[dateKey] || {};
-        const taskIds = [1, 2, 3];
-
-        for (const taskId of taskIds) {
-          if (!dailyTasks[taskId]) {
-            await tokenStore
-              .sendMessageWithPromise(
-                tokenId,
-                "evotower_claimtask",
-                { taskId },
-                2000,
-              )
-              .then(() => {
-                message.success(`领取每日任务奖励 ${taskId} 成功`);
-              })
-              .catch(() => {
-                // 失败静默，可能是还没达到条件
-              });
-            // 稍微延时避免请求过快
-            await new Promise((r) => setTimeout(r, 200));
-          }
-        }
-      }
-
-      // 通关章节奖励：以 rewardTowerId 为准判断是否有未领取的章节
-      // （原按 (towerId % 10) + 1 === 1 判断，towerId 为 10 的整数倍时恒成立，
-      //   会重复发送领奖命令，且无法感知历史未领取的章节）
-      await claimPendingChapterRewards(tokenId);
-
-      await new Promise((res) => setTimeout(res, 400)); // 每次间隔400毫秒
-    }
-    // 获取免费道具数量
-    const freeEnergyResult = await tokenStore.sendMessageWithPromise(
-      tokenId,
-      "mergebox_getinfo",
-      {
-        actType: 1,
-      },
-      5000,
+        roleId,
+        maxFights,
+        stopped,
+        claimFreeEnergy: true,
+      }),
     );
-    if (freeEnergyResult && freeEnergyResult.mergeBox.freeEnergy > 0) {
-      // 领取免费道具
-      await tokenStore.sendMessageWithPromise(
-        tokenId,
-        "mergebox_claimfreeenergy",
-        {
-          actType: 1,
-        },
-        5000,
-      );
-      message.success(
-        `成功领取免费道具${freeEnergyResult.mergeBox.freeEnergy}个！`,
-      );
-    }
-    await new Promise((res) => setTimeout(res, 500));
-    message.success(`已自动爬塔${climbCount}次，体力已耗尽或达到上限。`);
+    if (stopped()) return;
+    message[result.status === "completed" ? "success" : "warning"](
+      result.reason,
+    );
+    await getTowerInfo();
   } catch (error) {
-    message.error(`批量爬塔失败: ${error.message || "未知错误"}`);
+    if (!stopped())
+      message.warning(`怪异塔已停止，请核对进度 · ${error.message}`);
+  } finally {
+    if (current === climbId) {
+      clearTimeout(climbTimeout.value);
+      climbTimeout.value = null;
+      isClimbing.value = false;
+    }
   }
-
-  // 清除超时并重置状态
-  if (climbTimeout.value) {
-    clearTimeout(climbTimeout.value);
-    climbTimeout.value = null;
-  }
-  isClimbing.value = false;
 };
 
 const getTowerInfo = async () => {
-  if (!tokenStore.selectedToken) {
+  if (disposed || !tokenStore.selectedToken) {
     return;
   }
 
@@ -871,49 +775,24 @@ const getTowerInfo = async () => {
   }
 };
 
-/**
- * 补领未领取的章节通关奖励
- *
- * towerId 是层号（如 240 表示已通关第 24 章），rewardTowerId 是已领取到的章号。
- * 两者不一致时 evotower_readyfight 会被游戏服拒绝并返回 12200020，导致爬塔无法开始，
- * 因此需在爬塔前先补齐。
- *
- * @param {string} tokenId - token id
- * @returns {Promise<number>} 实际补领的章节数
- */
-const claimPendingChapterRewards = async (tokenId) => {
-  let pending = pendingChapterRewards.value;
-  if (pending <= 0) {
-    return 0;
+function cancelOperations() {
+  climbId++;
+  gachaId++;
+  isClimbing.value = false;
+  isMerging.value = false;
+  isUsingItems.value = false;
+  showBuyEnergyDialog.value = false;
+  for (const timer of [climbTimeout, mergeTimeout, itemTimeout]) {
+    clearTimeout(timer.value);
+    timer.value = null;
   }
+}
+onBeforeUnmount(() => {
+  disposed = true;
+  cancelOperations();
+});
+watch(() => tokenStore.selectedToken?.id, cancelOperations, { flush: "sync" });
 
-  message.info(`检测到 ${pending} 个未领取的章节奖励，先行补领`);
-  let claimed = 0;
-  while (pending > 0) {
-    try {
-      await tokenStore.sendMessageWithPromise(
-        tokenId,
-        "evotower_claimreward",
-        {},
-        5000,
-      );
-      claimed++;
-      pending--;
-      await new Promise((r) => setTimeout(r, 300));
-    } catch (error) {
-      message.error(`领取章节奖励失败：${error?.message || error}`);
-      break;
-    }
-  }
-
-  if (claimed > 0) {
-    message.success(`已补领 ${claimed} 个章节通关奖励`);
-    await getTowerInfo();
-  }
-  return claimed;
-};
-
-// 监听WebSocket连接状态变化
 const wsStatus = computed(() => {
   if (!tokenStore.selectedToken) return "disconnected";
   return tokenStore.getWebSocketStatus(tokenStore.selectedToken.id);

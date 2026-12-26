@@ -70,7 +70,7 @@ function taskMaps(tower, task, day) {
   return { count, claimed: !!claimed };
 }
 
-async function claimWeirdTowerTasks(ctx) {
+export async function claimWeirdTowerTasks(ctx) {
   const config = await ctx.loadConfig();
   const now = ctx.now();
   const schedules = values(config.EvoTowerScheduleConf).filter(
@@ -129,6 +129,7 @@ async function claimWeirdTowerTasks(ctx) {
   let ready = 0;
   let collected = 0;
   for (const task of tasks) {
+    if (ctx.dailyOnly && task.evoTowerTaskType !== 1) continue;
     const state = taskMaps(tower, task, day);
     if (!state) {
       unknown = true;

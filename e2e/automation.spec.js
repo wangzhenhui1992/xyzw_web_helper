@@ -762,126 +762,168 @@ test("Token 列表全部上线，切换到别的角色仍会独立重连，返�
   expect(await page.evaluate(() => window.__testWebSockets.created)).toBe(10);
 });
 
-test("模拟微信扫码，确认时保存全部选中角色，仅托管勾选的一个，失败后可重试", async ({
-  page,
-}) => {
-  const records = await seedGameRoles(page);
-  const requests = [];
-  await page.route("**/api/automation/*", (route) => {
-    const op = route.request().url().split("/").at(-1);
-    if (op.startsWith("workspace")) return route.fallback();
-    if (op === "authorize") {
-      requests.push(route.request().postDataJSON());
-      if (requests.length === 1)
-        return route.fulfill({ status: 400, json: { error: "核验暂时失败" } });
-      return route.fulfill({ json: { gameId: "201", freeEnabled: true } });
-    }
-    return route.fulfill({
-      json: { day: gameDay(Date.now()), roles: [], runs: [] },
-    });
-  });
-  const qrImage = "https://open.weixin.qq.com/connect/qrcode/test-qr-only";
-  await page.route(qrImage, (route) =>
-    route.fulfill({ path: "public/icons/xiaoyugan.png" }),
-  );
-  await page.route("**/api/weixin/connect/app/qrconnect?*", (route) =>
-    route.fulfill({
-      contentType: "text/html",
-      body: `<img class="auth_qrcode" src="${qrImage}">`,
-    }),
-  );
-  await page.route("**/api/weixin/connect/l/qrconnect?*", (route) =>
-    route.fulfill({
-      body: "window.wx_errcode=405;window.wx_redirecturl='/?code=fakecode';",
-    }),
-  );
-  await page.route("**/api/hortor/**", (route) =>
-    route.fulfill({
-      json: {
-        meta: { errCode: 0 },
-        data: { combUser: { uid: "fake-user", secret: "synthetic-only" } },
-      },
-    }),
-  );
-  const reply = (data) =>
-    Buffer.from(g_utils.encode({ body: g_utils.bon.encode(data) }));
-  await page.route("**/login/serverlist?*", (route) =>
-    route.fulfill({
-      body: reply({
-        roles: [
-          { name: "扫码甲", roleId: 201, serverId: 1027, power: 100 },
-          { name: "扫码乙", roleId: 202, serverId: 1028, power: 90 },
-        ],
-      }),
-    }),
-  );
-  // The two server roles have separate credentials but share a login ID.
-  let issued = 0;
-  await page.route("**/login/authuser?*", (route) =>
-    route.fulfill({
-      body: reply({
-        roleToken: `synthetic-qr-only-${++issued}`,
+for (const lost of [false, true])
+  test(
+    lost
+      ? "扫码托管成功但回执丢失，核对后退出导入并保留已有计划"
+      : "模拟微信扫码，确认时保存全部选中角色，仅托管勾选的一个，失败后可重试",
+    async ({ page }) => {
+      const records = await seedGameRoles(page);
+      const requests = [];
+      await page.route("**/api/automation/*", (route) => {
+        const op = route.request().url().split("/").at(-1);
+        if (op.startsWith("workspace")) return route.fallback();
+        if (op === "authorize") {
+          requests.push(route.request().postDataJSON());
+          if (lost)
+            return route.fulfill({ status: 504, json: { error: "回执丢失" } });
+          if (requests.length === 1)
+            return route.fulfill({
+              status: 400,
+              json: { error: "核验暂时失败" },
+            });
+          return route.fulfill({ json: { gameId: "201", freeEnabled: true } });
+        }
+        return route.fulfill({
+          json: {
+            day: gameDay(Date.now()),
+            roles:
+              lost && requests.length
+                ? [
+                    {
+                      id: requests[0].id,
+                      gameId: "201",
+                      name: "扫码甲",
+                      plan: {
+                        enabled: false,
+                        keepOnline: false,
+                        tasks: [],
+                        spend: [],
+                      },
+                    },
+                  ]
+                : [],
+            runs: [],
+          },
+        });
+      });
+      const qrImage = "https://open.weixin.qq.com/connect/qrcode/test-qr-only";
+      await page.route(qrImage, (route) =>
+        route.fulfill({ path: "public/icons/xiaoyugan.png" }),
+      );
+      await page.route("**/api/weixin/connect/app/qrconnect?*", (route) =>
+        route.fulfill({
+          contentType: "text/html",
+          body: `<img class="auth_qrcode" src="${qrImage}">`,
+        }),
+      );
+      await page.route("**/api/weixin/connect/l/qrconnect?*", (route) =>
+        route.fulfill({
+          body: "window.wx_errcode=405;window.wx_redirecturl='/?code=fakecode';",
+        }),
+      );
+      await page.route("**/api/hortor/**", (route) =>
+        route.fulfill({
+          json: {
+            meta: { errCode: 0 },
+            data: { combUser: { uid: "fake-user", secret: "synthetic-only" } },
+          },
+        }),
+      );
+      const reply = (data) =>
+        Buffer.from(g_utils.encode({ body: g_utils.bon.encode(data) }));
+      await page.route("**/login/serverlist?*", (route) =>
+        route.fulfill({
+          body: reply({
+            roles: [
+              { name: "扫码甲", roleId: 201, serverId: 1027, power: 100 },
+              { name: "扫码乙", roleId: 202, serverId: 1028, power: 90 },
+            ],
+          }),
+        }),
+      );
+      // The two server roles have separate credentials but share a login ID.
+      let issued = 0;
+      await page.route("**/login/authuser?*", (route) =>
+        route.fulfill({
+          body: reply({
+            roleToken: `synthetic-qr-only-${++issued}`,
+            roleId: 71001,
+          }),
+        }),
+      );
+      await page.goto("/tokens");
+      await page
+        .getByRole("complementary", { name: "角色列表" })
+        .getByRole("button", { name: "添加角色" })
+        .click();
+      await page.getByText("微信扫码获取", { exact: true }).click();
+      await page
+        .getByRole("button", { name: "获取二维码", exact: true })
+        .click();
+      const form = page.locator(".wx-qrcode-import");
+      for (const label of ["扫码甲", "扫码乙"]) {
+        await form
+          .getByRole("row")
+          .filter({ hasText: label })
+          .getByRole("button", { name: "添加" })
+          .click({ timeout: 7500 });
+        await expect(
+          form.getByRole("checkbox", {
+            name: new RegExp(`${label}.*同时开启后台托管`),
+          }),
+        ).not.toBeChecked();
+      }
+      await expect(form).not.toContainText("synthetic-qr-only");
+      await expect(form).toContainText(
+        "按各玩法的开放时间自动做免费任务并领奖",
+      );
+      await form
+        .getByRole("checkbox", { name: /扫码甲.*同时开启后台托管/ })
+        .check();
+      expect(requests).toEqual([]);
+      expect(records.get("gameTokens").value).not.toContain(
+        "synthetic-qr-only",
+      );
+      const submit = form.getByRole("button", { name: /导入并开启托管/ });
+      await submit.click();
+      if (lost) {
+        await expect(form).not.toBeVisible();
+        await expect(page.getByText(/计划已暂停/).first()).toBeVisible();
+        expect(requests).toHaveLength(1);
+        return;
+      }
+      await expect(form.getByText("核验暂时失败")).toBeVisible();
+      await expect(form.locator(".role-choice")).toHaveCount(1);
+      await submit.click();
+      await expect(form).not.toBeVisible();
+      expect(requests).toHaveLength(2);
+      expect(requests[1]).toEqual(requests[0]);
+      expect(requests[0]).toEqual({
+        id: expect.any(String),
+        name: expect.stringContaining("扫码甲"),
+        roleId: 201,
+        token: expect.stringContaining("synthetic-qr-only"),
+        server: "1000服",
+        startFree: true,
+      });
+      expect(JSON.parse(requests[0].token)).toMatchObject({
+        roleToken: "synthetic-qr-only-1",
         roleId: 71001,
-      }),
-    }),
+      });
+      const saved = JSON.parse(records.get("gameTokens").value).filter(
+        (t) => t.importMethod === "wxQrcode",
+      );
+      expect(saved).toMatchObject([
+        { roleId: 201, serverId: 1027 },
+        { roleId: 202, serverId: 1028 },
+      ]);
+      expect(saved.map((t) => JSON.parse(t.token).roleId)).toEqual([
+        71001, 71001,
+      ]);
+      expect(await page.evaluate(() => localStorage.length)).toBe(0);
+    },
   );
-  await page.goto("/tokens");
-  await page
-    .getByRole("complementary", { name: "角色列表" })
-    .getByRole("button", { name: "添加角色" })
-    .click();
-  await page.getByText("微信扫码获取", { exact: true }).click();
-  await page.getByRole("button", { name: "获取二维码", exact: true }).click();
-  const form = page.locator(".wx-qrcode-import");
-  for (const label of ["扫码甲", "扫码乙"]) {
-    await form
-      .getByRole("row")
-      .filter({ hasText: label })
-      .getByRole("button", { name: "添加" })
-      .click({ timeout: 7500 });
-    await expect(
-      form.getByRole("checkbox", {
-        name: new RegExp(`${label}.*同时开启后台托管`),
-      }),
-    ).not.toBeChecked();
-  }
-  await expect(form).not.toContainText("synthetic-qr-only");
-  await expect(form).toContainText("按各玩法的开放时间自动做免费任务并领奖");
-  await form
-    .getByRole("checkbox", { name: /扫码甲.*同时开启后台托管/ })
-    .check();
-  expect(requests).toEqual([]);
-  expect(records.get("gameTokens").value).not.toContain("synthetic-qr-only");
-  const submit = form.getByRole("button", { name: /导入并开启托管/ });
-  await submit.click();
-  await expect(form.getByText("核验暂时失败")).toBeVisible();
-  await expect(form.locator(".role-choice")).toHaveCount(1);
-  await submit.click();
-  await expect(form).not.toBeVisible();
-  expect(requests).toHaveLength(2);
-  expect(requests[1]).toEqual(requests[0]);
-  expect(requests[0]).toEqual({
-    id: expect.any(String),
-    name: expect.stringContaining("扫码甲"),
-    roleId: 201,
-    token: expect.stringContaining("synthetic-qr-only"),
-    server: "1000服",
-    startFree: true,
-  });
-  expect(JSON.parse(requests[0].token)).toMatchObject({
-    roleToken: "synthetic-qr-only-1",
-    roleId: 71001,
-  });
-  const saved = JSON.parse(records.get("gameTokens").value).filter(
-    (t) => t.importMethod === "wxQrcode",
-  );
-  expect(saved).toMatchObject([
-    { roleId: 201, serverId: 1027 },
-    { roleId: 202, serverId: 1028 },
-  ]);
-  expect(saved.map((t) => JSON.parse(t.token).roleId)).toEqual([71001, 71001]);
-  expect(await page.evaluate(() => localStorage.length)).toBe(0);
-});
 
 test("九个长名角色同一行显示日常、周常和活动，笔记本和手机精简模式都能看全九行", async ({
   page,

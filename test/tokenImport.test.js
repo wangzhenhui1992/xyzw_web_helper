@@ -200,3 +200,46 @@ test("删除角色会清理选中项和分组并暂停范围发生变化的前�
     [false, true],
   );
 });
+
+test("游戏窗口按角色和渠道取 BIN，微信和手机可临时生成，抖音只查对应 ID", () => {
+  const saved = {
+    roleId: 21,
+    serverId: "1027",
+    id: "one",
+    combUser: { synthetic: true },
+  };
+  const read = (id) => {
+    assert.equal(id, "one");
+    return "raw";
+  };
+  const make = (comb, server) => {
+    assert.equal(comb, saved.combUser);
+    assert.equal(server, "1027");
+    return "generated";
+  };
+  for (const importMethod of ["wxQrcode", "mobile"])
+    assert.equal(
+      tokenImport.roleLoginBin({ ...saved, importMethod }, read, make),
+      "generated",
+    );
+  assert.equal(
+    tokenImport.roleLoginBin(
+      { ...saved, importMethod: "dyQrcode" },
+      read,
+      make,
+    ),
+    "raw",
+  );
+  assert.throws(
+    () => tokenImport.roleLoginBin({ ...saved, serverId: null }, read, make),
+    /区服/,
+  );
+  assert.equal(tokenImport.roleLoginBin({ id: "one" }, read, make), "raw");
+});
+test("扫码托管回执丢失后按游戏角色对账，不能仅凭相同本地编号认定成功", () => {
+  const role = { id: "one", roleId: 21 };
+  const match = { id: "two", gameId: "21" };
+  const mismatch = { id: "one", gameId: "23" };
+  assert.equal(tokenImport.hostedMatch(role, [mismatch]), undefined);
+  assert.equal(tokenImport.hostedMatch(role, [mismatch, match]), match);
+});

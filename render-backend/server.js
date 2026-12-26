@@ -8,6 +8,7 @@ import dotenv from "dotenv";
 import express from "express";
 import cron from "node-cron";
 import { createApiKeyMiddleware } from "./lib/apiKeyAuth.js";
+import { createCronRegistry } from "./lib/cronRegistry.js";
 import { GameClient } from "./lib/gameClient.js";
 
 dotenv.config();
@@ -327,60 +328,13 @@ async function logToDb(taskId, tokenName, taskType, status, message) {
 }
 
 // ==================== 定时任务调度 ====================
-const cronJobs = new Map();
-
-async function registerAllCrons() {
-  for (const job of cronJobs.values()) job.stop();
-  cronJobs.clear();
-
-  const { data: tasks } = await supabase
-    .from("cron_tasks")
-    .select("*")
-    .eq("enabled", true);
-  if (!tasks) return;
-
-  for (const task of tasks) {
-    registerCron(task);
-  }
-  addLog("INFO", "cron", `已注册 ${tasks.length} 个定时任务`);
-}
-
-function registerCron(task) {
-  if (cronJobs.has(task.id)) {
-    cronJobs.get(task.id).stop();
-  }
-  // 兼容旧字段 cron_expression 和新字段 cron_expr
-  const cronExpr = task.cron_expr || task.cron_expression;
-  if (!task.enabled || !cronExpr) return;
-
-  try {
-    const job = cron.schedule(
-      cronExpr,
-      () => {
-        executeTask(task).catch((err) => {
-          addLog("ERROR", "cron", `任务执行异常: ${task.name}`, {
-            error: err.message,
-          });
-        });
-      },
-      { timezone: "Asia/Shanghai" },
-    );
-    cronJobs.set(task.id, job);
-    addLog(
-      "INFO",
-      "cron",
-      `注册定时任务: ${task.name} (${cronExpr} Asia/Shanghai)`,
-    );
-  } catch (err) {
-    addLog("ERROR", "cron", `注册失败: ${task.name}`, { error: err.message });
-  }
-}
+const cronJobs = createCronRegistry({ cron, supabase, executeTask, addLog });
 
 async function init() {
   addLog("INFO", "server", "服务器启动中...");
   addLog("INFO", "server", `Supabase: ${process.env.SUPABASE_URL}`);
 
-  await registerAllCrons();
+  await cronJobs.reload();
 
   // 每天中午12点清理前一天的任务日志
   cron.schedule(
@@ -410,7 +364,7 @@ async function init() {
   setInterval(
     async () => {
       addLog("INFO", "cron", "重新加载定时任务配置...");
-      await registerAllCrons();
+      await cronJobs.reload();
     },
     5 * 60 * 1000,
   );
@@ -425,6 +379,7 @@ app.get("/health", (req, res) => {
     status: "ok",
     time: new Date().toISOString(),
     activeCrons: cronJobs.size,
+    staleCrons: cronJobs.stale,
     logsInMemory: logs.length,
   });
 });
@@ -474,7 +429,7 @@ app.post("/api/tasks", async (req, res) => {
     .insert(req.body)
     .select();
   if (error) return res.status(400).json({ error: error.message });
-  if (data && data[0]) registerCron(data[0]);
+  if (data?.[0]) cronJobs.replace(data[0].id, data[0]);
   res.json(data);
 });
 
@@ -485,7 +440,8 @@ app.patch("/api/tasks/:id", async (req, res) => {
     .eq("id", req.params.id)
     .select();
   if (error) return res.status(400).json({ error: error.message });
-  await registerAllCrons();
+  cronJobs.replace(req.params.id, data?.[0]);
+  await cronJobs.reload();
   res.json(data);
 });
 
@@ -495,7 +451,8 @@ app.delete("/api/tasks/:id", async (req, res) => {
     .delete()
     .eq("id", req.params.id);
   if (error) return res.status(400).json({ error: error.message });
-  await registerAllCrons();
+  cronJobs.replace(req.params.id);
+  await cronJobs.reload();
   res.json({ ok: true });
 });
 

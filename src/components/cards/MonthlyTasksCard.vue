@@ -16,6 +16,7 @@
         <div class="row-title">钓鱼进度</div>
         <div class="row-value">
           <span v-if="locks.fish">{{ locks.fish }}</span>
+          <span v-else-if="fishNum === null">待核实</span>
           <template v-else
             >{{ fishNum }} / {{ FISH_TARGET }}（{{ fishPercent }}%）</template
           >
@@ -25,6 +26,7 @@
         <div class="row-title">竞技场进度</div>
         <div class="row-value">
           <span v-if="locks.arena">{{ locks.arena }}</span>
+          <span v-else-if="arenaNum === null">待核实</span>
           <template v-else
             >{{ arenaNum }} / {{ ARENA_TARGET }}（{{
               arenaPercent
@@ -40,7 +42,7 @@
       <div class="action-row">
         <button
           class="action-button secondary"
-          :disabled="monthLoading || fishToppingUp || arenaToppingUp"
+          :disabled="busy"
           @click="fetchMonthlyActivity"
         >
           {{ monthLoading ? "刷新中..." : "刷新进度" }}
@@ -49,7 +51,7 @@
         <n-button-group v-if="!locks.fish">
           <n-button
             class="action-button"
-            :disabled="monthLoading || fishToppingUp"
+            :disabled="busy || fishNum === null"
             @click="topUpMonthly('fish')"
           >
             {{ fishToppingUp ? "补齐中..." : "钓鱼补齐" }}
@@ -59,14 +61,14 @@
             trigger="click"
             @select="onFishMoreSelect"
           >
-            <n-button :disabled="monthLoading || fishToppingUp">▾</n-button>
+            <n-button :disabled="busy || fishNum === null">▾</n-button>
           </n-dropdown>
         </n-button-group>
 
         <n-button-group v-if="!locks.arena">
           <n-button
             class="action-button"
-            :disabled="monthLoading || arenaToppingUp || !isArenaActivityOpen"
+            :disabled="busy || arenaNum === null || !isArenaActivityOpen"
             @click="topUpMonthly('arena')"
           >
             {{ arenaToppingUp ? "补齐中..." : "竞技场补齐" }}
@@ -77,7 +79,7 @@
             @select="onArenaMoreSelect"
           >
             <n-button
-              :disabled="monthLoading || arenaToppingUp || !isArenaActivityOpen"
+              :disabled="busy || arenaNum === null || !isArenaActivityOpen"
               >▾</n-button
             >
           </n-dropdown>
@@ -94,289 +96,135 @@
 
 <script setup>
 import { useMessage } from "naive-ui";
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { useGameClock } from "@/composables/useGameClock.js";
 import { useTokenStore } from "@/stores/tokenStore";
 import { taskLocks } from "@/tasks/unlocks.js";
+import { ARENA_TARGET, FISH_TARGET } from "@/utils/batch/constants.js";
+import { runWithDailyTaskLock } from "@/utils/dailyTaskState.js";
+import { arenaOpen, monthInfo } from "@/utils/gameWindows.js";
+import {
+  monthlyProgress,
+  topUpMonthly as runMonthly,
+} from "@/utils/monthlyTopUp.js";
+import { roleOperation } from "@/utils/roleOperation.js";
 import MyCard from "../Common/MyCard.vue";
 
 const tokenStore = useTokenStore();
 const message = useMessage();
 const locks = computed(() => taskLocks(tokenStore.gameData?.roleInfo?.role));
 
-const FISH_TARGET = 320;
-const ARENA_TARGET = 240;
-
 const monthLoading = ref(false);
 const fishToppingUp = ref(false);
 const arenaToppingUp = ref(false);
 const monthActivity = ref(null);
-
-const now = new Date();
-const daysInMonth = new Date(
-  now.getFullYear(),
-  now.getMonth() + 1,
-  0,
-).getDate();
-const dayOfMonth = now.getDate();
-const remainingDays = computed(() => Math.max(0, daysInMonth - dayOfMonth));
-const monthProgress = computed(() =>
-  Math.min(1, Math.max(0, dayOfMonth / daysInMonth)),
+const busy = computed(
+  () => monthLoading.value || fishToppingUp.value || arenaToppingUp.value,
 );
-
-const myMonthInfo = computed(() => monthActivity.value?.myMonthInfo || {});
-const myArenaInfo = computed(() => monthActivity.value?.myArenaInfo || {});
-
-const fishNum = computed(() => Number(myMonthInfo.value?.["2"]?.num || 0));
-const arenaNum = computed(() => Number(myArenaInfo.value?.num || 0));
+const time = useGameClock();
+const remainingDays = computed(() => {
+  const { day, days } = monthInfo(time.value);
+  return days - day;
+});
+const progress = (type, at) =>
+  monthlyProgress(
+    monthActivity.value,
+    type,
+    at,
+    tokenStore.selectedToken?.roleId ??
+      tokenStore.gameData?.roleInfo?.role?.roleId,
+  );
+const fishNum = computed(() => progress("fish", time.value)?.num ?? null);
+const arenaNum = computed(() => progress("arena", time.value)?.num ?? null);
 const fishPercent = computed(() =>
   Math.min(100, Math.round((fishNum.value / FISH_TARGET) * 100)),
 );
 const arenaPercent = computed(() =>
   Math.min(100, Math.round((arenaNum.value / ARENA_TARGET) * 100)),
 );
-
-const fishShouldBe = computed(() =>
-  remainingDays.value === 0
-    ? FISH_TARGET
-    : Math.min(FISH_TARGET, Math.ceil(monthProgress.value * FISH_TARGET)),
-);
-const arenaShouldBe = computed(() =>
-  remainingDays.value === 0
-    ? ARENA_TARGET
-    : Math.min(ARENA_TARGET, Math.ceil(monthProgress.value * ARENA_TARGET)),
-);
-
+const isArenaActivityOpen = computed(() => arenaOpen(time.value));
 const fishMoreOptions = [{ label: "一键完成", key: "complete-fish" }];
 const arenaMoreOptions = [{ label: "一键完成", key: "complete-arena" }];
-
-const isConnected = computed(() => {
-  if (!tokenStore.selectedToken) return false;
-  return (
-    tokenStore.getWebSocketStatus(tokenStore.selectedToken.id) === "connected"
-  );
+const onFishMoreSelect = (key) => {
+  if (key === "complete-fish") return topUpMonthly("fish", true);
+};
+const onArenaMoreSelect = (key) => {
+  if (key === "complete-arena") return topUpMonthly("arena", true);
+};
+const isConnected = computed(
+  () =>
+    !!tokenStore.selectedToken &&
+    tokenStore.getWebSocketStatus(tokenStore.selectedToken.id) === "connected",
+);
+let disposed = false;
+onBeforeUnmount(() => {
+  disposed = true;
 });
-
-const isArenaActivityOpen = computed(() => {
-  const hour = new Date().getHours();
-  return hour >= 6 && hour < 22;
-});
-
-const fetchMonthlyActivity = async () => {
-  if (!tokenStore.selectedToken) return message.warning("请先选择Token");
-  if (!isConnected.value) return;
+function operationFor(tokenId) {
+  return roleOperation({
+    tokenStore,
+    tokenId,
+    stopped: () =>
+      disposed ||
+      tokenStore.selectedToken?.id !== tokenId ||
+      !isConnected.value,
+  });
+}
+async function fetchMonthlyActivity() {
+  if (!isConnected.value || busy.value) return;
   monthLoading.value = true;
   try {
-    const tokenId = tokenStore.selectedToken.id;
-    const result = await tokenStore.sendMessageWithPromise(
-      tokenId,
+    const result = await operationFor(tokenStore.selectedToken.id).send(
       "activity_get",
-      {},
-      10000,
     );
-    const act = result?.activity || result?.body?.activity || result;
-    monthActivity.value = act || null;
-    if (act) message.success("月度任务进度已更新");
+    monthActivity.value = result?.activity ?? result;
   } catch (e) {
-    message.error(`获取月度任务失败：${e.message}`);
+    monthActivity.value = null;
+    if (!disposed) message.error(e.message);
   } finally {
     monthLoading.value = false;
   }
-};
-
-const getTodayStartSec = () => {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  return Math.floor(d.getTime() / 1000);
-};
-const isTodayAvailable = (lastTimeSec) => {
-  if (!lastTimeSec || typeof lastTimeSec !== "number") return true;
-  return lastTimeSec < getTodayStartSec();
-};
-
-const topUpMonthly = (type) => {
-  const isFish = type === "fish";
-  const target = isFish ? FISH_TARGET : ARENA_TARGET;
-  const current = isFish ? fishNum.value : arenaNum.value;
-  const shouldBe = isFish ? fishShouldBe.value : arenaShouldBe.value;
-  const need = Math.max(0, shouldBe - current);
-  if (need <= 0) return message.success("当前进度已达标，无需补齐");
-  return isFish
-    ? autoTopUpFish(need, shouldBe, target)
-    : autoTopUpArena(need, shouldBe, target);
-};
-
-const completeMonthly = (type) => {
-  const isFish = type === "fish";
-  const target = isFish ? FISH_TARGET : ARENA_TARGET;
-  const current = isFish ? fishNum.value : arenaNum.value;
-  const need = Math.max(0, target - current);
-  if (need <= 0) return message.success("已满额，无需完成");
-  return isFish
-    ? autoTopUpFish(need, target, target)
-    : autoTopUpArena(need, target, target);
-};
-
-const onFishMoreSelect = (key) => {
-  if (key === "complete-fish") completeMonthly("fish");
-};
-const onArenaMoreSelect = (key) => {
-  if (key === "complete-arena") completeMonthly("arena");
-};
-
-const autoTopUpFish = async (need, shouldBe, target) => {
-  if (!tokenStore.selectedToken) return message.warning("请先选择Token");
-  if (!isConnected.value) return message.warning("请先建立WS连接");
-  if (locks.value.fish) return message.warning(locks.value.fish);
-  fishToppingUp.value = true;
+}
+async function topUpMonthly(type, complete = false) {
+  if (busy.value || !isConnected.value || locks.value[type]) return;
+  const previous = progress(type, Date.now());
+  if (!previous) return message.warning("请先刷新月度进度");
+  const running = type === "fish" ? fishToppingUp : arenaToppingUp;
+  running.value = true;
   try {
-    const tokenId = tokenStore.selectedToken.id;
-    let role = tokenStore.gameData?.roleInfo?.role;
-    if (!role) {
-      try {
-        await tokenStore.sendGetRoleInfo(tokenId);
-      } catch {}
-      role = tokenStore.gameData?.roleInfo?.role;
-    }
-    let freeUsed = 0;
-    const lastFreeTime = Number(
-      role?.statisticsTime?.["artifact:normal:lottery:time"] || 0,
+    const { id, roleId } = tokenStore.selectedToken;
+    const operation = operationFor(id);
+    const role = (await operation.send("role_getroleinfo"))?.role;
+    if (taskLocks(role)[type]) throw new Error(taskLocks(role)[type]);
+    const result = await runWithDailyTaskLock(id, () =>
+      runMonthly({
+        operation,
+        role,
+        roleId,
+        type,
+        complete,
+        previous,
+        onActivity: (activity) => {
+          monthActivity.value = activity;
+        },
+      }),
     );
-    if (isTodayAvailable(lastFreeTime)) {
-      message.info("检测到今日免费钓鱼次数，开始消耗 3 次");
-      for (let i = 0; i < 3; i++) {
-        try {
-          await tokenStore.sendMessageWithPromise(
-            tokenId,
-            "artifact_lottery",
-            { lotteryNumber: 1, newFree: true, type: 1 },
-            8000,
-          );
-          freeUsed++;
-          await new Promise((r) => setTimeout(r, 500));
-        } catch {
-          break;
-        }
-      }
-      if (freeUsed > 0) await fetchMonthlyActivity();
-    }
-    let remaining = Math.max(0, shouldBe - fishNum.value);
-    if (remaining <= 0) return message.success("已通过免费次数完成当日目标");
-    message.info(`开始付费钓鱼补齐：共需 ${remaining} 次（每次最多10）`);
-    while (remaining > 0) {
-      const batch = Math.min(10, remaining);
-      try {
-        await tokenStore.sendMessageWithPromise(
-          tokenId,
-          "artifact_lottery",
-          { lotteryNumber: batch, newFree: true, type: 1 },
-          12000,
-        );
-      } catch (e) {
-        message.error(`钓鱼失败：${e.message}`);
-        break;
-      }
-      remaining -= batch;
-      await new Promise((r) => setTimeout(r, 800));
-    }
-    await fetchMonthlyActivity();
-    if (fishNum.value >= shouldBe || fishNum.value >= target)
-      message.success("钓鱼补齐完成");
-    else message.warning("钓鱼补齐已停止，未达到目标");
-  } finally {
-    fishToppingUp.value = false;
-  }
-};
-
-const pickArenaTargetId = (targets) => {
-  const candidate =
-    targets?.rankList?.[0] ||
-    targets?.roleList?.[0] ||
-    targets?.targets?.[0] ||
-    targets?.targetList?.[0] ||
-    targets?.list?.[0];
-
-  if (candidate?.roleId) return candidate.roleId;
-  if (candidate?.id) return candidate.id;
-  return targets?.roleId || targets?.id;
-};
-
-const autoTopUpArena = async (need, shouldBe, target) => {
-  if (!tokenStore.selectedToken) return message.warning("请先选择Token");
-  if (!isConnected.value) return message.warning("请先建立WS连接");
-  if (!isArenaActivityOpen.value)
-    return message.warning("竞技场活动已关闭，请在 6:00-22:00 时间段内操作");
-  if (locks.value.arena) return message.warning(locks.value.arena);
-  arenaToppingUp.value = true;
-  try {
-    const tokenId = tokenStore.selectedToken.id;
-    try {
-      await tokenStore.sendMessageWithPromise(
-        tokenId,
-        "arena_startarea",
-        {},
-        6000,
+    if (!disposed)
+      message[result.status === "completed" ? "success" : "warning"](
+        result.reason,
       );
-    } catch {}
-    let safetyCounter = 0;
-    const safetyMaxFights = 100;
-    let round = 1;
-    let remaining = need;
-    while (remaining > 0 && safetyCounter < safetyMaxFights) {
-      const planFights = Math.ceil(remaining / 2);
-      message.info(
-        `竞技场补齐 第${round}轮：计划战斗 ${planFights} 场（估算每胜+2）`,
-      );
-      for (let i = 0; i < planFights && safetyCounter < safetyMaxFights; i++) {
-        let targets;
-        try {
-          targets = await tokenStore.sendMessageWithPromise(
-            tokenId,
-            "arena_getareatarget",
-            {},
-            8000,
-          );
-        } catch (err) {
-          message.error(`获取竞技场目标失败：${err.message}`);
-          break;
-        }
-
-        console.info("[Arena] 获取竞技场目标响应", targets);
-        const targetId = pickArenaTargetId(targets);
-        if (!targetId) {
-          message.warning("未找到可用的竞技场目标，已停止此轮");
-          break;
-        }
-        try {
-          await tokenStore.sendMessageWithPromise(
-            tokenId,
-            "fight_startareaarena",
-            { targetId },
-            15000,
-          );
-        } catch (e) {
-          message.error(`竞技场对决失败：${e.message}`);
-        }
-        safetyCounter++;
-        await new Promise((r) => setTimeout(r, 1200));
-      }
-      await fetchMonthlyActivity();
-      remaining = Math.max(0, shouldBe - arenaNum.value);
-      round++;
-    }
-    if (arenaNum.value >= shouldBe || arenaNum.value >= target)
-      message.success("竞技场补齐完成");
-    else if (safetyCounter >= safetyMaxFights)
-      message.warning("达到安全上限，已停止竞技场补齐");
-    else message.warning("竞技场补齐已停止，未达到目标");
+  } catch (e) {
+    monthActivity.value = null;
+    if (!disposed) message.warning(`${e.message}，请刷新进度后核实`);
   } finally {
-    arenaToppingUp.value = false;
+    running.value = false;
   }
-};
-
+}
 watch(
   isConnected,
   (connected) => {
     if (connected) fetchMonthlyActivity();
+    else monthActivity.value = null;
   },
   { immediate: true },
 );

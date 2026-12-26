@@ -5,7 +5,7 @@
         <n-notification-provider>
           <n-dialog-provider>
             <div id="app">
-              <router-view />
+              <ConnectionLeases><router-view /></ConnectionLeases>
             </div>
           </n-dialog-provider>
         </n-notification-provider>
@@ -17,6 +17,7 @@
 <script setup>
 import { darkTheme } from "naive-ui";
 import { computed, onMounted, onUnmounted } from "vue";
+import ConnectionLeases from "@/components/Common/ConnectionLeases.vue";
 import { useTheme } from "@/composables/useTheme";
 
 const { isDark, initTheme, setupSystemThemeListener, updateReactiveState } =

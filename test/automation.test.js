@@ -4593,3 +4593,162 @@ test("定时变异塔先补章奖，逐场结算，再领取本轮刚达标的�
   assert.equal(count("evotower_claimtask"), 1);
   assert.equal(results["weird-tower-tasks"].status, "completed");
 });
+
+test("托管竞技场与灯神领券在计数和时间戳不配对时不使用资源，超额回读不计为免费完成", async () => {
+  for (const [mode, key, cmd] of [
+    ["13", "area:arena:last", "fight_startareaarena"],
+    ["tickets", "genie:sweep:buy", "genie_buysweep"],
+  ]) {
+    for (const [count, stamp, increment, expected, expectedStatus] of [
+      [3, undefined, 1, 0, "deferred"],
+      [3, 0, 1, 0, "deferred"],
+      [undefined, dayStart, 1, 0, "deferred"],
+      [3, dayStart + 86400, 1, 0, "deferred"],
+      [3, dayStart - 1, 1, 3, "completed"],
+      [2, dayStart, 1, 1, "completed"],
+      [2, dayStart, 2, 1, "deferred"],
+      [1, dayStart, 2, 1, "deferred"],
+      [1, dayStart, 0, 1, "deferred"],
+    ]) {
+      const f = fixture();
+      f.raw.ModuleConf = { 10034: { condition: [{ type: 1, value: 3001 }] } };
+      f.raw.genieSweepConf = {
+        1: { price: 0 },
+        2: { price: 0 },
+        3: { price: 0 },
+      };
+      if (count !== undefined) f.role.statistics[key] = count;
+      if (stamp !== undefined) f.role.statisticsTime[key] = stamp;
+      const send = f.session.send;
+      let writes = 0;
+      f.session.send = async (name, ...args) => {
+        if (name === cmd) {
+          writes++;
+          const before =
+            f.role.statisticsTime[key] >= dayStart ? f.role.statistics[key] : 0;
+          f.role.statistics[key] = before + increment;
+          f.role.statisticsTime[key] = dayStart + 1;
+          return {};
+        }
+        return send(name, ...args);
+      };
+      const result = await f.run({
+        mode,
+        scheduled: true,
+        slots: [{ id: mode, at: morning, until: morning + 60000 }],
+      });
+      assert.equal(writes, expected, `${mode} · ${count} · ${stamp}`);
+      assert.equal(result.results[mode].status, expectedStatus);
+      if (increment > 1) {
+        const review = taskReview(
+          {
+            view: result.view,
+            locks: result.view.locks,
+            history: [
+              {
+                start: morning,
+                status: "partial",
+                mode,
+                results: result.results,
+              },
+            ],
+          },
+          morning,
+        );
+        assert.equal(review.issues[mode].verifySpend, true);
+      }
+    }
+  }
+});
+
+test("福利签到只核实当天真实领取时间，扩展时间或未来时间均不能作为领取凭据", async () => {
+  for (const [stamp, confirmed] of [
+    [dayStart - 1, false],
+    [dayStart + 86400, false],
+    [dayStart + 1, true],
+  ]) {
+    const f = fixture();
+    f.role.signInReward = {
+      lastClaimTime: dayStart - 1,
+      endTime: dayStart + 86400,
+    };
+    const send = f.session.send;
+    f.session.send = async (cmd, ...args) => {
+      if (cmd === "system_signinreward")
+        f.role.signInReward.lastClaimTime = stamp;
+      return send(cmd, ...args);
+    };
+    const result = await f.run({ mode: "signin" });
+    assert.equal(f.count("system_signinreward"), 1);
+    assert.equal(
+      result.results.signin.status,
+      confirmed ? "completed" : "deferred",
+    );
+    assert.equal(
+      (result.view.confirmedTasks ?? []).includes("signin"),
+      confirmed,
+    );
+  }
+});
+
+test("游戏窗口原子接管，续租跨重启，重复交还与旧页面不会抢回连接", async (t) => {
+  const { service: s, restart, advance } = backend(t);
+  const id = credentials.id;
+  const gameId = await s.authorize(credentials);
+  s.configure(currentRole(s, id), managedPlan);
+  s.hold(id, "local");
+  const game = { from: "local", gameId };
+  assert.throws(
+    () => s.hold(id, "window", false, { ...game, gameId: "99999" }),
+    /角色与托管/,
+  );
+  assert.throws(() => s.hold("alias", "window", false, game), /托管记录/);
+  s.hold(id, "window", false, game);
+  assert.throws(() => s.release(id, "local"), /其他页面/);
+  assert.throws(() => s.hold(id, "local", true), /其他页面/);
+  advance(60000);
+  const next = restart();
+  next.hold(id, "window", true, game);
+  advance(60000);
+  next.tick();
+  await idle(next);
+  assert.equal(next.status().roles[0].held, true);
+  assert.equal(next.status().runs.length, 0);
+  assert.equal(next.release(id, "window").synced, true);
+  await idle(next);
+  assert.equal(next.status().runs[0].mode, "overview-sync");
+  assert.throws(() => next.hold(id, "window", true, game), /已结束/);
+});
+test("未托管的游戏窗口保护授权，关闭或过期后允许托管", async (t) => {
+  const { service: s, advance } = backend(t);
+  const id = credentials.id;
+  const game = { from: "local", gameId: "813" };
+  s.hold(id, "window", false, game);
+  await assert.rejects(s.authorize(credentials), /前台/);
+  await assert.rejects(
+    s.authorize({ ...credentials, id: "alias", roleId: "813" }),
+    /前台/,
+  );
+  s.release(id, "window");
+  s.hold(id, "other", false, game);
+  advance(91000);
+  assert.throws(() => s.hold(id, "other", true, game), /已结束/);
+  await s.authorize(credentials);
+});
+
+test("撤销托管后仍保护已打开的游戏窗口，关闭后允许再次授权", async (t) => {
+  const { service: s, restart } = backend(t);
+  const { id } = credentials;
+  const gameId = await s.authorize(credentials);
+  const game = { from: "local", gameId };
+  s.hold(id, "frame", false, game);
+  s.revoke(currentRole(s, id));
+  const next = restart();
+  next.hold(id, "frame", true, game);
+  await assert.rejects(
+    next.authorize({ ...credentials, id: "alias", roleId: gameId }),
+    /前台/,
+  );
+  next.release(id, "frame");
+  await next.authorize(credentials);
+});

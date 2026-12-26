@@ -305,3 +305,181 @@ test("备份导入不会将旧计划、其他角色的登录资料或消费许�
   assert.equal(json("scheduledTasks")[0].enabled, false);
   assert.equal(json(`daily-settings:${role.id}`).costsReviewed, false);
 });
+
+for (const operation of ["删除其他角色", "合并显示偏好", "合并其他角色"]) {
+  test(`${operation}保存期间刷新凭据，内存和数据库均保留新值`, async () => {
+    const other = { ...role, id: "other" };
+    const original = [role, other];
+    db.write([
+      { key: "gameTokens", value: JSON.stringify(original), revision: 0 },
+    ]);
+    const started = Promise.withResolvers();
+    const pending = Promise.withResolvers();
+    initializeWorkspace(db.read(), async (changes) => {
+      started.resolve();
+      await pending.promise;
+      return db.write(changes);
+    });
+    const roles = useWorkspaceRef("gameTokens", []);
+    let edit;
+    if (operation === "删除其他角色") {
+      edit = commitRoleEdit((m) =>
+        m.set("gameTokens", JSON.stringify([role])),
+      ).then((next) => {
+        roles.value = next;
+      });
+    } else {
+      if (operation === "合并显示偏好") appStorage.setItem("theme", "dark");
+      edit = restoreFullBackup(
+        backup(
+          operation === "合并显示偏好"
+            ? { tokenViewMode: "list" }
+            : { gameTokens: JSON.stringify([{ ...role, id: "additional" }]) },
+        ),
+      );
+    }
+    await started.promise;
+    roles.value[0] = { ...role, token: "renewed" };
+    const flush = Promise.all([flushWorkspace(), flushWorkspace()]);
+    pending.resolve();
+    await Promise.all([edit, flush]);
+    await flushWorkspace();
+    const expected =
+      operation === "删除其他角色"
+        ? [role.id]
+        : operation === "合并显示偏好"
+          ? [role.id, "other"]
+          : [role.id, "other", "additional"];
+    for (const list of [
+      json("gameTokens"),
+      JSON.parse(db.read().find((r) => r.key === "gameTokens").value),
+    ]) {
+      assert.equal(list[0].token, "renewed");
+      assert.deepEqual(
+        list.map((r) => r.id),
+        expected,
+      );
+    }
+    assert.equal(persistence.pending, 0);
+  });
+}
+
+for (const mode of ["merge", "replace"]) {
+  test(`备份 ${mode} 在连续刷新中同步更新角色列表，避免丢失或复活角色`, async () => {
+    const old = [role, { ...role, id: "other" }];
+    db.write([{ key: "gameTokens", value: JSON.stringify(old), revision: 0 }]);
+    const first = Promise.withResolvers();
+    const second = Promise.withResolvers();
+    const releaseFirst = Promise.withResolvers();
+    const releaseSecond = Promise.withResolvers();
+    let attempt = 0;
+    initializeWorkspace(db.read(), async (changes) => {
+      attempt++;
+      if (attempt === 1) {
+        first.resolve();
+        await releaseFirst.promise;
+      } else if (attempt === 2) {
+        second.resolve();
+        await releaseSecond.promise;
+      }
+      return db.write(changes);
+    });
+    const roles = useWorkspaceRef("gameTokens", []);
+    const restoring = restoreFullBackup(
+      backup({
+        gameTokens: JSON.stringify([{ ...role, id: "added" }]),
+      }),
+      mode,
+    );
+    await first.promise;
+    roles.value[0] = { ...role, token: "new" };
+    releaseFirst.resolve();
+    if (mode === "merge") await second.promise;
+    else await restoring;
+    const index = mode === "merge" ? 1 : 0;
+    roles.value[index] = { ...roles.value[index], token: "second" };
+    releaseSecond.resolve();
+    await restoring;
+    await flushWorkspace();
+    const expected =
+      mode === "merge"
+        ? [
+            [role.id, "new"],
+            ["other", "second"],
+            ["added", role.token],
+          ]
+        : [["added", "second"]];
+    for (const list of [
+      roles.value,
+      json("gameTokens"),
+      JSON.parse(db.read()[0].value),
+    ])
+      assert.deepEqual(
+        list.map((r) => [r.id, r.token]),
+        expected,
+      );
+    assert.equal(persistence.pending, 0);
+  });
+}
+
+test("导入计划时保留并发停用的旧计划和新增计划", async () => {
+  const old = { id: "one", enabled: true, selectedTokens: [role.id] };
+  db.write([
+    { key: "gameTokens", value: JSON.stringify([role]), revision: 0 },
+    { key: "scheduledTasks", value: JSON.stringify([old]), revision: 0 },
+  ]);
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  initializeWorkspace(db.read(), async (changes) => {
+    started.resolve();
+    await release.promise;
+    return db.write(changes);
+  });
+  const restoring = restoreFullBackup(
+    backup({ scheduledTasks: JSON.stringify([{ ...old, id: "two" }]) }),
+  );
+  await started.promise;
+  appStorage.setItem(
+    "scheduledTasks",
+    JSON.stringify([{ ...old, enabled: false }]),
+  );
+  release.resolve();
+  await restoring;
+  bind();
+  assert.deepEqual(json("scheduledTasks"), [
+    { ...old, enabled: false },
+    { ...old, id: "two", enabled: false },
+  ]);
+});
+
+test(
+  "导入失败后自动保存并发的普通改动，不重试导入",
+  { timeout: 3000 },
+  async () => {
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const saved = Promise.withResolvers();
+    let attempts = 0;
+    initializeWorkspace([], async (changes) => {
+      if (++attempts === 1) {
+        started.resolve();
+        await release.promise;
+        throw new Error("offline");
+      }
+      const receipt = db.write(changes);
+      saved.resolve();
+      return receipt;
+    });
+    const edit = restoreFullBackup(backup({ theme: "dark" }));
+    await started.promise;
+    appStorage.setItem("tokenViewMode", "list");
+    release.resolve();
+    await assert.rejects(edit, /offline/);
+    await saved.promise;
+    await flushWorkspace();
+    assert.deepEqual(db.read(), [
+      { key: "tokenViewMode", value: "list", revision: 1 },
+    ]);
+    assert.equal(attempts, 2);
+  },
+);

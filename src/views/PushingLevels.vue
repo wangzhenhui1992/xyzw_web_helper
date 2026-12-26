@@ -87,6 +87,7 @@
         <div class="torch-field">
           <span class="torch-label">火把类型</span>
           <n-select
+            :disabled="torchRunning"
             v-model:value="torchItemId"
             :options="torchOptions"
             size="small"
@@ -96,6 +97,7 @@
         <div class="torch-field">
           <span class="torch-label">使用数量（1-999）</span>
           <n-input-number
+            :disabled="torchRunning"
             v-model:value="torchQuantity"
             :min="1"
             :max="999"
@@ -115,7 +117,7 @@
         <n-button
           type="primary"
           size="small"
-          :disabled="!selectedTokenIds.length || allSelectedRunning"
+          :disabled="starting || !selectedTokenIds.length || allSelectedRunning"
           @click="startSelected"
         >
           开始推图
@@ -123,7 +125,7 @@
         <n-button
           type="error"
           size="small"
-          :disabled="!hasSelectedRunning"
+          :disabled="!starting && !hasAnyRunning && !torchRunning"
           @click="stopSelected"
         >
           全部停止
@@ -303,6 +305,12 @@ const logsContainer = ref(null);
 const logs = ref([]);
 const runningStates = reactive({});
 const torchRunning = ref(false);
+const starting = ref(false);
+let generation = 0;
+let disposed = false;
+let torchToken = null;
+const ownedClients = new Map();
+const connecting = new Map();
 const torchItemId = ref(1008);
 const torchQuantity = ref(150);
 const logFilterTokenId = ref(null);
@@ -367,10 +375,6 @@ const allSelectedRunning = computed(() => {
     selectedTokenIds.value.length > 0 &&
     selectedTokenIds.value.every((tokenId) => isRunning(tokenId))
   );
-});
-
-const hasSelectedRunning = computed(() => {
-  return selectedTokenIds.value.some((tokenId) => isRunning(tokenId));
 });
 
 const hasAnyRunning = computed(() => {
@@ -563,9 +567,7 @@ function groupChipStyle(group) {
 }
 
 function clearSelection() {
-  Object.keys(runningStates).forEach((tokenId) => {
-    stopOne(tokenId);
-  });
+  stopSelected();
   Object.keys(runningStates).forEach((tokenId) => {
     delete runningStates[tokenId];
   });
@@ -573,11 +575,12 @@ function clearSelection() {
   selectedGroupIds.value = [];
 }
 
-function initState(tokenId, tokenName) {
+function initState(tokenId, tokenName, running = true) {
   runningStates[tokenId] = {
     tokenId,
     tokenName,
-    running: true,
+    running,
+    roleId: getToken(tokenId)?.roleId,
     stopFlag: false,
     level: 0,
     bossName: "",
@@ -603,6 +606,7 @@ function initState(tokenId, tokenName) {
     torchBaseRemaining: 0,
     lastTorchFetch: 0,
   };
+  return runningStates[tokenId];
 }
 
 function addLog(tokenId, tokenName, msg, type = "info") {
@@ -754,64 +758,84 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function waitConnected(tokenId, timeoutMs = 3000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (isConnected(tokenId)) return true;
-    await sleep(200);
-  }
-  return isConnected(tokenId);
+function active(state) {
+  const token = getToken(state.tokenId);
+  return (
+    !disposed &&
+    !state.stopFlag &&
+    state.running &&
+    runningStates[state.tokenId] === state &&
+    token &&
+    token.roleId === state.roleId
+  );
 }
 
-async function ensureConnected(tokenId, retryCount = 2) {
-  if (isConnected(tokenId)) return true;
+// Both operations can borrow a pre-existing client. Only close clients opened
+// by this page, after the last push or torch user of that role has left.
+function releaseClient(tokenId) {
+  if (isRunning(tokenId) || torchToken === tokenId) return;
+  const client = ownedClients.get(tokenId);
+  ownedClients.delete(tokenId);
+  if (
+    client &&
+    tokenStore.getWebSocketClient(tokenId) === client &&
+    !tokenStore.isKeptOnline(tokenId)
+  )
+    tokenStore.closeWebSocketConnection(tokenId);
+}
 
+async function openClient(token) {
+  const { id } = token;
+  try {
+    const client = await tokenStore.createWebSocketConnection(
+      id,
+      token.token,
+      token.wsUrl,
+    );
+    if (client) ownedClients.set(id, client);
+  } finally {
+    connecting.delete(id);
+    releaseClient(id);
+  }
+}
+
+async function ensureConnected(tokenId, current) {
   const token = getToken(tokenId);
-  const tokenName = token?.name || tokenId;
-  if (!token) {
-    addLog(tokenId, tokenName, "重连失败：未找到账号数据", "error");
-    return false;
-  }
-
-  for (let attempt = 0; attempt < retryCount; attempt++) {
-    if (attempt > 0) {
-      addLog(
-        tokenId,
-        tokenName,
-        `重连尝试 ${attempt}/${retryCount}，等待 3 秒...`,
-        "warning",
-      );
-      await sleep(3000);
-    } else {
-      addLog(tokenId, tokenName, "WebSocket 断开，尝试连接...", "info");
-    }
-
+  if (!token || !current()) return false;
+  const name = getTokenName(tokenId);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt) await sleep(3000);
+    if (!current()) return false;
+    if (isConnected(tokenId)) return true;
     try {
-      await tokenStore.createWebSocketConnection(
-        tokenId,
-        token.token,
-        token.wsUrl,
-      );
-      if (await waitConnected(tokenId, 3000)) {
-        addLog(tokenId, tokenName, "WebSocket 连接成功", "success");
-        return true;
+      if (
+        !connecting.has(tokenId) &&
+        getWebSocketStatus(tokenId) !== "connecting"
+      ) {
+        connecting.set(tokenId, openClient(token));
       }
+      await connecting.get(tokenId);
+      for (
+        let i = 0;
+        i < 75 && current() && getWebSocketStatus(tokenId) === "connecting";
+        i++
+      ) {
+        await sleep(200);
+      }
+      if (!current()) return false;
+      if (isConnected(tokenId)) return true;
     } catch (error) {
-      addLog(tokenId, tokenName, `连接失败：${sanitizeError(error)}`, "error");
+      if (current())
+        addLog(tokenId, name, `连接失败：${sanitizeError(error)}`, "error");
     }
   }
-
-  addLog(
-    tokenId,
-    tokenName,
-    `WebSocket 连接失败，已重试 ${retryCount} 次，放弃`,
-    "error",
-  );
+  if (current()) addLog(tokenId, name, "WebSocket 连接失败，已停止", "error");
   return false;
 }
 
 async function fetchTorchInfo(tokenId, tokenName, { silent = false } = {}) {
-  if (!isConnected(tokenId)) return null;
+  const state = runningStates[tokenId];
+  if (!state || !active(state) || !isConnected(tokenId)) return null;
   try {
     const response = await tokenStore.sendMessageWithPromise(
       tokenId,
@@ -819,9 +843,8 @@ async function fetchTorchInfo(tokenId, tokenName, { silent = false } = {}) {
       {},
       10000,
     );
+    if (!active(state)) return null;
     const info = readTorchFromResponse(response);
-    const state = runningStates[tokenId] || initState(tokenId, tokenName);
-    if (state !== runningStates[tokenId]) runningStates[tokenId] = state;
     applyTorchInfo(state, info);
     if (!silent) {
       if (info.torchType > 0) {
@@ -849,7 +872,8 @@ async function fetchTorchInfo(tokenId, tokenName, { silent = false } = {}) {
   }
 }
 
-async function initializeBattleData(tokenId, tokenName) {
+async function initializeBattleData(state) {
+  const { tokenId, tokenName } = state;
   try {
     await tokenStore.sendMessageWithPromise(
       tokenId,
@@ -857,16 +881,18 @@ async function initializeBattleData(tokenId, tokenName) {
       {},
       10000,
     );
+    if (!active(state)) return;
     const response = await tokenStore.sendMessageWithPromise(
       tokenId,
       "fight_startlevel",
       {},
       10000,
     );
+    if (!active(state)) return;
     const version =
       response?.battleData?.version || response?.body?.battleData?.version;
     if (version) {
-      tokenStore.setBattleVersion(version);
+      tokenStore.setBattleVersion(version, tokenId);
       addLog(tokenId, tokenName, `battleVersion: ${version}`, "info");
     }
   } catch (error) {
@@ -879,7 +905,8 @@ async function initializeBattleData(tokenId, tokenName) {
   }
 }
 
-async function upgradeHangupReward(tokenId, tokenName) {
+async function upgradeHangupReward(state) {
+  const { tokenId, tokenName } = state;
   try {
     const roleInfo = await tokenStore.sendMessageWithPromise(
       tokenId,
@@ -907,7 +934,7 @@ async function upgradeHangupReward(tokenId, tokenName) {
       );
     }
 
-    if (coinCount <= 0) {
+    if (!Number.isSafeInteger(coinCount) || coinCount <= 0) {
       addLog(tokenId, tokenName, "知识币不足，跳过升级挂机奖励", "info");
       return;
     }
@@ -920,8 +947,7 @@ async function upgradeHangupReward(tokenId, tokenName) {
     );
     let used = 0;
     while (coinCount > 0) {
-      const state = runningStates[tokenId];
-      if (!state || state.stopFlag) break;
+      if (!active(state)) break;
 
       const upgradeNum = coinCount >= 50 ? 50 : coinCount >= 10 ? 10 : 1;
       try {
@@ -969,12 +995,13 @@ async function upgradeHangupReward(tokenId, tokenName) {
   }
 }
 
-async function runOneBattle(tokenId, tokenName) {
-  const state = runningStates[tokenId];
-  if (!state || state.stopFlag) return { stopped: true };
+async function runOneBattle(state) {
+  const { tokenId, tokenName } = state;
+  const current = () => active(state);
 
   let battleTime = 0;
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (!current()) return { stopped: true };
     try {
       const response = await tokenStore.sendMessageWithPromise(
         tokenId,
@@ -982,6 +1009,7 @@ async function runOneBattle(tokenId, tokenName) {
         {},
         15000,
       );
+      if (!current()) return { stopped: true };
       const body = responseBody(response);
       battleTime = pickNumber(body.battleTime, body.body?.battleTime) || 0;
       const syncedLevel = pickNumber(
@@ -1016,8 +1044,9 @@ async function runOneBattle(tokenId, tokenName) {
         "warning",
       );
     } catch (error) {
+      if (!current()) return { stopped: true };
       if (String(error?.message || "").includes("WebSocket") && attempt === 0) {
-        if (await ensureConnected(tokenId)) continue;
+        if (await ensureConnected(tokenId, current)) continue;
       }
 
       state.losses += 1;
@@ -1055,13 +1084,14 @@ async function runOneBattle(tokenId, tokenName) {
       `通过逢100关卡 ${state.level - 1}，自动升级挂机奖励`,
       "info",
     );
-    await upgradeHangupReward(tokenId, tokenName);
+    await upgradeHangupReward(state);
   }
 
   const startedAt = Date.now();
   let tick = 0;
-  while (state.countdown > 0 && !state.stopFlag) {
+  while (state.countdown > 0 && current()) {
     await sleep(1000);
+    if (!current()) return { stopped: true };
     tick += 1;
     state.countdown = Math.max(
       0,
@@ -1074,9 +1104,8 @@ async function runOneBattle(tokenId, tokenName) {
     }
   }
 
-  if (state.stopFlag) return { stopped: true };
-
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (!current()) return { stopped: true };
     try {
       const response = await tokenStore.sendMessageWithPromise(
         tokenId,
@@ -1084,6 +1113,7 @@ async function runOneBattle(tokenId, tokenName) {
         {},
         15000,
       );
+      if (!current()) return { stopped: true };
       const body = responseBody(response);
       const success = Boolean(body.success || body.isWin);
       const nextLevel = pickNumber(
@@ -1126,9 +1156,10 @@ async function runOneBattle(tokenId, tokenName) {
       }
       return { success: false, error: state.lastError };
     } catch (error) {
+      if (!current()) return { stopped: true };
       const errorMessage = sanitizeError(error);
       if (String(error?.message || "").includes("WebSocket") && attempt === 0) {
-        if (await ensureConnected(tokenId)) continue;
+        if (await ensureConnected(tokenId, current)) continue;
       }
 
       state.losses += 1;
@@ -1143,7 +1174,7 @@ async function runOneBattle(tokenId, tokenName) {
           `连续战斗异常 ${state.consecutiveErrors} 次，尝试断开重连...`,
           "warning",
         );
-        if (await ensureConnected(tokenId)) {
+        if (await ensureConnected(tokenId, current)) {
           state.consecutiveErrors = 0;
           addLog(tokenId, tokenName, "重连成功，继续推图", "success");
           if (attempt === 0) continue;
@@ -1174,89 +1205,90 @@ async function runOneBattle(tokenId, tokenName) {
 }
 
 async function startOne(tokenId) {
+  if (disposed || !getToken(tokenId)) return;
   const tokenName = getTokenName(tokenId);
   if (isRunning(tokenId)) {
     addLog(tokenId, tokenName, "该账号已在推图中", "warning");
     return;
   }
 
-  initState(tokenId, tokenName);
+  const state = initState(tokenId, tokenName);
   addLog(tokenId, tokenName, "开始推图", "success");
 
-  if (!(await ensureConnected(tokenId))) {
-    runningStates[tokenId].running = false;
-    runningStates[tokenId].lastError = "WebSocket 未连接";
-    return;
-  }
-
-  await initializeBattleData(tokenId, tokenName);
-
   try {
-    const roleInfo = await tokenStore.sendMessageWithPromise(
-      tokenId,
-      "role_getroleinfo",
-      {},
-      10000,
-    );
-    const body = responseBody(roleInfo);
-    const level = pickNumber(body.levelId, body.body?.levelId, body.currLevel);
-    if (level !== null) {
-      applyLevel(runningStates[tokenId], level);
-      addLog(tokenId, tokenName, `当前关卡：${level}`, "info");
+    if (!(await ensureConnected(tokenId, () => active(state)))) {
+      if (active(state)) state.lastError = "WebSocket 未连接";
+      return;
+    }
+    if (!active(state)) return;
+    await initializeBattleData(state);
+    if (!active(state)) return;
 
-      try {
-        const levelInfo = await tokenStore.sendMessageWithPromise(
-          tokenId,
-          "fight_level",
-          {},
-          10000,
-        );
-        const bossName =
-          levelInfo?.bossName ||
-          levelInfo?.body?.bossName ||
-          levelInfo?.role?.bossName ||
-          "";
-        applyLevel(runningStates[tokenId], level, bossName);
-        if (runningStates[tokenId].bossName) {
+    try {
+      const roleInfo = await tokenStore.sendMessageWithPromise(
+        tokenId,
+        "role_getroleinfo",
+        {},
+        10000,
+      );
+      if (!active(state)) return;
+      const body = responseBody(roleInfo);
+      const level = pickNumber(
+        body.levelId,
+        body.body?.levelId,
+        body.currLevel,
+      );
+      if (level !== null) {
+        applyLevel(state, level);
+        addLog(tokenId, tokenName, `当前关卡：${level}`, "info");
+
+        try {
+          const levelInfo = await tokenStore.sendMessageWithPromise(
+            tokenId,
+            "fight_level",
+            {},
+            10000,
+          );
+          if (!active(state)) return;
+          const bossName =
+            levelInfo?.bossName ||
+            levelInfo?.body?.bossName ||
+            levelInfo?.role?.bossName ||
+            "";
+          applyLevel(state, level, bossName);
+          if (state.bossName) {
+            addLog(tokenId, tokenName, `BOSS：${state.bossName}`, "info");
+          }
+        } catch (levelError) {
           addLog(
             tokenId,
             tokenName,
-            `BOSS：${runningStates[tokenId].bossName}`,
+            `获取BOSS信息失败：${sanitizeError(levelError)}`,
             "info",
           );
         }
-      } catch (levelError) {
-        addLog(
-          tokenId,
-          tokenName,
-          `获取BOSS信息失败：${sanitizeError(levelError)}`,
-          "info",
-        );
       }
+      // 启动时查询火把状态
+      await fetchTorchInfo(tokenId, tokenName, { silent: true });
+    } catch (error) {
+      addLog(
+        tokenId,
+        tokenName,
+        `获取当前关卡失败：${sanitizeError(error)}`,
+        "warning",
+      );
     }
-    // 启动时查询火把状态
-    await fetchTorchInfo(tokenId, tokenName, { silent: true });
-  } catch (error) {
-    addLog(
-      tokenId,
-      tokenName,
-      `获取当前关卡失败：${sanitizeError(error)}`,
-      "warning",
-    );
-  }
 
-  try {
-    while (runningStates[tokenId] && !runningStates[tokenId].stopFlag) {
-      const state = runningStates[tokenId];
+    while (active(state)) {
       // 周期性刷新火把
       if (Date.now() - (state.lastTorchFetch || 0) > TORCH_REFRESH_INTERVAL) {
         fetchTorchInfo(tokenId, tokenName, { silent: true }).catch(() => {});
       }
 
-      const result = await runOneBattle(tokenId, tokenName);
+      const result = await runOneBattle(state);
       if (result.stopped) break;
 
-      if (!state || state.stopFlag) break;
+      if (!active(state)) break;
 
       if (!result.success) {
         if (state.retries >= state.maxRetries) break;
@@ -1267,13 +1299,12 @@ async function startOne(tokenId) {
         break;
       }
 
-      await sleep(2000);
+      if (active(state)) await sleep(2000);
     }
   } catch (error) {
     addLog(tokenId, tokenName, `推图异常：${sanitizeError(error)}`, "error");
   } finally {
-    const state = runningStates[tokenId];
-    if (state) {
+    if (runningStates[tokenId] === state) {
       state.running = false;
       state.countdown = 0;
       const elapsed = Math.round((Date.now() - state.startTime) / 1000);
@@ -1283,117 +1314,133 @@ async function startOne(tokenId) {
         `推图结束：${state.wins}胜 ${state.losses}败，共 ${state.battles} 场，耗时 ${elapsed}s`,
         state.wins > 0 ? "success" : "warning",
       );
-      // 推图结束后再次查询火把状态
-      try {
-        if (isConnected(tokenId)) {
-          await fetchTorchInfo(tokenId, tokenName, { silent: true });
-        }
-      } catch {}
     }
+    releaseClient(tokenId);
   }
 }
 
 async function startSelected() {
-  for (const tokenId of selectedTokenIds.value) {
-    if (!isRunning(tokenId)) {
-      startOne(tokenId);
-      await sleep(2000);
+  if (starting.value || disposed) return;
+  const batch = generation;
+  const ids = [...selectedTokenIds.value];
+  starting.value = true;
+  try {
+    for (const tokenId of ids) {
+      if (batch !== generation) break;
+      if (!isRunning(tokenId) && selectedTokenIds.value.includes(tokenId)) {
+        void startOne(tokenId);
+        await sleep(2000);
+      }
     }
+  } finally {
+    if (batch === generation) starting.value = false;
   }
 }
 
 function stopOne(tokenId) {
-  const tokenName = getTokenName(tokenId);
   const state = runningStates[tokenId];
-  if (state) {
-    state.stopFlag = true;
-    addLog(tokenId, tokenName, "手动停止推图", "warning");
-  }
-  try {
-    tokenStore.closeWebSocketConnection(tokenId);
-  } catch {}
+  if (!state || !isRunning(tokenId)) return;
+  state.stopFlag = true;
+  addLog(tokenId, state.tokenName, "手动停止推图", "warning");
+  releaseClient(tokenId);
 }
 
 function stopSelected() {
-  selectedTokenIds.value.forEach((tokenId) => {
-    if (isRunning(tokenId)) stopOne(tokenId);
-  });
+  generation++;
+  starting.value = false;
+  for (const tokenId of Object.keys(runningStates)) stopOne(tokenId);
 }
 
 async function useTorchForSelected() {
-  if (!selectedTokenIds.value.length) return;
-
-  const option = torchOptions.find((item) => item.value === torchItemId.value);
-  const itemName = option?.label || `#${torchItemId.value}`;
-  const quantity = torchQuantity.value || 1;
+  if (disposed || torchRunning.value || !selectedTokenIds.value.length) return;
+  const itemId = torchItemId.value;
+  const itemName = torchOptions.find((item) => item.value === itemId)?.label;
+  const quantity = torchQuantity.value;
+  if (
+    !itemName ||
+    !Number.isSafeInteger(quantity) ||
+    quantity < 1 ||
+    quantity > 999
+  )
+    return message.warning("请检查火把类型和数量");
+  const batch = generation;
+  const roles = selectedTokenIds.value.map((id) => ({
+    id,
+    roleId: getToken(id)?.roleId,
+  }));
   torchRunning.value = true;
-
   let successCount = 0;
-  let failCount = 0;
-
-  for (const tokenId of selectedTokenIds.value) {
-    const tokenName = getTokenName(tokenId);
-    addLog(tokenId, tokenName, `开始使用 ${itemName} x${quantity}`, "info");
-    try {
-      if (!(await ensureConnected(tokenId))) {
-        addLog(tokenId, tokenName, `连接失败，跳过使用 ${itemName}`, "error");
-        failCount += 1;
-        continue;
-      }
-
-      // 1. 使用火把
-      await tokenStore.sendMessageWithPromise(
-        tokenId,
-        "item_consume",
-        { itemId: torchItemId.value, quantity },
-        10000,
-      );
-      // 2. 同一连接下立刻查询最新火把状态（不关闭连接）
+  try {
+    for (const { id: tokenId, roleId } of roles) {
+      if (batch !== generation) break;
+      const current = () =>
+        batch === generation &&
+        !!getToken(tokenId) &&
+        getToken(tokenId).roleId === roleId;
+      const tokenName = getTokenName(tokenId);
+      torchToken = tokenId;
       try {
-        const state = runningStates[tokenId] || initState(tokenId, tokenName);
-        if (state !== runningStates[tokenId]) runningStates[tokenId] = state;
-        const roleInfo = await tokenStore.sendMessageWithPromise(
+        if (!(await ensureConnected(tokenId, current)) || !current()) {
+          if (batch === generation)
+            addLog(
+              tokenId,
+              tokenName,
+              "连接或角色已变化，跳过使用火把",
+              "error",
+            );
+          continue;
+        }
+        addLog(tokenId, tokenName, `开始使用 ${itemName} x${quantity}`, "info");
+        await tokenStore.sendMessageWithPromise(
           tokenId,
-          "role_getroleinfo",
-          {},
+          "item_consume",
+          { itemId, quantity },
           10000,
         );
-        applyTorchInfo(state, readTorchFromResponse(roleInfo));
-      } catch (fetchError) {
+        if (!current()) continue;
+        successCount++;
         addLog(
           tokenId,
           tokenName,
-          `刷新火把状态失败：${sanitizeError(fetchError)}`,
-          "warning",
+          `使用 ${itemName} x${quantity} 完成`,
+          "success",
         );
+        const state =
+          runningStates[tokenId] || initState(tokenId, tokenName, false);
+        try {
+          const roleInfo = await tokenStore.sendMessageWithPromise(
+            tokenId,
+            "role_getroleinfo",
+            {},
+            10000,
+          );
+          if (current() && runningStates[tokenId] === state)
+            applyTorchInfo(state, readTorchFromResponse(roleInfo));
+        } catch {
+          if (current())
+            addLog(tokenId, tokenName, "火把状态待刷新", "warning");
+        }
+      } catch (error) {
+        if (current())
+          addLog(
+            tokenId,
+            tokenName,
+            `使用 ${itemName} 结果待核对：${sanitizeError(error)}`,
+            "error",
+          );
+      } finally {
+        torchToken = null;
+        releaseClient(tokenId);
       }
-
-      addLog(
-        tokenId,
-        tokenName,
-        `使用 ${itemName} x${quantity} 完成`,
-        "success",
-      );
-      successCount += 1;
-    } catch (error) {
-      addLog(
-        tokenId,
-        tokenName,
-        `使用 ${itemName} 失败：${sanitizeError(error)}`,
-        "error",
-      );
-      failCount += 1;
-    } finally {
-      try {
-        tokenStore.closeWebSocketConnection(tokenId);
-      } catch {}
     }
+    if (batch === generation) {
+      const text = `使用 ${itemName} 完成：成功 ${successCount} 个，未确认 ${roles.length - successCount} 个`;
+      if (roles.length === successCount) message.success(text);
+      else message.warning(text);
+    }
+  } finally {
+    torchRunning.value = false;
   }
-
-  torchRunning.value = false;
-  message.success(
-    `使用 ${itemName} 完成：成功 ${successCount} 个，失败 ${failCount} 个`,
-  );
 }
 
 onMounted(() => {
@@ -1403,18 +1450,9 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
-  if (tickTimer) {
-    clearInterval(tickTimer);
-    tickTimer = null;
-  }
-  Object.values(runningStates).forEach((state) => {
-    if (state?.running) {
-      state.stopFlag = true;
-      try {
-        tokenStore.closeWebSocketConnection(state.tokenId);
-      } catch {}
-    }
-  });
+  disposed = true;
+  stopSelected();
+  clearInterval(tickTimer);
 });
 </script>
 

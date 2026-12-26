@@ -119,25 +119,30 @@
         </header>
 
         <div class="game-frame-shell">
-          <iframe
-            :key="`${frame.scopeId}:${frameStates[frame.scopeId].revision}`"
-            :ref="(element) => setFrameElement(frame.scopeId, element)"
-            :src="frame.src"
-            :title="`${frame.name} 的游戏窗口`"
-            class="game-frame"
-            allow="fullscreen; autoplay"
-            @error="markFrameFatal(frame.scopeId)"
-          />
-          <div
-            v-if="frameStates[frame.scopeId]?.status === 'fatal'"
-            class="frame-error"
+          <GameWindow
+            :id="frame.tokenId"
+            @ready="armFrameTimeout(frame.scopeId)"
           >
-            <strong>该账号加载失败</strong>
-            <span>其他游戏窗口不受影响</span>
-            <button type="button" @click="reloadFrame(frame.scopeId)">
-              重试
-            </button>
-          </div>
+            <iframe
+              :key="`${frame.scopeId}:${frameStates[frame.scopeId].revision}`"
+              :ref="(element) => setFrameElement(frame.scopeId, element)"
+              :src="frame.src"
+              :title="`${frame.name} 的游戏窗口`"
+              class="game-frame"
+              allow="fullscreen; autoplay"
+              @error="markFrameFatal(frame.scopeId)"
+            />
+            <div
+              v-if="frameStates[frame.scopeId]?.status === 'fatal'"
+              class="frame-error"
+            >
+              <strong>该账号加载失败</strong>
+              <span>其他游戏窗口不受影响</span>
+              <button type="button" @click="reloadFrame(frame.scopeId)">
+                重试
+              </button>
+            </div>
+          </GameWindow>
         </div>
       </article>
     </main>
@@ -158,12 +163,12 @@ import {
   computed,
   nextTick,
   onBeforeMount,
-  onMounted,
   onUnmounted,
   reactive,
   ref,
 } from "vue";
 import { useRouter } from "vue-router";
+import GameWindow from "@/components/Common/GameWindow.vue";
 import { launchStorage } from "@/persistence/temporary";
 import {
   buildMultiGameFrameSrc,
@@ -431,10 +436,9 @@ function goToTokens() {
 }
 
 onBeforeMount(() => window.addEventListener("message", handleMessage));
-onMounted(() =>
-  frames.value.forEach((frame) => armFrameTimeout(frame.scopeId)),
-);
+
 onUnmounted(() => {
+  launchStorage.clear();
   window.removeEventListener("message", handleMessage);
   stopStripScrollAnimation();
   for (const scopeId of frameTimeouts.keys()) clearFrameTimeout(scopeId);

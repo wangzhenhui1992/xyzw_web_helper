@@ -7,7 +7,7 @@
           <div>
             <h2>批量日常任务</h2>
             <p>
-              本页任务需保持页面打开，离开后定时任务会暂停。关闭网页后也要执行，请在今日进度设置托管。
+              本页按北京时间执行定时任务，离开页面后暂停。关闭网页后也要执行，请在今日进度设置托管。
             </p>
           </div>
           <div class="batch-tools">
@@ -37,6 +37,16 @@
           </div>
           <div class="batch-tools">
             <span>本页定时任务 {{ scheduledTasks.length }} 个</span>
+            <n-text
+              v-if="
+                scheduledTasks.some(
+                  (task) => task.enabled && needsScheduleReview(task),
+                )
+              "
+              type="warning"
+            >
+              部分计划已暂停，请查看定时任务并重新确认时间及消耗
+            </n-text>
             <span v-if="shortestCountdownTask"
               >下次执行 · {{ shortestCountdownTask.task.name }} ({{
                 shortestCountdownTask.countdown.formatted
@@ -542,7 +552,7 @@
                   :disabled="
                     isRunning ||
                     selectedTokens.length === 0 ||
-                    !isWeirdTowerActivityOpen
+                    !isWeirdGachaActivityOpen
                   "
                 >
                   一键使用怪异塔道具
@@ -553,7 +563,7 @@
                   :disabled="
                     isRunning ||
                     selectedTokens.length === 0 ||
-                    !isWeirdTowerActivityOpen
+                    !isWeirdGachaActivityOpen
                   "
                 >
                   一键怪异塔合成
@@ -564,7 +574,7 @@
                   :disabled="
                     isRunning ||
                     selectedTokens.length === 0 ||
-                    !isWeirdTowerActivityOpen
+                    !isWeirdGachaActivityOpen
                   "
                 >
                   一键领取怪异塔免费道具
@@ -1876,7 +1886,7 @@
             }}</span>
           </div>
           <div style="margin-bottom: 4px">
-            <span style="color: #6b7280">运行时间：</span>
+            <span style="color: #6b7280">运行时间（北京时间）：</span>
             <span>{{
               task.runType === "daily" ? task.runTime : task.cronExpression
             }}</span>
@@ -1892,9 +1902,11 @@
               }"
             >
               {{
-                task.enabled
-                  ? taskCountdowns[task.id]?.formatted || "计算中..."
-                  : "已禁用"
+                !task.enabled
+                  ? "已禁用"
+                  : needsScheduleReview(task)
+                    ? "已暂停，请编辑并重新确认北京时间及消耗"
+                    : taskCountdowns[task.id]?.formatted || "暂无可执行时间"
               }}
             </span>
           </div>
@@ -1958,15 +1970,17 @@
             </n-radio-group>
           </div>
           <div class="setting-item" v-if="taskForm.runType === 'daily'">
-            <label class="setting-label">运行时间</label>
-            <n-time-picker v-model:value="taskForm.runTime" format="HH:mm" />
+            <label class="setting-label">运行时间（北京时间）</label>
+            <n-time-picker
+              v-model:formatted-value="taskForm.runTime"
+              format="HH:mm"
+            />
           </div>
           <div class="setting-item" v-if="taskForm.runType === 'cron'">
-            <label class="setting-label">Cron表达式</label>
+            <label class="setting-label">Cron表达式（北京时间）</label>
             <n-input
               v-model:value="taskForm.cronExpression"
               placeholder="请输入Cron表达式"
-              @input="parseCronExpression"
             />
 
             <!-- Cron表达式解析结果 -->
@@ -1983,7 +1997,7 @@
                 v-if="cronValidation.valid && cronNextRuns.length > 0"
                 class="cron-next-runs"
               >
-                <h4>未来5次执行时间：</h4>
+                <h4>未来5次执行时间（北京时间）</h4>
                 <ul>
                   <li v-for="(run, runIndex) in cronNextRuns" :key="runIndex">
                     {{ run }}
@@ -2162,6 +2176,17 @@
                 </n-tab-pane>
               </n-tabs>
             </n-checkbox-group>
+          </div>
+          <div
+            v-if="taskForm.selectedTasks.includes('climbWeirdTower')"
+            class="setting-item"
+          >
+            <label class="setting-label">每角色每轮怪异塔挑战上限</label>
+            <n-input-number
+              v-model:value="taskForm.towerLimit"
+              :min="1"
+              :precision="0"
+            />
           </div>
           <div
             v-if="taskForm.selectedTasks.includes('batchApplyLegion')"
@@ -3124,6 +3149,7 @@ import {
 } from "vue";
 import { onBeforeRouteLeave, useRoute } from "vue-router";
 import CampSettingsFields from "@/components/Club/CampSettingsFields.vue";
+import { useEvoCalendar, useGameClock } from "@/composables/useGameClock.js";
 import {
   confirmCredentialExport,
   confirmTokenImport,
@@ -3135,11 +3161,11 @@ import {
   flushWorkspace,
   persistence,
 } from "@/persistence/store";
-import { $emit } from "@/stores/events/index.ts";
 
+import { $emit } from "@/stores/events/index.ts";
 import { tokenGroups, useTokenStore } from "@/stores/tokenStore";
 import { api } from "@/tasks/api";
-import { cupChoices, cupLabel, defaultCupPick } from "@/tasks/plan";
+import { cupChoices, cupLabel, defaultCupPick, gameTime } from "@/tasks/plan";
 // Import batch task modules
 import {
   addTaskSaveLog,
@@ -3147,7 +3173,6 @@ import {
   bossTimesOptions,
   // Constants
   boxTypeOptions,
-  calculateMonthProgress,
   calculateNextExecutionTime,
   calculateNextRuns,
   createTasksApex,
@@ -3169,10 +3194,7 @@ import {
   fishTypeOptions,
   formationOptions,
   formatTimeDifference,
-  getTodayStartSec,
-  isTodayAvailable,
-  matchesCronExpression,
-  pickArenaTargetId,
+  matchesScheduledTask,
   validateCronExpression,
 } from "@/utils/batch";
 import {
@@ -3197,9 +3219,10 @@ import {
 import { CAMP_DEFAULTS } from "@/utils/campChallenge.js";
 import { DailyTaskRunner } from "@/utils/dailyTaskRunner";
 import { runWithDailyTaskLock } from "@/utils/dailyTaskState";
-import { goldItemsConfig, merchantConfig } from "@/utils/dreamConstants";
 
-import { isSameGameValue } from "@/utils/gameValue.js";
+import { goldItemsConfig, merchantConfig } from "@/utils/dreamConstants";
+import { activityOpen, evoActivity } from "@/utils/gameWindows.js";
+import { loadPeriodicTaskConfig } from "@/utils/periodicTaskConfig";
 
 import { DEFAULT_WEIRD_TOWER_MAX_CLIMB } from "@/utils/towerClimbLimit.js";
 
@@ -3285,60 +3308,33 @@ const getSortIcon = (field) => {
 };
 
 const tokens = computed(() => tokenStore.gameTokens);
-const ismengjingActivityOpen = computed(() => {
-  const day = new Date().getDay();
-  return day === 0 || day === 1 || day === 3 || day === 4;
-});
-const isbaokuActivityOpen = computed(() => {
-  const day = new Date().getDay();
-  return !isSameGameValue(day, 1) && !isSameGameValue(day, 2);
-});
-const isarenaActivityOpen = computed(() => {
-  const hour = new Date().getHours();
-  return hour >= 6 && hour < 22;
-});
-const getCurrentActivityWeek = computed(() => {
-  const now = new Date();
-  const start = new Date("2025-12-12T12:00:00"); // 起始时间：黑市周开始
-  const weekDuration = 7 * 24 * 60 * 60 * 1000; // 一周毫秒数
-  const cycleDuration = 3 * weekDuration; // 三周期毫秒数
-
-  const elapsed = now - start;
-  if (elapsed < 0) return null; // 活动开始前
-
-  const cyclePosition = elapsed % cycleDuration;
-
-  if (cyclePosition < weekDuration) {
-    return "黑市周";
-  } else if (cyclePosition < 2 * weekDuration) {
-    return "招募周";
-  } else {
-    return "宝箱周";
-  }
-});
-
-const isWeirdTowerActivityOpen = computed(() => {
-  if (getCurrentActivityWeek.value !== "黑市周") return false;
-
-  const now = new Date();
-  const day = now.getDay();
-  const hour = now.getHours();
-  // 如果是周五，必须在12点之后
-  if (day === 5) {
-    return hour >= 12;
-  }
-  return true;
-});
+const gameClock = useGameClock();
+const calendar = useEvoCalendar(gameClock);
+const ismengjingActivityOpen = computed(() =>
+  activityOpen("batchmengjing", gameClock.value),
+);
+const isbaokuActivityOpen = computed(() =>
+  activityOpen("batchbaoku13", gameClock.value),
+);
+const isarenaActivityOpen = computed(() =>
+  activityOpen("batcharenafight", gameClock.value),
+);
+const isWeirdTowerActivityOpen = computed(() =>
+  activityOpen("climbWeirdTower", gameClock.value, calendar.value),
+);
+const isWeirdGachaActivityOpen = computed(() =>
+  activityOpen("batchUseItems", gameClock.value, calendar.value),
+);
 
 // 获取本月第四个周日的日期
 const getFourthSundayOfMonth = () => {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = now.getMonth();
+  const now = new Date(gameTime(gameClock.value));
+  const year = now.getUTCFullYear();
+  const month = now.getUTCMonth();
 
   // 当月第一天
-  const firstDay = new Date(year, month, 1);
-  const dayOfWeek = firstDay.getDay(); // 0-6
+  const firstDay = new Date(Date.UTC(year, month, 1));
+  const dayOfWeek = firstDay.getUTCDay(); // 0-6
 
   // 计算第一个周日的日期 (1号是周日则为1，否则为 1 + 7 - dayOfWeek)
   let firstSundayDate = 1 + ((7 - dayOfWeek) % 7);
@@ -3349,31 +3345,31 @@ const getFourthSundayOfMonth = () => {
   }
 
   // 第四个周日 = 第一个周日 + 21天
-  return new Date(year, month, firstSundayDate + 21);
+  return new Date(Date.UTC(year, month, firstSundayDate + 21));
 };
 
 const isWarGuessActivityOpen = computed(() => {
-  const now = new Date();
+  const now = new Date(gameTime(gameClock.value));
 
   // 手动修正：2026年3月1日开放
   if (
-    now.getFullYear() === 2026 &&
-    now.getMonth() === 2 &&
-    now.getDate() === 1
+    now.getUTCFullYear() === 2026 &&
+    now.getUTCMonth() === 2 &&
+    now.getUTCDate() === 1
   ) {
-    const hour = now.getHours();
-    const minute = now.getMinutes();
+    const hour = now.getUTCHours();
+    const minute = now.getUTCMinutes();
     if (hour < 19 || (hour === 19 && minute <= 55)) return true;
   }
 
   const fourthSunday = getFourthSundayOfMonth();
 
   // 检查是否是今天
-  if (now.getDate() !== fourthSunday.getDate()) return false;
+  if (now.getUTCDate() !== fourthSunday.getUTCDate()) return false;
 
   // 检查时间 00:00 - 19:55
-  const hour = now.getHours();
-  const minute = now.getMinutes();
+  const hour = now.getUTCHours();
+  const minute = now.getUTCMinutes();
   if (hour > 19 || (hour === 19 && minute > 55)) return false;
 
   return true;
@@ -3383,8 +3379,8 @@ const warGuessActivityTip = computed(() => {
   if (isWarGuessActivityOpen.value) return "";
 
   const fourthSunday = getFourthSundayOfMonth();
-  const month = fourthSunday.getMonth() + 1;
-  const date = fourthSunday.getDate();
+  const month = fourthSunday.getUTCMonth() + 1;
+  const date = fourthSunday.getUTCDate();
   return `月赛助威仅在每月第四个周日 (${month}月${date}日) 00:00-19:55 开放`;
 });
 
@@ -3889,6 +3885,7 @@ const taskForm = reactive({
   cronExpression: "", // Cron expression for complex scheduling
   selectedTokens: [], // Selected token IDs
   selectedTasks: [], // Selected task function names
+  towerLimit: DEFAULT_WEIRD_TOWER_MAX_CLIMB,
   legionApplyTargetId: null, // Target legion for batchApplyLegion
   enabled: true, // Whether the task is enabled
 });
@@ -3996,8 +3993,18 @@ const groupedAvailableTasks = computed(() => {
 });
 
 // Cron表达式解析相关变量
-const cronValidation = ref({ valid: true, message: "" });
-const cronNextRuns = ref([]);
+const cronValidation = computed(() =>
+  validateCronExpression(taskForm.cronExpression),
+);
+const previewMinute = computed(() => Math.floor(gameClock.value / 60000));
+const cronNextRuns = computed(() => {
+  if (!cronValidation.value.valid) return [];
+  return calculateNextRuns(
+    ...taskForm.cronExpression.trim().split(/\s+/),
+    5,
+    new Date(previewMinute.value * 60000),
+  );
+});
 
 // ======================
 // Scheduled Tasks Storage
@@ -4052,10 +4059,11 @@ const openTaskModal = () => {
   Object.assign(taskForm, {
     name: "",
     runType: "daily",
-    runTime: undefined,
+    runTime: null,
     cronExpression: "",
     selectedTokens: [...selectedTokens.value],
     selectedTasks: [],
+    towerLimit: weirdTowerMaxClimb.value,
     legionApplyTargetId: null,
     enabled: true,
   });
@@ -4067,28 +4075,14 @@ const openTaskModal = () => {
 const editTask = (task) => {
   editingTask.value = task;
   const taskData = clone(task);
-  if (
-    task.runType === "daily" &&
-    task.runTime &&
-    typeof task.runTime === "string"
-  ) {
-    const [hours, minutes] = task.runTime.split(":").map(Number);
-    const now = new Date();
-    taskData.runTime = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate(),
-      hours,
-      minutes,
-    );
-  }
   Object.assign(taskForm, {
     name: "",
     runType: "daily",
-    runTime: undefined,
+    runTime: null,
     cronExpression: "",
     selectedTokens: [],
     selectedTasks: [],
+    towerLimit: weirdTowerMaxClimb.value,
     legionApplyTargetId: null,
     enabled: true,
   });
@@ -4096,38 +4090,6 @@ const editTask = (task) => {
   taskScheduleSelectedGroupIds.value = [];
   showTaskModal.value = true;
 };
-
-// 注: validateCronExpression 已从 @/utils/batch 导入
-
-// Parse cron expression and calculate next execution times
-const parseCronExpression = (expression) => {
-  // Validate the expression first
-  const validation = validateCronExpression(expression);
-  cronValidation.value = validation;
-
-  if (!validation.valid) {
-    cronNextRuns.value = [];
-    return;
-  }
-
-  // Parse the expression and calculate next runs
-  const cronParts = expression.split(" ").filter(Boolean);
-  const [minuteField, hourField, dayOfMonthField, monthField, dayOfWeekField] =
-    cronParts;
-
-  // Calculate next 5 execution times
-  const nextRuns = calculateNextRuns(
-    minuteField,
-    hourField,
-    dayOfMonthField,
-    monthField,
-    dayOfWeekField,
-    5,
-  );
-  cronNextRuns.value = nextRuns;
-};
-
-// 注: calculateNextRuns 已从 @/utils/batch 导入
 
 // Save task (create or update)
 const saveTask = async () => {
@@ -4173,25 +4135,17 @@ const saveTask = async () => {
     return;
   }
 
-  // Format runTime as string for storage
-  let formattedRunTime = null;
-  if (taskForm.runType === "daily" && taskForm.runTime) {
-    const time = new Date(taskForm.runTime);
-    formattedRunTime = time.toLocaleTimeString("zh-CN", {
-      hour12: false,
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  }
-
   const taskData = {
     id: editingTask.value?.id || `task_${Date.now()}`,
     name: taskForm.name,
     runType: taskForm.runType,
-    runTime: formattedRunTime,
+    runTime: taskForm.runType === "daily" ? taskForm.runTime : null,
     cronExpression: taskForm.runType === "cron" ? taskForm.cronExpression : "",
     selectedTokens: [...taskForm.selectedTokens],
     selectedTasks: [...taskForm.selectedTasks],
+    ...(taskForm.selectedTasks.includes("climbWeirdTower")
+      ? { towerLimit: taskForm.towerLimit }
+      : {}),
     legionApplyTargetId: Number(taskForm.legionApplyTargetId || 0) || null,
     enabled: taskForm.enabled,
   };
@@ -4283,7 +4237,7 @@ const resetRunType = () => {
   if (taskForm.runType === "daily") {
     taskForm.cronExpression = "";
   } else {
-    taskForm.runTime = undefined;
+    taskForm.runTime = null;
   }
 };
 
@@ -4456,18 +4410,22 @@ const updateCountdowns = () => {
   if (now >= nextRefreshReminder) refreshReminderDue.value = true;
 
   scheduledTasks.value.forEach((task) => {
-    if (!task.enabled) {
-      // Clear countdown for disabled tasks
+    if (!task.enabled || needsScheduleReview(task)) {
+      // Don't display a countdown for a plan that cannot run.
       delete taskCountdowns.value[task.id];
       return;
     }
 
     if (
-      !nextExecutionTimes.value[task.id] ||
-      nextExecutionTimes.value[task.id] <= now
+      !Object.hasOwn(nextExecutionTimes.value, task.id) ||
+      (nextExecutionTimes.value[task.id] &&
+        nextExecutionTimes.value[task.id] <= now)
     ) {
       // Calculate next execution time if not set or passed
-      nextExecutionTimes.value[task.id] = calculateNextExecutionTime(task);
+      nextExecutionTimes.value[task.id] = calculateNextExecutionTime(
+        task,
+        new Date(now),
+      );
     }
 
     if (nextExecutionTimes.value[task.id]) {
@@ -4540,17 +4498,6 @@ watch(
   { deep: true },
 );
 
-// 修复TimePicker的"Invalid time value"错误：确保runTime的初始值不是null
-watch(
-  () => showTaskModal.value,
-  (isVisible) => {
-    if (isVisible && !taskForm.runTime) {
-      // 当模态框显示且runTime为null时，将其设置为undefined
-      taskForm.runTime = undefined;
-    }
-  },
-);
-
 // Task scheduler variables - moved to component level scope
 const intervalId = ref(null);
 let healthCheckInterval = null;
@@ -4577,65 +4524,26 @@ const startScheduler = () => {
   intervalId.value = setInterval(() => {
     try {
       const now = new Date();
-      const currentTime = now.toLocaleTimeString("zh-CN", {
-        hour12: false,
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      });
-
-      // Don't skip all tasks if isRunning is true, just skip individual task execution if already running
-      const tasksToRun = scheduledTasks.value.filter((task) => task.enabled);
-
-      if (tasksToRun.length === 0) {
-        return;
-      }
-
-      tasksToRun.forEach((task) => {
-        let shouldRun = false;
-
-        if (task.runType === "daily") {
-          // Check if current time matches the scheduled time
-          const taskTime = task.runTime;
-          const nowTime = now.toLocaleTimeString("zh-CN", {
-            hour12: false,
-            hour: "2-digit",
-            minute: "2-digit",
-          });
-          shouldRun = nowTime === taskTime;
-        } else if (task.runType === "cron") {
-          // Improved cron expression parsing using shared utility
-          try {
-            shouldRun = matchesCronExpression(task.cronExpression, now);
-          } catch (error) {
-            console.error(
-              `[${new Date().toISOString()}] Error parsing cron expression ${task.cronExpression}:`,
-              error,
-            );
+      const currentTime = gameTime(now.getTime()).slice(11, 19);
+      scheduledTasks.value.forEach((task) => {
+        if (!task.enabled || !matchesScheduledTask(task, now)) return;
+        if (needsScheduleReview(task)) {
+          // Never consume the shared minute for a blocked legacy plan.
+          return;
+        }
+        if (!databasePage) return;
+        void claimWorkspaceSlot(task.id, now, api)
+          .then((acquired) => {
+            if (acquired && intervalId.value && task.enabled)
+              return executeScheduledTask(task);
+          })
+          .catch(() => {
             addLog({
               time: currentTime,
-              message: `=== 解析定时任务 ${task.name} 的Cron表达式失败: ${error.message} ===`,
+              message: `定时任务 ${task.name} 未能确认执行，请核对数据库连接和任务记录`,
               type: "error",
             });
-            return;
-          }
-        }
-
-        if (shouldRun) {
-          if (!databasePage) return;
-          void claimWorkspaceSlot(task.id, now, api)
-            .then((acquired) => {
-              if (acquired && intervalId.value && task.enabled)
-                return executeScheduledTask(task);
-            })
-            .catch(() => {
-              addLog({
-                time: currentTime,
-                message: `定时任务 ${task.name} 未能确认执行，请核对数据库连接和任务记录`,
-                type: "error",
-              });
-            });
-        }
+          });
       });
     } catch (error) {
       console.error(
@@ -4684,7 +4592,7 @@ onBeforeRouteLeave(async () => {
       "下列任务需要保留此页面，离开后不会自动转为后台托管。返回本页后按下一次计划执行。",
     rows: scheduled.map((task) => ({
       name: task.name,
-      text: task.runTime || task.cronExpression,
+      text: scheduleLabel(task),
     })),
     submit: "确认离开",
   });
@@ -4803,6 +4711,7 @@ let disposed = false;
 function scopeOf(plan) {
   const { roles, steps, batch } = plan;
   const limits = {
+    climbWeirdTower: plan.towerLimit,
     batchOpenBox: [batch.defaultBoxType, batch.boxCount],
     batchFish: [batch.defaultFishType, batch.fishCount],
     batchOpenBoxByPoints: batch.targetBoxPoints,
@@ -4830,7 +4739,62 @@ function scopeOf(plan) {
         : null,
     })),
     steps: steps.map((name) => [name, limits[name] ?? null]),
+    ...(plan.task &&
+    (requiresApproval(steps) ||
+      (steps.includes("startBatch") &&
+        roles.some(({ settings }) => dailyCosts(settings).length)))
+      ? { schedule: scheduleOf(plan.task) }
+      : {}),
   };
+}
+
+// Old daily plans can still run with spending switched off. Any other step
+// must be known to be free before a legacy plan may run without confirmation.
+function requiresApproval(steps) {
+  const freeSteps = [
+    "startBatch",
+    "batchClaimWeeklyRewards",
+    "batchClaimActivityRewards",
+    "batchCheckMonthlyProgress",
+    "claimHangUpRewards",
+    "batchAddHangUpTime",
+    "batchlingguanzi",
+    "batchStudy",
+    "batchClaimBoxPointReward",
+    "batchRedeemCodes",
+    "batchclubsign",
+    "batchCampClaimTasks",
+    "batchClaimFreeEnergy",
+    "collection_claimfreereward",
+    "batchLegacyClaim",
+    "batchClaimPeachTasks",
+  ];
+  return !Array.isArray(steps) || steps.some((key) => !freeSteps.includes(key));
+}
+
+function scheduleOf(task) {
+  return [
+    "UTC+8",
+    task.runType,
+    task.runType === "daily" ? task.runTime : task.cronExpression,
+  ];
+}
+
+function scheduleLabel(task) {
+  return `北京时间 · ${task.runType === "daily" ? "每天" : "Cron"} ${scheduleOf(task)[2]}`;
+}
+
+function needsScheduleReview(task) {
+  const approved = task.approved;
+  if (approved?.schedule)
+    return (
+      JSON.stringify(approved.schedule) !== JSON.stringify(scheduleOf(task))
+    );
+  return (
+    requiresApproval(task.selectedTasks) ||
+    (Array.isArray(approved?.roles) &&
+      approved.roles.some((r) => r?.daily && dailyCosts(r.daily).length))
+  );
 }
 
 function capturePlan(task, args = []) {
@@ -4870,6 +4834,12 @@ function capturePlan(task, args = []) {
     throw new Error(
       "请先在设置中确认功法赠送的接收角色、安全密码和全量赠送范围",
     );
+  const towerLimit = task ? task.towerLimit : weirdTowerMaxClimb.value;
+  if (
+    steps.includes("climbWeirdTower") &&
+    (!Number.isSafeInteger(towerLimit) || towerLimit < 1)
+  )
+    throw new Error("请编辑并确认每轮怪异塔挑战上限");
   checkActionLimits(steps, batchSettings, task ? null : helperSettings);
   const roles = ids.map((id) => {
     const role = tokens.value.find((t) => t.id === id);
@@ -4898,7 +4868,7 @@ function capturePlan(task, args = []) {
           receiverId: recipientIdInput.value,
           quantity: giftQuantity.value,
         },
-    towerLimit: weirdTowerMaxClimb.value,
+    towerLimit,
     password: securityPassword.value,
     recipient: clone(recipientInfo.value),
   };
@@ -4928,6 +4898,7 @@ async function confirmPlan(plan, save = false) {
         return [
           taskLabel(key),
           actionCost(key, plan.batch, plan.helper, inputs),
+          key === "climbWeirdTower" && `每轮最多 ${plan.towerLimit} 次`,
         ]
           .filter(Boolean)
           .join(" · ");
@@ -4942,7 +4913,7 @@ async function confirmPlan(plan, save = false) {
   const choice = await confirmRun(dialog, {
     title: `${save ? "确认定时计划" : "确认本次执行"} · ${rows.length} 个角色`,
     details: save
-      ? "仅在本页打开时按计划重复执行。消耗或角色范围变化后需重新确认，不会开启后台托管。"
+      ? `${scheduleLabel(plan.task)}。仅在本页打开时重复执行。时间、消耗或角色范围变化后需重新确认，不会开启后台托管。`
       : "本次仅对以下角色生效。执行中请停留在本页，不修改后台托管计划。",
     rows,
     allowFree,
@@ -4960,23 +4931,6 @@ async function confirmPlan(plan, save = false) {
     for (const role of plan.roles) role.settings = freeSettings(role.settings);
   }
   return choice !== "cancel" && !disposed;
-}
-
-function isClosed(key) {
-  if (["batchbaoku45", "batchbaoku13"].includes(key))
-    return !isbaokuActivityOpen.value;
-  if (["batchmengjing", "batchBuyDreamItems"].includes(key))
-    return !ismengjingActivityOpen.value;
-  if (["batchTopUpArena", "batcharenafight"].includes(key))
-    return !isarenaActivityOpen.value;
-  return (
-    [
-      "climbWeirdTower",
-      "batchUseItems",
-      "batchMergeItems",
-      "batchClaimFreeEnergy",
-    ].includes(key) && !isWeirdTowerActivityOpen.value
-  );
 }
 
 // These adapters already acquire the same lock internally.
@@ -5004,6 +4958,10 @@ async function runStep(plan, role, key) {
   let result = "failed";
   tokenStatus.value[id] = "waiting";
   try {
+    const activityConfig =
+      !disposed && !shouldStop.value && evoActivity(key)
+        ? await loadPeriodicTaskConfig()
+        : undefined;
     const current = tokens.value.find((t) => t.id === id);
     if (
       !current ||
@@ -5016,7 +4974,7 @@ async function runStep(plan, role, key) {
     )
       throw new Error("角色或工作台资料已变化，请重新核对");
     if (disposed || shouldStop.value) result = "stopped";
-    else if (plan.task && isClosed(key)) {
+    else if (!activityOpen(key, Date.now(), activityConfig)) {
       result = "skipped";
       addLog({
         time: new Date().toLocaleTimeString(),
@@ -5024,7 +4982,7 @@ async function runStep(plan, role, key) {
         message: `${role.name} · ${label} 未到开放时间，已跳过`,
       });
     } else {
-      const deps = createTaskDeps(plan, role);
+      const deps = createTaskDeps(plan, role, key, activityConfig);
       const actions = createActions(deps);
       const run = plan.task ? getScheduledTask(key, actions) : actions[key];
       const execute = () => {
@@ -5130,11 +5088,12 @@ async function executeScheduledTask(task, manual = false) {
         return;
     } else {
       if (
-        task.approved &&
-        JSON.stringify(task.approved) !== JSON.stringify(scopeOf(plan))
+        (!task.approved && requiresApproval(plan.steps)) ||
+        (task.approved &&
+          JSON.stringify(task.approved) !== JSON.stringify(scopeOf(plan)))
       ) {
         throw new Error(
-          `${task.name} 的资源设置或角色已变化，请编辑并重新确认`,
+          `${task.name} 的时间、消耗或角色与授权不符，请编辑并重新确认`,
         );
       }
       if (!task.approved)
@@ -6052,8 +6011,6 @@ const getValidGroupTokenIds = (groupId) => {
  * 获取分组中的token列表
  */
 
-// 注: pickArenaTargetId, FISH_TARGET, ARENA_TARGET, getTodayStartSec, isTodayAvailable, calculateMonthProgress 已从 @/utils/batch 导入
-
 const addLog = (log) => {
   // 添加日志数据到数组
   logs.value.push(log);
@@ -6273,10 +6230,22 @@ const ensureConnection = async (
 
 // One adapter handles exactly one role. Do not let legacy finally blocks
 // disconnect a pre-existing game session or release another role's queue slot.
-function createTaskDeps(plan, role) {
+function createTaskDeps(plan, role, key, activityConfig) {
   const settings = plan.batch;
   let ownsSlot = false;
   const store = Object.create(tokenStore, {
+    sendMessageWithPromise: {
+      value: async (id, cmd, ...args) => {
+        if (
+          cmd.startsWith("mergebox_") &&
+          (!activityOpen(key, Date.now(), activityConfig) ||
+            disposed ||
+            shouldStop.value)
+        )
+          throw new Error("怪异寻宝已关闭或停止");
+        return tokenStore.sendMessageWithPromise(id, cmd, ...args);
+      },
+    },
     closeWebSocketConnection: {
       value: (id) => {
         if (id === role.id && ownsSlot) tokenStore.closeWebSocketConnection(id);
@@ -6335,14 +6304,11 @@ function createTaskDeps(plan, role) {
     currentSettings: role.settings,
     helperSettings: plan.helper,
     weirdTowerMaxClimb: ref(plan.towerLimit),
+    activityConfig,
     recipientIdInput: ref(plan.helper?.receiverId),
     recipientInfo: ref(plan.recipient),
     securityPassword: ref(plan.password),
     giftQuantity: ref(plan.helper?.quantity),
-    pickArenaTargetId,
-    getTodayStartSec,
-    isTodayAvailable,
-    calculateMonthProgress,
     loadSettings: () => role.settings,
   };
 }

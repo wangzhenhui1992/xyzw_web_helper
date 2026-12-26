@@ -50,7 +50,7 @@ async function fixture(roles) {
       ...dependencies,
       "@/utils/gameValue.js": {},
       "../towerActId.js": {},
-      "../towerClimbLimit.js": {},
+      "../foregroundEvoFight.js": {},
     },
     { console: { error() {} } },
   );
@@ -198,6 +198,8 @@ test("扫荡券未按本次请求扣减时立即停止并保留待核实", async
   });
   const { createTasksItem } = await loadModule(batch("tasksItem"), {
     "./connectTask.js": connect,
+    "../roleOperation.js": {},
+    "./boxPoints.js": {},
     "@/tasks/cycles": {},
     "@/utils/HeroList": { HERO_DICT: {} },
     "@/utils/periodicTaskConfig": {},

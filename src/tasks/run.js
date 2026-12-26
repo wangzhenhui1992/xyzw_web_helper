@@ -1,6 +1,8 @@
 import { runCampChallenge } from "../utils/campChallenge.js";
 import {
   clubSignInStatus,
+  confirmedFreeUse,
+  dailySignInStatus,
   dreamSelectionSkipReason,
   freeGachaSkipReason,
   freeGachaUsed,
@@ -137,13 +139,7 @@ function snapshot(role, config, raw, now) {
   const confirmedTasks = [];
   if (freeGachaUsed(role)) confirmedTasks.push("gacha");
   if (clubSignInStatus(role) === "已签到") confirmedTasks.push("club");
-  const signed = role.signInReward?.lastClaimTime;
-  if (
-    Number.isSafeInteger(signed) &&
-    signed >= daily.dailyTime &&
-    signed * 1000 <= now
-  )
-    confirmedTasks.push("signin");
+  if (dailySignInStatus(role, now) === "已签到") confirmedTasks.push("signin");
   const genie = getDailyGenieState(role, config);
   if (genie?.claimedTickets === 3) confirmedTasks.push("tickets");
   const sweeps = genie?.freeSweeps?.filter((t) => t.genieId !== 5);
@@ -724,7 +720,13 @@ export async function runPlan({
           },
         );
         await read();
-        if (view.arena === null || view.arena <= previous) break;
+        if (!confirmedFreeUse(role, "area:arena:last", previous))
+          return result(
+            id,
+            "deferred",
+            "竞技场次数变动异常，已停止，请核对门票",
+            { verifySpend: true },
+          );
         await collectProgress();
       }
       return result(
@@ -1055,10 +1057,7 @@ export async function runPlan({
         const signed = () =>
           id === "club"
             ? clubSignInStatus(role)
-            : role.signInReward &&
-              (Object.values(role.signInReward).some((t) => t >= serverDay)
-                ? "已签到"
-                : "待签到");
+            : dailySignInStatus(role, now());
         const before = signed();
         if (before !== "待签到")
           return result(
@@ -1159,8 +1158,12 @@ export async function runPlan({
       }
       if (id === "tickets") {
         const count = () => getDailyGenieState(role, config)?.claimedTickets;
+        if (getDailyGenieState(role, config)?.unlocked === false)
+          return result(id, "skipped", "灯神尚未解锁");
         if (count() === undefined)
-          return result(id, "skipped", "尚未解锁或缺少次数");
+          return result(id, "deferred", "免费领券次数待核对");
+        if (count() === 3 && role.statistics["genie:sweep:buy"] > 3)
+          return result(id, "skipped", "已超过免费领券上限，未再领取");
         for (let i = 0; i < 3 && count() < 3; i++) {
           const n = count();
           const ticket = raw.genieSweepConf?.[n + 1];
@@ -1171,7 +1174,13 @@ export async function runPlan({
             break;
           await send("genie_buysweep");
           await read();
-          if (!(count() > n)) break;
+          if (!confirmedFreeUse(role, "genie:sweep:buy", n))
+            return result(
+              id,
+              "deferred",
+              "领券次数变动异常，已停止，请核对消耗",
+              { verifySpend: true },
+            );
         }
         return result(
           id,

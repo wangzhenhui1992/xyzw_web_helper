@@ -113,12 +113,10 @@ import AccountPanel from "@/persistence/AccountPanel.vue";
 import LoginNotice from "@/persistence/LoginNotice.vue";
 import { databasePage, persistence } from "@/persistence/store";
 import WorkspacePanel from "@/persistence/WorkspacePanel.vue";
-import { useTokenStore } from "@/stores/tokenStore";
-import { account, api, foreground, loginNotice, session } from "@/tasks/api";
+import { account, api, loginNotice, session } from "@/tasks/api";
 import "@/assets/styles/today.scss";
 const panel = ref();
 const route = useRoute();
-const store = useTokenStore();
 const message = useMessage();
 const { isDark, toggleTheme } = useTheme();
 const menus = [
@@ -146,7 +144,6 @@ const show = ref(false);
 const unreachable = ref(false);
 const state = ref({ roles: [], runs: [] });
 let timer;
-let lease;
 const lastRefresh = ref(0);
 const todayContext = ref({});
 const sectionByRole = new Map();
@@ -177,33 +174,6 @@ async function refresh() {
     if (id === poll) requesting = false;
   }
 }
-const renewing = new Set();
-async function renew() {
-  if (!session.value) return;
-  const online = store.gameTokens.filter((t) =>
-    ["connected", "connecting"].includes(store.getWebSocketStatus(t.id)),
-  );
-  await Promise.all(
-    online.map(async (t) => {
-      if (renewing.has(t.id)) return;
-      renewing.add(t.id);
-      const client = store.getWebSocketClient(t.id);
-      try {
-        await foreground(t.id, true);
-      } catch (err) {
-        if (client !== store.getWebSocketClient(t.id) || !session.value) return;
-        if (
-          err.status === 409 &&
-          store.getWebSocketStatus(t.id) === "connected"
-        )
-          await store.closeWebSocketConnectionAsync(t.id);
-        message.warning(`${t.name} 前台接管失败，请检查托管服务`);
-      } finally {
-        renewing.delete(t.id);
-      }
-    }),
-  );
-}
 watch(session, refresh, { immediate: true });
 onMounted(() => {
   // Polling must not supersede a slow request every five seconds.
@@ -211,11 +181,9 @@ onMounted(() => {
   timer = setInterval(() => {
     if (!requesting && session.value) void refresh();
   }, 5000);
-  lease = setInterval(renew, 30000);
 });
 onUnmounted(() => {
   clearInterval(timer);
-  clearInterval(lease);
 });
 provide("automation", {
   state,

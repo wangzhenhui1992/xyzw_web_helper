@@ -1,5 +1,6 @@
 import { reactive, ref, watch } from "vue";
 import { validRecord } from "../tasks/workspaceSchema.js";
+import { pruneRoleReferences } from "../utils/tokenImport.js";
 
 export const databasePage =
   typeof document !== "undefined" &&
@@ -17,6 +18,13 @@ const baseline = new Map();
 const revisions = new Map();
 const values = new Map();
 const dirty = new Set();
+const liveLists = new Map();
+const keyedLists = new Set([
+  "gameTokens",
+  "tokenGroups",
+  "scheduledTasks",
+  "task-templates",
+]);
 let writeBatch;
 let timer;
 let writing;
@@ -33,6 +41,7 @@ export function initializeWorkspace(records, writer) {
   values.clear();
   revisions.clear();
   dirty.clear();
+  liveLists.clear();
   for (const { key, value, revision } of records) {
     if (value !== null) {
       values.set(key, value);
@@ -89,9 +98,25 @@ export function useWorkspaceRef(key, initial) {
   const raw = appStorage.getItem(key);
   const isString = typeof initial === "string";
   const state = ref(raw === null ? initial : isString ? raw : JSON.parse(raw));
+  // These lists live in the singleton role store. Publish committed edits
+  // before another refresh can write an old array back to the workspace.
+  let publishing = false;
+  if (key === "gameTokens" || key === "tokenGroups") {
+    liveLists.set(key, () => {
+      const saved = values.get(key) ?? "[]";
+      if (JSON.stringify(state.value) === saved) return;
+      publishing = true;
+      try {
+        state.value = JSON.parse(saved);
+      } finally {
+        publishing = false;
+      }
+    });
+  }
   watch(
     state,
     (value) => {
+      if (publishing) return;
       if (value == null) appStorage.removeItem(key);
       else appStorage.setItem(key, isString ? value : JSON.stringify(value));
     },
@@ -147,7 +172,10 @@ export async function flushWorkspace(closing = false) {
   clearTimeout(timer);
   timer = undefined;
   if (!writeBatch) return;
-  if (writing) await writing;
+  if (writing) {
+    await writing;
+    return flushWorkspace(closing);
+  }
   if (!dirty.size) return;
   writing = drain(closing);
   try {
@@ -185,33 +213,6 @@ export async function claimWorkspaceSlot(id, now, request) {
   );
 }
 
-// Restore commits only the diff and updates the live snapshot only after the
-// server acknowledges every record. Existing views reload after a restore.
-export async function replaceSnapshot(next) {
-  if (!writeBatch) throw new Error("请在数据库入口导入备份");
-  await flushWorkspace();
-  const changes = [];
-  for (const key of new Set([...baseline.keys(), ...next.keys()])) {
-    if (next.get(key) !== baseline.get(key))
-      changes.push(change(key, next.get(key)));
-  }
-  if (!changes.length) return;
-  if (changes.some((c) => !validRecord(c.key, c.value)))
-    throw new Error("备份格式无效，未写入");
-  writing = commit(changes);
-  try {
-    await writing;
-    for (const { key, value } of changes) {
-      if (dirty.has(key)) continue;
-      if (value === null) values.delete(key);
-      else values.set(key, value);
-    }
-  } finally {
-    writing = undefined;
-  }
-  if (dirty.size) await flushWorkspace();
-}
-
 export function installSaveGuards() {
   if (typeof BroadcastChannel !== "undefined") {
     channel = new BroadcastChannel("xyzw-workspace-v1");
@@ -241,18 +242,35 @@ export function notifyLogout() {
   channel?.postMessage("logout");
 }
 
-// A destructive edit must never be staged as a pending background retry.
-// Compute its snapshot after pending writes have settled, then publish only
-// the acknowledged diff. A rejected request leaves the current view intact.
-export async function commitRoleEdit(update) {
+// Reapply concurrent changes to untouched rows. An explicit replacement
+// or removal takes precedence, so credentials cannot migrate between roles.
+function rebaseList(original, edited, current) {
+  const byId = (raw) => new Map(JSON.parse(raw ?? "[]").map((r) => [r.id, r]));
+  const before = byId(original);
+  const after = byId(edited);
+  const latest = byId(current);
+  for (const [id, previous] of before) {
+    if (JSON.stringify(previous) !== JSON.stringify(after.get(id))) continue;
+    if (latest.has(id)) after.set(id, latest.get(id));
+    else after.delete(id);
+  }
+  for (const [id, row] of latest)
+    if (!before.has(id) && !after.has(id)) after.set(id, row);
+  return JSON.stringify([...after.values()]);
+}
+
+// Construct the edit only after pending saves settle. A rejected destructive
+// request must leave the current view intact, without a pending retry.
+async function editSnapshot(update) {
   await flushWorkspace();
   if (persistence.locked || writing || dirty.size)
     throw new Error("仍在保存其他更改，请稍后重试");
-  const next = snapshot();
+  const before = snapshot();
+  const next = new Map(before);
   const result = update(next);
   const changes = [];
-  for (const key of new Set([...values.keys(), ...next.keys()])) {
-    if (next.get(key) !== values.get(key))
+  for (const key of new Set([...before.keys(), ...next.keys()])) {
+    if (next.get(key) !== before.get(key))
       changes.push(change(key, next.get(key)));
   }
   if (changes.some((c) => !validRecord(c.key, c.value)))
@@ -269,14 +287,54 @@ export async function commitRoleEdit(update) {
     } finally {
       writing = undefined;
       persistence.saving = false;
+      // Only ordinary edits made while waiting can be dirty. Never retry
+      // the destructive edit itself if its acknowledgement was lost.
+      if (dirty.size) schedule([...dirty][0]);
     }
   }
   for (const { key, value } of changes) {
+    if (dirty.has(key)) {
+      if (!keyedLists.has(key)) continue;
+      const merged = rebaseList(before.get(key), value, values.get(key));
+      if (merged !== (value ?? "[]")) {
+        values.set(key, merged);
+        continue;
+      }
+    }
     if (value === null) values.delete(key);
     else values.set(key, value);
     dirty.delete(key);
   }
+  if (dirty.size && before.get("gameTokens") !== next.get("gameTokens")) {
+    const checked = snapshot();
+    pruneRoleReferences(
+      checked,
+      new Set(JSON.parse(checked.get("gameTokens") ?? "[]").map((r) => r.id)),
+    );
+    for (const key of [
+      "tokenGroups",
+      "selectedTokenId",
+      "selectedRoleInfo",
+      "scheduledTasks",
+    ]) {
+      if (checked.has(key)) appStorage.setItem(key, checked.get(key));
+      else appStorage.removeItem(key);
+    }
+  }
+  for (const [key, publish] of liveLists)
+    if (before.get(key) !== values.get(key)) publish();
   pending();
-  if (dirty.size) schedule([...dirty][0]);
   return result;
+}
+
+export async function replaceSnapshot(update) {
+  if (!writeBatch) throw new Error("请在数据库入口导入备份");
+  const result = await editSnapshot(update);
+  await flushWorkspace();
+  return result;
+}
+
+export async function commitRoleEdit(update) {
+  await editSnapshot(update);
+  return JSON.parse(values.get("gameTokens") ?? "[]");
 }

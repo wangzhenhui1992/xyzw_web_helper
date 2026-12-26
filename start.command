@@ -53,7 +53,7 @@ fi
 case "$mode" in
   stop)
     if ! is_project_vite "$pid"; then
-      echo "后台服务未运行。"
+      echo "静态预览未运行。"
       exit 0
     fi
     kill -TERM "$pid"
@@ -62,7 +62,7 @@ case "$mode" in
         if [[ -f "$pid_file" && "$(<"$pid_file")" == "$pid" ]]; then
           rm -f "$pid_file"
         fi
-        echo "后台服务已停止。"
+        echo "静态预览已停止。"
         exit 0
       fi
       sleep 0.1
@@ -72,7 +72,7 @@ case "$mode" in
     ;;
   start|prebuilt)
     if is_project_vite "$pid" preview; then
-      echo "后台服务已运行（PID $pid）。日志：$log_file"
+      echo "静态预览已运行（PID $pid）。日志：$log_file"
       exit 0
     fi
     if is_project_vite "$pid"; then
@@ -130,7 +130,7 @@ for ((i=0; i<300; i++)); do
     mv -f "$pid_file.$pid" "$pid_file"
     pending_pid=""
     grep -Em1 "$address_pattern" "$log_file"
-    echo "后台服务已启动（PID $pid），可以关闭终端。"
+    echo "静态预览已启动（PID $pid），可以关闭终端。后台托管请使用 pnpm run automation。"
     echo "查看日志：tail -f $log_file"
     echo "停止服务：./start.command stop"
     exit 0
@@ -140,8 +140,8 @@ done
 
 cat "$startup_log" >&2
 if (( i == 300 )); then
-  echo "后台服务启动超时，未在日志中读到 Vite 的访问地址。日志：$startup_log" >&2
+  echo "静态预览启动超时，未在日志中读到 Vite 的访问地址。日志：$startup_log" >&2
 else
-  echo "后台服务启动失败，未检测到本项目的 Vite 进程。日志：$startup_log" >&2
+  echo "静态预览启动失败，未检测到本项目的 Vite 进程。日志：$startup_log" >&2
 fi
 exit 1

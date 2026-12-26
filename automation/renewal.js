@@ -185,6 +185,17 @@ export function createRenewals({ db, key, now, exchange = exchangeLogin }) {
       )
         throw new TaskError("续期资料无效，请重新导入该角色");
       const previous = status.get(id);
+      // Re-saving an existing grant must not restart an in-flight exchange
+      // or discard a persisted backoff after a process restart.
+      if (previous?.pending) {
+        const stored = read.get(id);
+        try {
+          if (stored && open(key, binding(account), stored.secret) === bin)
+            return false;
+        } catch {
+          // A damaged previous grant must still be replaceable.
+        }
+      }
       const needed = previous?.pending || connection.reason === expiredLogin;
       db.prepare(
         `INSERT INTO renewals(id,secret,pending) VALUES(?,?,?)
@@ -193,8 +204,8 @@ export function createRenewals({ db, key, now, exchange = exchangeLogin }) {
       // First grant on a legacy cooldown permits a read-only login check.
       // A normal network backoff stays in force.
       if (
-        needed ||
-        (!previous && connection.state === "cooldown" && !connection.reason)
+        !previous &&
+        (needed || (connection.state === "cooldown" && !connection.reason))
       )
         db.prepare("UPDATE reconnect SET retryAt=? WHERE id=?").run(now(), id);
     },

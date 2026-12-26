@@ -366,7 +366,7 @@ export const useTokenStore = defineStore("tokens", () => {
    */
   const removeRoles = async (ids: string[], all = false) => {
     const removing = new Set(ids);
-    const result = await commitRoleEdit((records: Map<string, string>) => {
+    await commitRoleEdit((records: Map<string, string>) => {
       const roles = gameTokens.value.filter((r) => !removing.has(r.id));
       records.set("gameTokens", JSON.stringify(roles));
       const valid = new Set(roles.map((r) => r.id));
@@ -385,7 +385,7 @@ export const useTokenStore = defineStore("tokens", () => {
           "saved_lineups_",
         ])
           records.delete(prefix + id);
-      return { roles, groups: JSON.parse(records.get("tokenGroups") ?? "[]") };
+      return roles;
     });
     for (const id of removing) {
       stopKeeping(id);
@@ -396,8 +396,6 @@ export const useTokenStore = defineStore("tokens", () => {
       selectedTokenId.value = null;
       selectedRoleInfo.value = null;
     }
-    gameTokens.value = result.roles;
-    if (tokenGroups.value.length) tokenGroups.value = result.groups;
     return true;
   };
   const removeToken = (tokenId: string) => removeRoles([tokenId]);
@@ -1527,7 +1525,7 @@ export const useTokenStore = defineStore("tokens", () => {
   };
 
   const importTokens = async (data: any, expected?: string[]) => {
-    const added = await commitRoleEdit((records: Map<string, string>) => {
+    await commitRoleEdit((records: Map<string, string>) => {
       const preview = previewTokenImport(data, gameTokens.value, records);
       const ids = preview.added.map((r) => r.id);
       if (
@@ -1558,13 +1556,12 @@ export const useTokenStore = defineStore("tokens", () => {
         );
       return roles;
     });
-    gameTokens.value = added;
   };
   const saveImportedRoles = async (
     incoming: TokenData[],
     bins: Map<string, string | null>,
   ) => {
-    const saved = await commitRoleEdit((records: Map<string, string>) => {
+    await commitRoleEdit((records: Map<string, string>) => {
       const roles = [...gameTokens.value];
       const seen = new Set();
       const now = new Date().toISOString();
@@ -1601,7 +1598,6 @@ export const useTokenStore = defineStore("tokens", () => {
       records.set("gameTokens", JSON.stringify(roles));
       return roles;
     });
-    gameTokens.value = saved;
   };
   const clearAllTokens = () =>
     removeRoles(

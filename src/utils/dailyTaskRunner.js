@@ -6,6 +6,8 @@ import { runApexAutoGuess } from "@/utils/apexAutoGuess";
 import { CAMP_DEFAULTS, runCampChallenge } from "@/utils/campChallenge.js";
 import {
   clubSignInStatus,
+  confirmedFreeUse,
+  dailySignInStatus,
   dreamSelectionSkipReason,
   fillHangUpTime,
   freeGachaSkipReason,
@@ -552,10 +554,18 @@ export class DailyTaskRunner {
         name: "每日竞技场战斗 3 次",
         lockId: "13",
         execute: async () => {
-          if (!arenaState) {
+          const current = getDailyArenaState(
+            await this.refreshServerRole(tokenId),
+          );
+          if (
+            !arenaState ||
+            !current ||
+            current.progress < arenaState.progress
+          ) {
             this.log("竞技场当日次数未知，刷新服务器状态后再补差", "warning");
             return false;
           }
+          if (!current.remaining) return skipped;
           this.log("开始竞技场战斗流程");
           const hour = new Date(Date.now() + 8 * 3600000).getUTCHours();
           if (hour < 6) {
@@ -593,8 +603,8 @@ export class DailyTaskRunner {
             "开始竞技场",
           );
 
-          const arenaAttempts = arenaState.remaining;
-          let confirmed = arenaState;
+          const arenaAttempts = current.remaining;
+          let confirmed = current;
           for (let i = 1; i <= arenaAttempts; i++) {
             checkArenaConnection();
             this.log(
@@ -630,7 +640,14 @@ export class DailyTaskRunner {
               await this.refreshServerRole(tokenId),
             );
             checkArenaConnection();
-            if (!after || after.progress <= confirmed.progress) {
+            if (
+              !after ||
+              !confirmedFreeUse(
+                this.roleData,
+                "area:arena:last",
+                confirmed.progress,
+              )
+            ) {
               this.log(
                 "服务器尚未确认竞技场次数增加，停止本轮并保留待确认",
                 "warning",
@@ -750,9 +767,12 @@ export class DailyTaskRunner {
       },
     });
     const fixedRewards = [
-      ...(Object.values(roleData.signInReward ?? {}).some(
-        (stamp) => !isTodayAvailable(stamp),
-      )
+      ...(roleData.signInReward &&
+      dailySignInStatus(
+        roleData,
+        this.tokenStore.wsConnections?.[tokenId]?.client?.serverTime ??
+          Date.now(),
+      ) !== "待签到"
         ? []
         : [{ name: "福利签到", lockId: "signin", cmd: "system_signinreward" }]),
       { name: "领取每日礼包", lockId: "gift", cmd: "discount_claimreward" },
@@ -915,17 +935,36 @@ export class DailyTaskRunner {
         }
       }
       if (settings.claimGenieTickets !== false) {
-        for (let i = genieState.claimedTickets; i < 3; i++) {
+        if (genieState.claimedTickets < 3) {
           taskList.push({
-            name: `每日灯神获取扫荡券 ${i + 1}/3`,
+            name: "每日灯神获取扫荡券",
             lockId: "tickets",
-            execute: () =>
-              this.executeGameCommand(
-                tokenId,
-                "genie_buysweep",
-                {},
-                `每日灯神获取扫荡券 ${i + 1}/3`,
-              ),
+            execute: async () => {
+              const readCount = async () =>
+                getDailyGenieState(
+                  await this.refreshServerRole(tokenId),
+                  this.taskConfig,
+                )?.claimedTickets;
+              let n = await readCount();
+              if (n === undefined || n < genieState.claimedTickets)
+                return false;
+              while (n < 3) {
+                await this.executeGameCommand(
+                  tokenId,
+                  "genie_buysweep",
+                  {},
+                  `每日灯神获取扫荡券 ${n + 1}/3`,
+                );
+                const after = await readCount();
+                if (
+                  after === undefined ||
+                  !confirmedFreeUse(this.roleData, "genie:sweep:buy", n)
+                )
+                  return false;
+                n = after;
+              }
+              return true;
+            },
           });
         }
       }

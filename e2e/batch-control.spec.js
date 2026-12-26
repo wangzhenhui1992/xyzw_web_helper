@@ -16,6 +16,23 @@ const plan = (id, role, ...actions) => ({
   selectedTasks: actions,
 });
 
+function approvedPlan(id, role, ...actions) {
+  return {
+    ...plan(id, role, ...actions),
+    approved: {
+      roles: [
+        {
+          id: role,
+          server: role === main ? "测试一区" : "测试二区",
+          daily: null,
+        },
+      ],
+      steps: actions.map((key) => [key, key === open ? [2001, 10] : 10]),
+      schedule: ["UTC+8", "daily", "10:01"],
+    },
+  };
+}
+
 test.use({ timezoneId: "Asia/Shanghai" });
 async function prepare(page, plans, query = "") {
   const records = await seedGameRoles(page, {
@@ -84,8 +101,8 @@ test("同时到期的前台计划保留各自角色，用户改选不影响后�
   page,
 }) => {
   const records = await prepare(page, [
-    plan("甲", main, open, recruit),
-    plan("乙", small, open),
+    approvedPlan("甲", main, open, recruit),
+    approvedPlan("乙", small, open),
   ]);
   await page.clock.fastForward("01:11");
   await page.waitForFunction(() => window.sent.some(([id]) => id === "role-b"));
@@ -196,10 +213,38 @@ test("前台计划消耗范围改变时须重新确认，不能按新参数开�
       approved: {
         roles: [{ id: main, server: "测试一区", daily: null }],
         steps: [[open, [2001, 20]]],
+        schedule: ["UTC+8", "daily", "10:01"],
       },
     },
   ]);
   await page.clock.fastForward("01:11");
   await expect(page.locator(".n-message")).toContainText("请编辑并重新确认");
   expect(await page.evaluate(() => window.sent)).toEqual([]);
+});
+
+test("缺少确认记录的耗材计划暂停且提示重新确认，保留手动执行入口", async ({
+  page,
+}) => {
+  await prepare(page, [plan("旧计划", main, open)]);
+  await page.clock.fastForward("01:11");
+  await expect(
+    page.getByText("部分计划已暂停", { exact: false }),
+  ).toBeVisible();
+  await button(page, "查看定时任务").click();
+  await expect(page.locator(".task-item")).toContainText(
+    "已暂停，请编辑并重新确认北京时间及消耗",
+  );
+  await expect(button(page, "立即执行")).toBeEnabled();
+  expect(await page.evaluate(() => window.sent)).toEqual([]);
+});
+
+test.describe("跨时区前台计划", () => {
+  test.use({ timezoneId: "UTC" });
+  test("设备为 UTC 时仍按已确认的北京时间启动", async ({ page }) => {
+    await prepare(page, [approvedPlan("甲", main, open)]);
+    await page.clock.fastForward("01:11");
+    await expect
+      .poll(() => page.evaluate(() => window.sent))
+      .toEqual([[main, "item_openbox"]]);
+  });
 });

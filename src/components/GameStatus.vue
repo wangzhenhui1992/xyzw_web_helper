@@ -80,7 +80,7 @@
     <BoxHelperCard v-if="!locks.box" v-show="activeSection === 'tools'" />
 
     <!-- 钓鱼助手（提取组件） -->
-    <FishHelperCard v-if="!locks.fish" v-show="activeSection === 'tools'" />
+    <FishHelperCard v-if="!locks.fish && activeSection === 'tools'" />
 
     <!-- 招募助手（提取组件） -->
     <RecruitHelperCard

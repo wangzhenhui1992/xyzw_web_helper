@@ -45,7 +45,7 @@
   </form>
 </template>
 <script setup>
-import { ref } from "vue";
+import { onMounted, ref, watch } from "vue";
 import { account, api } from "../tasks/api";
 import { flushWorkspace, notifyLogout } from "./store";
 const password = ref("");
@@ -54,6 +54,14 @@ const repeat = ref("");
 const busy = ref(false);
 const code = ref("");
 const error = ref("");
+// Another tab can enable or disable MFA without revoking this browser.
+onMounted(() => api("status").catch(() => {}));
+watch(
+  () => account.value?.mfa?.enabled,
+  () => {
+    code.value = "";
+  },
+);
 async function save() {
   if (busy.value) return;
   if (next.value !== repeat.value) {
@@ -63,6 +71,11 @@ async function save() {
   busy.value = true;
   try {
     await flushWorkspace();
+    await api("status");
+    if (account.value?.mfa?.enabled && !code.value) {
+      error.value = "请补充动态码或恢复码";
+      return;
+    }
     await api("change-password", {
       password: password.value,
       newPassword: next.value,

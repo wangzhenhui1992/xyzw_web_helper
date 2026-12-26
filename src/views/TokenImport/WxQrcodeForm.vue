@@ -233,6 +233,7 @@ import { ScanError, scanGame } from "@/utils/qrLogin";
 import { getServerList, getTokenId, transformToken } from "@/utils/token";
 
 import {
+  hostedMatch,
   isQrMethod,
   validQrCredentials,
   validQrRole,
@@ -260,9 +261,7 @@ const backend = inject<{
 const enrollIds = ref<string[]>([]);
 const failures = ref<Record<string, string>>({});
 const alreadyHosted = (role: { id: string; roleId: string }) =>
-  backend?.state.value.roles.some(
-    (r) => r.id === role.id || String(r.gameId) === String(role.roleId),
-  );
+  hostedMatch(role, backend?.state.value.roles ?? []);
 function requestPairing() {
   if (!session.value && enrollIds.value.length) backend?.connect();
 }
@@ -543,7 +542,7 @@ const handleImport = async () => {
       if (!session.value || !active || active.signal.aborted) return;
       if (!selected.has(role.id)) continue;
       try {
-        if (alreadyHosted(role)) throw new Error("已托管，请在计划中更新凭据");
+        if (alreadyHosted(role)) continue;
         if (!role.roleId) throw new Error("缺少角色 ID，请重新扫码");
         await authorizeRole(tokenStore, role, true);
         hostedIds.add(role.id);
@@ -553,11 +552,29 @@ const handleImport = async () => {
           error instanceof Error ? error.message : "授权失败，请重试";
       }
     }
+    // An acknowledgement can be lost after the server has already saved
+    // the plan. Reconcile identities before deciding which rows need retry.
+    if (selected.size) await backend?.refresh();
+    if (!session.value || !active || active.signal.aborted) return;
+    let existing = 0;
+    for (const role of batch) {
+      if (!selected.has(role.id) || hostedIds.has(role.id)) continue;
+      const match = alreadyHosted(role);
+      if (!match) {
+        failures.value[role.id] ??= "未确认托管，请重试";
+        continue;
+      }
+      delete failures.value[role.id];
+      existing++;
+    }
+    if (existing)
+      message.info(
+        `已核对 ${existing} 个已托管角色，保留原计划。如需更新托管凭据，请进入托管计划。`,
+      );
     roleList.value = roleList.value.filter(
       (role) => !batch.includes(role) || failures.value[role.id],
     );
     enrollIds.value = enrollIds.value.filter((id) => failures.value[id]);
-    if (selected.size) await backend?.refresh();
     if (enrollIds.value.length) {
       message.warning(
         `已导入，${hosted} 个已开启托管，${enrollIds.value.length} 个待重试`,

@@ -10,8 +10,7 @@ export async function runEvoFight(ctx) {
   const { now, config, plan, battleVersion, inspectOnly, yieldTurn } = ctx;
   const enabled = (id) => plan?.tasks?.includes(id) === true;
   const day = gameDay(now());
-  const lookup = (claim = false) => runEvoTower({ ...ctx, claim });
-  let snapshot = await lookup();
+  let snapshot = await runEvoTower({ ...ctx, claim: false });
   if (!snapshot.tower || inspectOnly || !enabled("evo-fight")) return snapshot;
   const { until } = snapshot;
   const period = Object.values(config.EvoTowerScheduleConf).find(
@@ -48,36 +47,38 @@ export async function runEvoFight(ctx) {
     tower: snapshot.tower,
     until,
   });
+  let supplied = false;
   const refresh = async (claim = false) => {
     guard();
-    const next = await lookup(claim);
+    const next = await runEvoTower({
+      ...ctx,
+      claim,
+      expectedTower: claim ? snapshot.tower : undefined,
+      alreadySupplied: supplied,
+    });
     if (!next.tower || next.until !== until) return false;
     snapshot = next;
     return true;
   };
   const report = () => ctx.onProgress?.(snapshot.tower, result("").reason);
-  let supplied = false;
   try {
     while (true) {
       guard();
       if (snapshot.tower.pending) {
         if (!enabled("evo-tower-rewards")) return result("待领章奖，暂停挑战");
-        const before = snapshot.tower;
-        if (
-          !(await refresh(true)) ||
-          snapshot.status !== "completed" ||
-          snapshot.tower.pending ||
-          snapshot.tower.cleared !== before.cleared
-        )
-          return result("变异塔章奖领取待核实", true);
-        claimed += before.pending;
-        const gain = snapshot.tower.energy - before.energy;
-        if (gain !== 0 && (supplied || gain !== 10))
-          return result("章奖鱼干补给待核实", true);
+        if (!(await refresh(true))) return result("变异塔章奖领取待核实", true);
+        claimed += snapshot.claimed;
+        if (snapshot.status !== "completed" || snapshot.tower.pending)
+          return result(snapshot.reason, true);
         report();
       }
       const before = snapshot.tower;
       if (before.cleared === before.total) return result("已全部通关");
+      if (
+        ctx.maxFights !== undefined &&
+        (!Number.isSafeInteger(ctx.maxFights) || fights >= ctx.maxFights)
+      )
+        return result("已达到本轮挑战上限");
       if (!before.energy) return result("怪异鱼干已用完，等待恢复");
       if (
         !Number.isSafeInteger(battleVersion) ||
@@ -138,6 +139,10 @@ export async function runEvoFight(ctx) {
       fights++;
       if (won) wins++;
       report();
+      if (ctx.afterFight) {
+        guard();
+        await ctx.afterFight(fights);
+      }
     }
   } catch (error) {
     if (!(error instanceof PeriodChanged)) throw error;

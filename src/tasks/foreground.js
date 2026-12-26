@@ -80,7 +80,7 @@ const cancellableOnReturn = new Set([
   "presetteam_getinfo",
   "heart_beat",
 ]);
-export async function handBack(store, id, refresh, remote) {
+export function requireIdle(store, id) {
   if (releasing.has(id)) throw new Error("该角色正在交还，请稍候");
   if (isDailyTaskActive(id) || store.getWebSocketStatus(id) === "connecting")
     throw new Error("该角色正在连接或执行任务，请等待结束后交还");
@@ -92,6 +92,9 @@ export async function handBack(store, id, refresh, remote) {
     client?.sendQueue?.some((task) => !cancellableOnReturn.has(task?.cmd))
   )
     throw new Error("仍在等待游戏回执，请稍后交还");
+}
+export async function handBack(store, id, refresh, remote) {
+  requireIdle(store, id);
   releasing.add(id);
   try {
     const uncertain = campUnverified(id, remote);

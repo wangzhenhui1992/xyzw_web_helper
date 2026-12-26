@@ -610,11 +610,31 @@ test("换证被限流后沿用较晚的队列截止时间，重启不提前重�
   };
   await f.tick(15000);
   assert.equal(f.state().connection.retryAt, until);
+  f.enable();
+  assert.equal(f.state().connection.retryAt, until);
   f.restart();
+  f.enable();
+  assert.equal(f.state().connection.retryAt, until);
   f.block = null;
   await f.tick(344999);
   assert.equal(f.exchanges(), 1);
   await f.tick(1);
   assert.equal(f.exchanges(), 2);
   assert.equal(f.state().connection.state, "online");
+});
+
+test("同一份续期资料重复保存不取消进行中的兑换", async (t) => {
+  const f = await fixture(t);
+  f.enable();
+  await f.tick();
+  const wait = Promise.withResolvers();
+  f.block = () => wait.promise;
+  await f.tick(15000);
+  assert.equal(f.exchanges(), 1);
+  f.enable();
+  wait.resolve();
+  await setImmediate();
+  assert.equal(f.state().connection.state, "online");
+  assert.equal(f.state().renewal.pending, false);
+  assert.equal(f.exchanges(), 1);
 });

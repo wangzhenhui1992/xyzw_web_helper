@@ -5,7 +5,11 @@
         <div class="map-title-item">战场图示</div>
         <div>
           <span>是否进入战场:</span>
-          <n-button text @click="getBattlefieldInfo">
+          <n-button
+            text
+            :loading="joining || war.connecting"
+            @click="getBattlefieldInfo"
+          >
             <span :class="connectionClass">
               {{ isEntireBattlefield ? "已进入战场" : "重新进入战场" }}</span
             >
@@ -55,6 +59,8 @@
         <div class="legion-war-operation-item">
           <n-button
             type="primary"
+            :disabled="!validData || !isEntireBattlefield"
+            :loading="sending"
             @click="sendMessageToLegion"
             style="padding: 12px"
           >
@@ -69,27 +75,24 @@
 <script setup>
 import { useMessage } from "naive-ui";
 
-import { onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useLegionWarStore } from "@/stores/legionWarStore";
 import { useTokenStore } from "@/stores/tokenStore";
-import { getCurrentTimeByFormat } from "@/utils/DateTimeUtils";
 
+import { getCurrentTimeByFormat } from "@/utils/DateTimeUtils";
 import { isSameGameValue } from "@/utils/gameValue.js";
-import {
-  extractValidData,
-  formatPower,
-  HexGraph,
-  typeBg,
-} from "@/utils/legionWar";
-import { XyzwLegionWarWebSocketClient } from "@/utils/xyzwLegionWarWebSocket";
+import { formatPower, HexGraph, typeBg } from "@/utils/legionWar";
 
 const tokenStore = useTokenStore();
 const message = useMessage();
 
-let legionWarWebSocket = null;
-const hint = ref(null);
+const war = useLegionWarStore();
+const joining = ref(false);
+const sending = ref(false);
+const isEntireBattlefield = computed(() => war.isJoined && war.isConnected);
+const validData = computed(() => war.validData);
+let session = null;
 
-//是否进入战场
-const isEntireBattlefield = ref(false);
 const currentDateTime = ref(getCurrentTimeByFormat("yyyy-MM-dd HH:mm:ss"));
 
 const connectionClass = computed(() => {
@@ -113,38 +116,47 @@ const handleChange = function () {
 /**
  * 发送各俱乐部免费复活到俱乐部频道
  */
-const sendMessageToLegion = async function () {
-  const arr = Object.values(validData.value.legionInfo);
-  const messageList = [];
-  for (let i = 0; i < 2; i++) {
-    let message = ``;
-    for (let j = 0; j < 10; j++) {
-      const element = arr[j + i * 10];
-      if (!isSameGameValue(j, 0)) {
-        message += "\n";
-      }
-      message += `${element.name}:剩${150 - element.reviveCount}`;
-    }
-    messageList.push(message);
-  }
 
-  const tokenId = tokenStore.selectedToken.id;
-  const sendInterval = 1500;
-  for (let i = 0; i < messageList.length; i++) {
-    // 等待间隔时间
-    await new Promise((resolve) => setTimeout(resolve, sendInterval));
-    // 发送当前消息
-    try {
-      await tokenStore.sendMessageToLegion(tokenId, messageList[i]);
-    } catch (error) {
-      // 可选：失败后重试1次
-      if (error.message.includes("频繁")) {
-        await new Promise((resolve) => setTimeout(resolve, sendInterval * 2));
-        await tokenStore.sendMessageToLegion(tokenId, messageList[i]);
+async function sendMessageToLegion() {
+  if (
+    sending.value ||
+    !validData.value ||
+    !isEntireBattlefield.value ||
+    !session
+  )
+    return;
+  const current = session;
+  const { tokenId, signal } = current;
+  const groups = Object.values(validData.value.legionInfo);
+  const canSend = () =>
+    !signal.aborted &&
+    isEntireBattlefield.value &&
+    tokenStore.selectedToken?.id === tokenId &&
+    war.validData;
+  sending.value = true;
+  try {
+    for (let start = 0; start < groups.length; start += 10) {
+      const text = groups
+        .slice(start, start + 10)
+        .map((club) => `${club.name}:剩${150 - club.reviveCount}`)
+        .join("\n");
+      await wait(1500, signal);
+      if (!canSend()) return;
+      try {
+        await tokenStore.sendMessageToLegion(tokenId, text);
+      } catch (error) {
+        if (!error.message.includes("频繁")) throw error;
+        await wait(3000, signal);
+        if (!canSend()) return;
+        await tokenStore.sendMessageToLegion(tokenId, text);
       }
     }
+  } catch {
+    if (!signal.aborted) message.warning("发送未完成，请在战队频道核对");
+  } finally {
+    if (session === current) sending.value = false;
   }
-};
+}
 
 const legionWarMapDom = ref(null);
 let ctx = null;
@@ -159,9 +171,6 @@ const arr = Array.from({ length: 41 }, () =>
 );
 //记录左侧绘制后最大点
 const leftMaxPoint = [0, 0];
-let validData = ref(null);
-
-const result = ref(null);
 
 const drawHexagon = (x, y, color) => {
   ctx.beginPath();
@@ -210,11 +219,6 @@ const drawCanvasLeft = (mouseX = 0, mouseY = 0, type = "") => {
   const graph = HexGraph.getInstance();
   //删除所有结点
   graph.removeAllNode();
-  //提取result.value中的数据
-  validData.value = extractValidData(
-    result.value,
-    isOccupyOrDistribution.value,
-  );
   if (validData.value) {
     graph.addNodeList(
       Object.values(validData.value.buildingData).map((item) => {
@@ -732,142 +736,125 @@ function resizeAndRedraw(canvas) {
   drawCanvasContent();
 }
 
-const connectWebSocket = () => {
-  if (!tokenStore.selectedToken) {
-    message.warning("请先选择一个Token");
-    router.push("/tokens");
-    return;
-  }
-
-  try {
-    const tokenId = tokenStore.selectedToken.id;
-    const token = tokenStore.selectedToken.token;
-
-    // 使用 tokenStore 的 WebSocket 连接管理
-    tokenStore.createWebSocketConnection(tokenId, token);
-    message.info("正在建立 WebSocket 连接...");
-
-    // 等待连接建立
-    setTimeout(async () => {
-      const status = tokenStore.getWebSocketStatus(tokenId);
-      if (status === "connected") {
-        message.success("WebSocket 连接成功");
-
-        const getbattlefield = await tokenStore.sendMessageWithPromise(
-          tokenId,
-          "legion_getbattlefield",
-          {},
-          10000,
-        );
-        fetchBattleRecords1(getbattlefield);
-      }
-    }, 2000);
-  } catch (error) {
-    console.error("WebSocket连接失败:", error);
-    message.error("WebSocket连接失败");
-  }
-};
-
-/**
- * 建立盐场连接请求与处理
- */
-const fetchBattleRecords1 = async (getbattlefield) => {
-  if (tokenStore.selectedToken) {
-    const tokenId = tokenStore.selectedToken.id;
-    const status = tokenStore.getWebSocketStatus(tokenStore.selectedToken.id);
-    if (status !== "connected") {
-      connectWebSocket();
-      return;
+function wait(ms, signal) {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", cancel);
+      resolve();
+    }, ms);
+    function cancel() {
+      clearTimeout(timer);
+      reject(signal.reason);
     }
-    const baseWsUrl =
-      "wss://xxz-xyzw-new.hortorgames.com/agent" +
-      `?p=${encodeURIComponent(tokenStore.selectedToken.token)}&e=x&sid2=${getbattlefield?.info.sid}&lang=chinese&sid2=${getbattlefield?.info.sid}`;
-    hint.value = getbattlefield?.info.battlefieldId;
-    legionWarWebSocket = new XyzwLegionWarWebSocketClient({
-      url: baseWsUrl,
-      utils: null,
-      hint: hint.value,
-      heartbeatMs: 5000,
-    });
-
-    legionWarWebSocket.onConnect = async () => {
-      try {
-        setTimeout(() => {
-          isEntireBattlefield.value = true;
-          legionWarWebSocket.send("war_enterbattlefield", {
-            battlefieldId: hint.value,
-            useGzip: true,
-          });
-        }, 5000);
-      } catch (error) {
-        console.error(`初始请求盐场信息失败 [${tokenId}]`, error);
-      }
-    };
-    // 10. 设置消息监听
-    legionWarWebSocket.setMessageListener((message) => {
-      const cmd = message?.cmd || "unknown";
-      if (cmd.includes("war_getbattlefieldinfo")) {
-        console.log(message.rawData);
-        result.value = message?.rawData;
-        resizeAndRedraw(legionWarMapDom.value);
-      }
-    });
-    legionWarWebSocket.onDisconnect = (event) => {
-      console.log(event);
-    };
-
-    legionWarWebSocket.onError = (error) => {
-      console.log(error);
-    };
-
-    // 11. 初始化连接
-    legionWarWebSocket.init();
-  }
-};
-
-/**
- * 获取战场信息
- */
-const getBattlefieldInfo = async () => {
-  if (isEntireBattlefield.value) {
-    legionWarWebSocket.send("war_getbattlefieldinfo", {
-      battlefieldId: hint.value,
-    });
-    currentDateTime.value = getCurrentTimeByFormat("");
-  } else {
-    message.error("暂未进入战场,请稍后");
-  }
-};
-
-onMounted(() => {
-  fetchBattleRecords1();
-  const canvas = legionWarMapDom.value;
-  ctx = canvas.getContext("2d");
-
-  resizeHandler = () => resizeAndRedraw(canvas);
-  resizeHandler(); // 初始化
-  //增加鼠标移动事件
-  // canvas.addEventListener('mousemove', (e) => {
-  //   const rect = canvas.getBoundingClientRect();
-  //   const mouseX = e.clientX - rect.left;
-  //   const mouseY = e.clientY - rect.top;
-  //   ctx.font="12px Arial";
-  //   ctx.fillStyle = "rgb(0,0,0)";
-  //   drawCanvasContent(mouseX,mouseY,'mousemove')
-  // });
-  //增加点击事件
-  canvas.addEventListener("click", (e) => {
-    const rect = canvas.getBoundingClientRect();
-    const mouseX = e.clientX - rect.left;
-    const mouseY = e.clientY - rect.top;
-    ctx.font = "12px Arial";
-    ctx.fillStyle = "rgb(0,0,0)";
-    drawCanvasContent(mouseX, mouseY, "click");
+    signal.addEventListener("abort", cancel, { once: true });
   });
-  window.addEventListener("resize", resizeHandler);
+}
+
+function closeOwnedClient({ tokenId, client }) {
+  if (
+    client &&
+    client === tokenStore.getWebSocketClient(tokenId) &&
+    !tokenStore.isKeptOnline(tokenId)
+  )
+    tokenStore.closeWebSocketConnection(tokenId);
+}
+
+function leave() {
+  if (!session) return;
+  const previous = session;
+  session = null;
+  previous.controller.abort();
+  if (previous.subscribed) war.disconnect(false, { immediate: true });
+  closeOwnedClient(previous);
+  joining.value = sending.value = false;
+}
+
+async function enter() {
+  if (joining.value) return;
+  leave();
+  const token = tokenStore.selectedToken;
+  if (!token) return message.warning("请先选择角色");
+  const tokenId = token.id;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const current = { tokenId, controller, signal };
+  session = current;
+  joining.value = true;
+  try {
+    const status = () => tokenStore.getWebSocketStatus(tokenId);
+    if (
+      !["connected", "connecting"].includes(status()) &&
+      !tokenStore.reconnectState(tokenId)
+    ) {
+      current.client = await tokenStore.createWebSocketConnection(
+        tokenId,
+        token.token,
+        token.wsUrl,
+      );
+      if (signal.aborted) return closeOwnedClient(current);
+    }
+    for (
+      let i = 0;
+      i < 75 &&
+      (status() === "connecting" || tokenStore.reconnectState(tokenId));
+      i++
+    ) {
+      await wait(200, signal);
+    }
+    if (status() !== "connected") throw new Error("主连接尚未就绪，请重新进入");
+    signal.throwIfAborted();
+    // The salt store requests and validates the battlefield on the primary
+    // connection, whether we created that connection or borrowed it.
+    current.subscribed = true;
+    await war.connect(undefined, { details: false });
+  } catch (error) {
+    if (signal.aborted) return;
+    // Failed connect() already rolled back its own subscriber.
+    current.subscribed = false;
+    message.error(error.message || "连接盐场失败，请重新进入");
+    leave();
+  } finally {
+    if (session === current) joining.value = false;
+  }
+}
+
+function getBattlefieldInfo() {
+  if (!isEntireBattlefield.value) return enter();
+  war.refreshData();
+}
+
+watch(
+  () => tokenStore.selectedToken?.id,
+  () => {
+    leave();
+    if (ctx && tokenStore.selectedToken) void enter();
+  },
+  { flush: "sync" },
+);
+watch(validData, (data) => {
+  if (data)
+    currentDateTime.value = getCurrentTimeByFormat("yyyy-MM-dd HH:mm:ss");
+  if (ctx && legionWarMapDom.value) resizeAndRedraw(legionWarMapDom.value);
 });
 
-onUnmounted(() => {
+function drawClick(e) {
+  const rect = legionWarMapDom.value.getBoundingClientRect();
+  drawCanvasContent(e.clientX - rect.left, e.clientY - rect.top, "click");
+}
+onMounted(() => {
+  const canvas = legionWarMapDom.value;
+  ctx = canvas.getContext("2d");
+  resizeHandler = () => resizeAndRedraw(canvas);
+  resizeHandler();
+  canvas.addEventListener("click", drawClick);
+  window.addEventListener("resize", resizeHandler);
+  void enter();
+});
+
+onBeforeUnmount(() => {
+  leave();
+  legionWarMapDom.value?.removeEventListener("click", drawClick);
   window.removeEventListener("resize", resizeHandler);
 });
 </script>

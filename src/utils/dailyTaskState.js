@@ -415,40 +415,72 @@ export function getDailyTaskStates(role, config) {
   });
 }
 
-/**
- * Read the first three daily arena fights using the official free-attempt counter.
- * Complete server maps may omit unused counters; missing maps remain unknown.
- * @param {object} role Fresh role_getroleinfo snapshot with server dailyTime.
- * @returns {object|null} Confirmed progress toward three fights, or unknown state.
- */
-export function getDailyArenaState(role) {
-  const dailyTime = role?.dailyTask?.dailyTime;
-  const statistics = role?.statistics;
-  const timestamps = role?.statisticsTime;
+// The server may omit an unused counter from both maps. A lone count or
+// timestamp cannot establish either the game day or the remaining free uses.
+function dailyCounter(role, key) {
+  const day = role?.dailyTask?.dailyTime;
+  const counts = role?.statistics;
+  const times = role?.statisticsTime;
   if (
-    !Number.isFinite(dailyTime) ||
-    dailyTime <= 0 ||
-    !statistics ||
-    typeof statistics !== "object" ||
-    Array.isArray(statistics) ||
-    !timestamps ||
-    typeof timestamps !== "object" ||
-    Array.isArray(timestamps)
+    !Number.isSafeInteger(day) ||
+    day <= 0 ||
+    [counts, times].some(
+      (map) => !map || typeof map !== "object" || Array.isArray(map),
+    )
   )
     return null;
-
-  const key = "area:arena:last";
-  const stamp = Object.hasOwn(timestamps, key) ? timestamps[key] : 0;
-  const count = Object.hasOwn(statistics, key) ? statistics[key] : 0;
+  if (!Object.hasOwn(counts, key) && !Object.hasOwn(times, key)) return 0;
+  const count = counts[key];
+  const stamp = times[key];
   if (
-    !Number.isFinite(stamp) ||
+    !Number.isSafeInteger(count) ||
+    count < 0 ||
+    !Number.isSafeInteger(stamp) ||
     stamp < 0 ||
-    stamp >= dailyTime + 86400 ||
-    !Number.isInteger(count) ||
-    count < 0
+    stamp >= day + 86400 ||
+    (stamp === 0 && count !== 0)
   )
     return null;
-  const progress = stamp >= dailyTime ? Math.min(count, 3) : 0;
+  return stamp >= day ? count : 0;
+}
+
+// Compare the uncapped count after a write. Display progress alone would
+// turn a jump from 2 to 4 into a successful third free use.
+export function confirmedFreeUse(role, key, before) {
+  return (
+    Number.isInteger(before) &&
+    before >= 0 &&
+    before < 3 &&
+    dailyCounter(role, key) === before + 1
+  );
+}
+
+export function dailySignInStatus(role, now) {
+  const reward = role?.signInReward;
+  const day = role?.dailyTask?.dailyTime;
+  if (
+    !reward ||
+    typeof reward !== "object" ||
+    Array.isArray(reward) ||
+    !Number.isSafeInteger(day) ||
+    day <= 0
+  )
+    return null;
+  const stamp = reward.lastClaimTime;
+  if (
+    !Number.isSafeInteger(stamp) ||
+    stamp < 0 ||
+    stamp * 1000 > now ||
+    stamp >= day + 86400
+  )
+    return null;
+  return stamp >= day ? "已签到" : "待签到";
+}
+
+export function getDailyArenaState(role) {
+  const count = dailyCounter(role, "area:arena:last");
+  if (count === null) return null;
+  const progress = Math.min(count, 3);
   return {
     progress,
     required: 3,
@@ -469,27 +501,14 @@ export function getDailyGenieState(role, config) {
     return null;
   if (role.levelId < required) return { unlocked: false };
   const dailyTime = role?.dailyTask?.dailyTime;
-  const statistics = role?.statistics;
   const timestamps = role?.statisticsTime;
-  if (
-    !Number.isFinite(dailyTime) ||
-    dailyTime <= 0 ||
-    !statistics ||
-    typeof statistics !== "object" ||
-    Array.isArray(statistics) ||
-    !timestamps ||
-    typeof timestamps !== "object" ||
-    Array.isArray(timestamps)
-  )
-    return null;
+  const count = dailyCounter(role, "genie:sweep:buy");
+  if (count === null) return null;
 
   const genieIds = [1, 2, 3, 4];
   const dayOfWeek = new Date((dailyTime + 8 * 60 * 60) * 1000).getUTCDay();
   if (dayOfWeek === 1) genieIds.push(5);
-  const keys = [
-    "genie:sweep:buy",
-    ...genieIds.map((id) => `genie:daily:free:${id}`),
-  ];
+  const keys = genieIds.map((id) => `genie:daily:free:${id}`);
   if (
     keys.some(
       (key) =>
@@ -498,12 +517,9 @@ export function getDailyGenieState(role, config) {
     )
   )
     return null;
-  const count = statistics["genie:sweep:buy"] ?? 0;
-  if (!Number.isInteger(count) || count < 0) return null;
   return {
     unlocked: true,
-    claimedTickets:
-      timestamps["genie:sweep:buy"] >= dailyTime ? Math.min(count, 3) : 0,
+    claimedTickets: Math.min(count, 3),
     freeSweeps:
       role.genie &&
       typeof role.genie === "object" &&

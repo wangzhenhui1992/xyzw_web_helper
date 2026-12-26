@@ -26,6 +26,7 @@ export const useLegionWarStore = defineStore("legionWar", () => {
   // 引用计数，用于管理连接生命周期
   const subscriberCount = ref(0);
   let disconnectTimer = null;
+  let joinTimer = null;
 
   // WebSocket 实例
   let legionWarWebSocket = null;
@@ -36,10 +37,10 @@ export const useLegionWarStore = defineStore("legionWar", () => {
   // 但为了方便，我们可以返回 Promise，组件 catch 错误显示。
 
   // 连接 WebSocket
-  const connect = async (fieldInfo) => {
+  const connect = async (fieldInfo, { details = !fieldInfo } = {}) => {
     subscriberCount.value++;
     // 匹配页只取一份战场名单，俱乐部资料由匹配页逐家查询。
-    if (!fieldInfo) needsDetails = true;
+    if (details) needsDetails = true;
 
     // 如果有待执行的断开操作，取消它
     if (disconnectTimer) {
@@ -57,7 +58,7 @@ export const useLegionWarStore = defineStore("legionWar", () => {
       // 已经连接，如果还没进入战场（可能是之前的连接还在但状态不对），尝试重新进入
       if (!isJoined.value && !connecting.value) {
         tryJoinBattlefield();
-      } else if (!fieldInfo && !loadingDetails && validData.value) {
+      } else if (details && !loadingDetails && validData.value) {
         loadDetails(validData.value.legionInfo, controller.signal);
       }
       return;
@@ -85,18 +86,21 @@ export const useLegionWarStore = defineStore("legionWar", () => {
             "legion_getbattlefield",
           )
         )?.info;
-      if (!info) {
-        throw new Error("无法获取战场信息");
+      if (signal.aborted || tokenId !== tokenStore.selectedToken?.id) return;
+      if (
+        !/^[1-9]\d*$/.test(String(info?.sid)) ||
+        !/^[1-9]\d*$/.test(String(info?.battlefieldId))
+      ) {
+        throw new Error("战场信息不完整，请稍后重新进入");
       }
-
       battlefieldId.value = info.battlefieldId;
+      validData.value = null;
 
       // 2. 构建 WS URL
       const baseWsUrl =
         "wss://xxz-xyzw-new.hortorgames.com/agent" +
-        `?p=${encodeURIComponent(tokenStore.selectedToken.token)}` +
-        `&e=x&sid2=${info.sid}&lang=chinese` +
-        `&sid2=${info.sid}`;
+        `?p=${encodeURIComponent(tokenStore.wsConnections[tokenId]?.actualToken ?? tokenStore.selectedToken.token)}` +
+        `&e=x&sid2=${info.sid}&lang=chinese`;
 
       // 3. 建立连接
       legionWarWebSocket = new XyzwLegionWarWebSocketClient({
@@ -113,8 +117,9 @@ export const useLegionWarStore = defineStore("legionWar", () => {
         connecting.value = false;
 
         // 延迟发送进入战场指令
-        setTimeout(() => {
-          if (!signal.aborted) tryJoinBattlefield();
+        joinTimer = setTimeout(() => {
+          if (!signal.aborted && subscriberCount.value && !isJoined.value)
+            tryJoinBattlefield();
         }, 1000);
       };
 
@@ -143,32 +148,15 @@ export const useLegionWarStore = defineStore("legionWar", () => {
         }
       });
 
-      legionWarWebSocket.onDisconnect = (event) => {
-        if (signal.aborted) return;
-        controller.abort();
-        loadingDetails = false;
-        console.log("战场WebSocket断开", event);
-        isConnected.value = false;
-        isJoined.value = false;
-        connecting.value = false;
-        // 不清除 validData，以便在断开后仍能看到最后的数据？或者清除？
-        // 原组件中没有清除 validData (Map)，但 Statistics 组件也没有清除。
-        // 为了体验，断开后保留最后数据比较好。
+      const closed = () => {
+        if (!signal.aborted) performDisconnect();
       };
-
-      legionWarWebSocket.onError = (error) => {
-        if (signal.aborted) return;
-        console.error("战场WebSocket错误", error);
-        isConnected.value = false;
-        isJoined.value = false;
-        connecting.value = false;
-      };
-
+      legionWarWebSocket.onDisconnect = closed;
+      legionWarWebSocket.onError = closed;
       legionWarWebSocket.init();
     } catch (error) {
       if (signal.aborted) return;
-      console.error("连接失败:", error);
-      connecting.value = false;
+      performDisconnect();
       subscriberCount.value--; // 连接失败，回滚计数
       throw error;
     }
@@ -187,7 +175,7 @@ export const useLegionWarStore = defineStore("legionWar", () => {
     }
   };
 
-  const disconnect = (force = false) => {
+  const disconnect = (force = false, { immediate = false } = {}) => {
     if (subscriberCount.value > 0) {
       subscriberCount.value--;
     }
@@ -197,6 +185,7 @@ export const useLegionWarStore = defineStore("legionWar", () => {
       subscriberCount.value = 0;
       performDisconnect();
     } else if (subscriberCount.value <= 0) {
+      if (immediate) return performDisconnect();
       // 延迟断开，防止页面切换时频繁断连
       if (disconnectTimer) clearTimeout(disconnectTimer);
 
@@ -209,6 +198,9 @@ export const useLegionWarStore = defineStore("legionWar", () => {
   };
 
   const performDisconnect = () => {
+    clearTimeout(disconnectTimer);
+    clearTimeout(joinTimer);
+    joinTimer = null;
     controller.abort();
     loadingDetails = false;
     needsDetails = false;

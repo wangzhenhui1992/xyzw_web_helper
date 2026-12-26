@@ -4,6 +4,7 @@ import { databasePage, persistence } from "../persistence/store.js";
 const remembered = new Set();
 let statusRequest = 0;
 let rebindTimer;
+let mfaVersion = 0;
 export const httpSite =
   databasePage &&
   location.protocol === "http:" &&
@@ -30,6 +31,7 @@ export function accountHeaders() {
 // The database service checks its HttpOnly cookie on every page load.
 export const session = ref(false);
 export function updateMfa(state) {
+  mfaVersion++;
   clearTimeout(rebindTimer);
   account.value.mfa = state;
   const mfa = account.value.mfa;
@@ -50,6 +52,7 @@ export function disconnect() {
 export async function api(action, data = {}, closing = false) {
   if (!loginAvailable) throw new Error("请打开已配置的登录入口");
   const version = noticeVersion;
+  const mfaAtStart = mfaVersion;
   const request = action === "status" ? ++statusRequest : null;
   const body = JSON.stringify(data);
   const res = await fetch(`/api/automation/${action}`, {
@@ -90,6 +93,14 @@ export async function api(action, data = {}, closing = false) {
   if (request === statusRequest) {
     if (version === noticeVersion && session.value && "loginNotice" in payload)
       loginNotice.value = payload.loginNotice;
+    if (
+      session.value &&
+      account.value &&
+      payload.mfa &&
+      mfaAtStart === mfaVersion &&
+      account.value.mfa?.enabled !== payload.mfa.enabled
+    )
+      updateMfa(payload.mfa);
     remembered.clear();
     for (const row of payload.roles) remembered.add(row.id);
   }
@@ -100,7 +111,28 @@ export function knownRole(id) {
 }
 // A page owns its foreground sessions. A duplicated tab must never be able
 // to release this page's lease (sessionStorage can be cloned by window.open).
-const owner = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+const makeOwner = () =>
+  Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+const owner = makeOwner();
+
+// A frame owns a separate lease. Late releases cannot unlock its successor.
+export function gameLease(role) {
+  const frame = makeOwner();
+  const id = role.id;
+  const game = { from: owner, gameId: role.roleId };
+  return {
+    async hold(renew) {
+      if (!databasePage) return;
+      if (!session.value) throw new Error("请先登录账号");
+      const reply = await api("hold", { id, owner: frame, game, renew });
+      if (!reply.window) throw new Error("托管服务需更新，游戏窗口未启动");
+    },
+    async release(uncertain) {
+      if (databasePage && session.value)
+        await api("release", { id, owner: frame, uncertain }, true);
+    },
+  };
+}
 export function roleProof(row) {
   return row.revision == null
     ? { id: row.id }

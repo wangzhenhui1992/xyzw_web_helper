@@ -627,3 +627,56 @@ test("变异塔结算后首次读到旧快照时只补读一次，不重复开�
   assert.equal(f.reads.length, 3);
   assert.equal(f.writes.length, 2);
 });
+
+test("变异塔多章补给逐份核对，按本轮实际领取数报告，前台场次上限保留补给", async () => {
+  const f = fixture();
+  f.ctx.config.EvoTowerReward[3] = { id: 3 };
+  Object.assign(f.tower, { towerId: 23, rewardTowerId: 0, energy: 0 });
+  const write = f.ctx.write;
+  f.ctx.write = async (...args) => {
+    const reply = await write(...args);
+    if (args[0] === "evotower_claimreward") f.tower.energy += 10;
+    return reply;
+  };
+  f.ctx.maxFights = 1;
+  const completed = [];
+  f.ctx.afterFight = async (n) => completed.push(n);
+  const result = await f.run("evo-fight");
+  assert.equal(result.status, "completed");
+  assert.equal(result.tower.energy, 19);
+  assert.deepEqual(completed, [1]);
+  assert.match(result.reason, /领取 2 份章奖/);
+  assert.deepEqual(
+    f.writes.map(([cmd]) => cmd),
+    [
+      "evotower_claimreward",
+      "evotower_claimreward",
+      "evotower_readyfight",
+      "evotower_fight",
+    ],
+  );
+});
+
+test("变异塔补给异常或待领两章中一章在核验前被领，停止后续写入", async () => {
+  for (const action of ["other", "gain"]) {
+    const f = fixture();
+    Object.assign(f.tower, { towerId: 20, rewardTowerId: 0, energy: 0 });
+    const read = f.ctx.read;
+    f.ctx.read = async (...args) => {
+      if (action === "other" && f.reads.length === 1) f.tower.rewardTowerId++;
+      return read(...args);
+    };
+    const write = f.ctx.write;
+    f.ctx.write = async (...args) => {
+      const result = await write(...args);
+      f.tower.energy += 20;
+      return result;
+    };
+    const result = await f.run("evo-fight");
+    assert.equal(result.status, "deferred");
+    assert.doesNotMatch(result.reason, /领取 2 份章奖/);
+    assert.equal(f.writes.length, action === "other" ? 0 : 1);
+    if (action === "gain")
+      assert.match(result.reason, /领取 1 份章奖.*补给待核实/);
+  }
+});

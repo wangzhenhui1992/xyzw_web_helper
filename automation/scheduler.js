@@ -123,6 +123,8 @@ export function createScheduler({
   // Revisions survive a restart but are never reused after reauthorisation.
   db.exec(`CREATE TABLE IF NOT EXISTS foreground(
     id TEXT PRIMARY KEY REFERENCES roles(id) ON DELETE CASCADE, until INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS local_windows(
+      id TEXT PRIMARY KEY,gameId TEXT,owner TEXT NOT NULL,until INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS batch_receipts(
       batchId TEXT NOT NULL, id TEXT NOT NULL, day TEXT NOT NULL, start INTEGER NOT NULL,
       mode TEXT NOT NULL, n INTEGER, error TEXT, PRIMARY KEY(batchId,id));
@@ -141,6 +143,15 @@ export function createScheduler({
   ensureColumn("runs", "batchId", "TEXT");
   ensureColumn("runs", "reviewOf", "INTEGER");
   ensureColumn("foreground", "owner", "TEXT");
+  ensureColumn("foreground", "gameWindow", "INTEGER NOT NULL DEFAULT 0");
+  // Revoking a plan must not unlock a running game. Transfer its short
+  // lease in the same statement that removes the managed role.
+  db.exec(`CREATE TEMP TRIGGER retain_game_window BEFORE DELETE ON roles
+    BEGIN
+      INSERT OR REPLACE INTO local_windows(id,gameId,owner,until)
+        SELECT id,OLD.gameId,owner,until FROM foreground
+        WHERE id=OLD.id AND gameWindow=1;
+    END;`);
   db.exec(
     "UPDATE roles SET revision=hex(randomblob(16)) WHERE revision IS NULL",
   );
@@ -215,6 +226,8 @@ export function createScheduler({
     AND json_extract(results,?) IN ('completed','checked') LIMIT 1`);
   const planning = new Set();
   const jobs = new Map();
+  // Store only the final metadata, never a session or a replayable game job.
+  const pendingFinishes = new Map();
   let closed = false;
   const toConnect = new Set();
   // A service restart must not take a role away from an active browser.
@@ -295,27 +308,75 @@ export function createScheduler({
     return db.prepare("SELECT revision FROM roles WHERE id=?").get(id)
       ?.revision;
   }
-  function hold(id, owner, renew = false) {
-    if (!row(id) && !authorizing.has(id)) return;
+  // Unmanaged roles have no foreground foreign key yet. Keep their short
+  // leases separately so a second tab cannot start hosting an open game.
+  const localWindow = db.prepare(
+    "SELECT * FROM local_windows WHERE (id=? OR gameId=?) AND until>?",
+  );
+  function hold(id, owner, renew = false, game) {
+    const managed = row(id);
+    if (
+      !managed &&
+      !game &&
+      !authorizing.has(id) &&
+      !localWindow.get(id, null, now())
+    )
+      return;
     ensureIdle(id);
     requireValue(
       validOwner(owner) && typeof renew === "boolean",
       "请刷新页面后重新接管",
     );
-    const lease = heldUntil.get(id);
+    const gameId = game?.gameId == null ? null : String(game.gameId);
+    if (game) {
+      requireValue(
+        id.length > 0 &&
+          id.length <= 192 &&
+          validOwner(game.from) &&
+          (!gameId || /^[1-9]\d{0,19}$/.test(gameId)),
+        "请核对游戏角色",
+      );
+      if (
+        gameId &&
+        (managed
+          ? managed.gameId !== gameId
+          : db.prepare("SELECT 1 FROM roles WHERE gameId=?").get(gameId))
+      )
+        throw new PlanConflict("角色与托管记录不一致，请先核对角色");
+    }
+    const lease = managed
+      ? heldUntil.get(id)
+      : localWindow.get(id, gameId, now());
     const held = lease?.until > now();
-    if (held && lease.owner !== owner)
+    if (held && lease.owner !== owner && (renew || lease.owner !== game?.from))
       throw new PlanConflict("其他页面正在操作此角色，请先在原页面交还托管");
     if (renew && !held) throw new PlanConflict("前台接管已结束，请重新连接");
+    if (!managed) {
+      if (!game) return;
+      if (held && (lease.id !== id || (gameId && lease.gameId !== gameId)))
+        throw new PlanConflict("游戏窗口的角色已变化");
+      db.prepare("DELETE FROM local_windows WHERE until<=?").run(now());
+      db.prepare(
+        "INSERT OR REPLACE INTO local_windows(id,gameId,owner,until) VALUES(?,?,?,?)",
+      ).run(id, gameId ?? lease?.gameId ?? null, owner, now() + 90000);
+      return;
+    }
     db.prepare(
-      "INSERT OR REPLACE INTO foreground(id,until,owner) VALUES(?,?,?)",
-    ).run(id, now() + 90000, owner);
+      "INSERT OR REPLACE INTO foreground(id,until,owner,gameWindow) VALUES(?,?,?,?)",
+    ).run(id, now() + 90000, owner, game ? 1 : 0);
     links.release(id);
   }
   function release(id, owner, uncertain = false) {
     requireValue(typeof uncertain === "boolean", "请核对本次交还状态");
     const account = row(id);
-    if (!account) return { ok: true, synced: false };
+    if (!account) {
+      if (validOwner(owner))
+        db.prepare("DELETE FROM local_windows WHERE id=? AND owner=?").run(
+          id,
+          owner,
+        );
+      return { ok: true, synced: false };
+    }
     const lease = heldUntil.get(id);
     if (!validOwner(owner) || lease?.owner !== owner)
       throw new PlanConflict("接管状态已变化，不能交还其他页面的角色");
@@ -368,7 +429,11 @@ export function createScheduler({
           "此角色已托管，请在托管计划中更新凭据",
         );
     }
-    requireValue(!inUse(id), "请断开前台游戏连接，等待接管保护结束");
+    requireValue(
+      !inUse(id) &&
+        !localWindow.get(id, roleId == null ? null : String(roleId), now()),
+      "请断开前台游戏连接，等待接管保护结束",
+    );
     requireValue(!cooling(), "游戏限流中，请在今日进度查看恢复时间");
     const epoch = suspension;
     authorizing.add(id);
@@ -378,6 +443,10 @@ export function createScheduler({
       session = await transport(token);
       const { role } = await session.send("role_getroleinfo");
       const gameId = getIdentity(role);
+      requireValue(
+        !localWindow.get(id, gameId, now()),
+        "请先关闭此角色的游戏窗口",
+      );
       requireValue(!closed && epoch === suspension, "服务已停止或账号已停用");
       const previous = row(id);
       requireValue(
@@ -531,8 +600,8 @@ export function createScheduler({
   function renewal(id, data) {
     requireValue(!authorizing.has(id), "正在核验授权，请稍后再试");
     links.flushFailures();
-    renewals.configure(row(id), data, links.status(id));
-    links.cancelRenewal(id);
+    if (renewals.configure(row(id), data, links.status(id)) !== false)
+      links.cancelRenewal(id);
   }
   function wantsConnection(plan) {
     return plan.keepOnline || (plan.enabled && scheduledToday(plan, now()));
@@ -568,6 +637,7 @@ export function createScheduler({
     links.reset(id);
     db.prepare("DELETE FROM batch_receipts WHERE id=?").run(id);
     db.prepare("DELETE FROM roles WHERE id=?").run(id);
+    pendingFinishes.delete(id);
     reviews.remove(id);
     toConnect.delete(id);
   }
@@ -662,6 +732,7 @@ export function createScheduler({
     uncertain = false,
     review = null,
   ) {
+    flushFinishes();
     const accepted = [];
     const start = now();
     const results = [];
@@ -716,7 +787,7 @@ export function createScheduler({
       throw error;
     }
     for (const job of accepted) jobs.set(job.id, job);
-    void drain();
+    void drain().catch(backgroundError);
     return { batchId, results };
   }
   function enqueue(proof, mode, once = false) {
@@ -754,22 +825,43 @@ export function createScheduler({
     }
     return [...byId.values()];
   }
-  function finish(job, status, note) {
-    if (job.slot && status !== "failed" && !closed && row(job.id)) {
-      for (const slot of job.slot) timetable.record(job.id, slot);
+  function persistFinish({ id, n, slot, status, note, end, expired }) {
+    if (expired) renewals.expired(id);
+    if (slot && status !== "failed" && !closed && row(id)) {
+      for (const item of slot) timetable.record(id, item);
     }
     // A revoke can free a SQLite rowid before a cancelled job unwinds.
     db.prepare("UPDATE runs SET status=?,end=?,note=? WHERE n=? AND id=?").run(
       status,
-      now(),
+      end,
       note,
-      job.n,
-      job.id,
+      n,
+      id,
     );
+  }
+  function flushFinishes() {
+    for (const [id, entry] of pendingFinishes) {
+      persistFinish(entry);
+      pendingFinishes.delete(id);
+    }
+  }
+  function finish({ id, n, slot }, status, note, expired = false) {
+    const entry = { id, n, slot, status, note, end: now(), expired };
+    try {
+      persistFinish(entry);
+    } catch (error) {
+      if (!databaseBusy(error)) throw error;
+      pendingFinishes.set(id, entry);
+      console.warn("托管数据库暂忙，任务已结束，稍后只补存结果");
+    }
+  }
+  function backgroundError(error) {
+    if (closed) return;
+    if (databaseBusy(error)) console.warn("托管数据库暂忙，已推迟本轮调度");
+    else console.error("后台调度异常，请检查托管数据库和执行记录", error?.code);
   }
   async function perform(job) {
     const { id, day, n, mode } = job;
-    const account = row(id);
     job.started = true;
     const check = () =>
       requireValue(
@@ -778,6 +870,7 @@ export function createScheduler({
       );
     try {
       check();
+      const account = row(id);
       db.prepare(
         "UPDATE runs SET status='running',note='读取游戏状态' WHERE n=?",
       ).run(n);
@@ -898,30 +991,31 @@ export function createScheduler({
     } catch (e) {
       if (closed) return;
       onThrottle(e);
-      if (
+      const expired =
         !job.cancelled &&
         !job.persistent &&
         e instanceof ConnectionError &&
-        e.message === expiredLogin
-      )
-        renewals.expired(id);
-      const reason = taskFailure(e);
+        e.message === expiredLogin;
+      const reason = databaseBusy(e)
+        ? "托管数据库暂忙，任务中止，请先同步核对结果"
+        : taskFailure(e);
       finish(
         job,
         job.cancelled ? "stopped" : "failed",
         job.cancelled ? "已停止" : reason,
+        expired,
       );
     } finally {
+      jobs.delete(id);
       if (job.temporaryLink) links.release(id);
       else if (!job.persistent) job.session?.close();
-      jobs.delete(id);
     }
   }
   async function drain() {
     if (active) return;
     active = true;
     try {
-      while (jobs.size && !cooling()) {
+      while (jobs.size && !pendingFinishes.size && !cooling()) {
         const job = jobs.values().next().value;
         job.paused = Promise.withResolvers();
         job.done ??= perform(job);
@@ -970,13 +1064,16 @@ export function createScheduler({
     if (!timetable.ready()) {
       planning.add(id);
       const link = links.current(id);
-      void timetable.refresh().then(() => {
-        planning.delete(id);
-        if (closed || !link || links.current(id) !== link || link.isClosed)
-          return;
-        const fresh = row(id);
-        if (fresh) scheduleDue(fresh);
-      });
+      void timetable
+        .refresh()
+        .then(() => {
+          planning.delete(id);
+          if (closed || !link || links.current(id) !== link || link.isClosed)
+            return;
+          const fresh = row(id);
+          if (fresh) scheduleDue(fresh);
+        })
+        .catch(backgroundError);
       return;
     }
     const { due } = scheduleFor(current, schedule);
@@ -995,35 +1092,39 @@ export function createScheduler({
       if (!account || jobs.has(id) || !eligible(id, JSON.parse(account.plan)))
         continue;
       // A role may have been paused, taken over or revoked while waiting.
-      void links.acquire(account).then((session) => {
-        if (!closed && session && links.current(id) === session)
-          scheduleDue(row(id));
-        fillConnections();
-      });
+      void links
+        .acquire(account)
+        .then((session) => {
+          if (!closed && session && links.current(id) === session)
+            scheduleDue(row(id));
+          fillConnections();
+        })
+        .catch(backgroundError);
     }
   }
   function tick() {
     if (closed) return;
-    const day = gameDay(now());
-    let accounts;
     try {
-      if (pendingCooldown) saveCooldown();
-      links.flushFailures();
-      if (cooling()) return;
-      db.prepare("DELETE FROM spend WHERE day<?").run(day);
-      db.prepare("DELETE FROM runs WHERE start<?").run(now() - 14 * 86400000);
-      db.prepare("DELETE FROM batch_receipts WHERE day<?").run(day);
-      accounts = db
-        .prepare("SELECT id,plan,needsSync FROM roles ORDER BY rowid")
-        .all();
+      dispatchTick();
     } catch (error) {
-      // SQLITE_BUSY before dispatch. The next tick can safely repeat this
-      // maintenance without retrying game commands or consuming task slots.
       if (!databaseBusy(error)) throw error;
-      console.warn("托管数据库暂忙，已推迟本轮调度");
-      return;
+      backgroundError(error);
     }
-    if (jobs.size) void drain();
+  }
+  function dispatchTick() {
+    const day = gameDay(now());
+    flushFinishes();
+    if (pendingCooldown) saveCooldown();
+    links.flushFailures();
+    if (cooling()) return;
+    db.prepare("DELETE FROM local_windows WHERE until<=?").run(now());
+    db.prepare("DELETE FROM spend WHERE day<?").run(day);
+    db.prepare("DELETE FROM runs WHERE start<?").run(now() - 14 * 86400000);
+    db.prepare("DELETE FROM batch_receipts WHERE day<?").run(day);
+    const accounts = db
+      .prepare("SELECT id,plan,needsSync FROM roles ORDER BY rowid")
+      .all();
+    if (jobs.size) void drain().catch(backgroundError);
     for (const account of accounts) {
       const { id } = account;
       if (jobs.has(id)) continue;
@@ -1122,7 +1223,15 @@ export function createScheduler({
     const runs = db
       .prepare("SELECT * FROM runs WHERE day=? ORDER BY n DESC")
       .all(day)
-      .map((r) => ({ ...r, results: JSON.parse(r.results) }));
+      .map((r) => {
+        const pending = pendingFinishes.get(r.id);
+        if (pending?.n === r.n) {
+          r.status = pending.status;
+          r.end = pending.end;
+          r.note = pending.note;
+        }
+        return { ...r, results: JSON.parse(r.results) };
+      });
     return {
       day,
       roles,

@@ -287,7 +287,7 @@ export async function prepareMultiGameLaunch({
     tokens.map(async (token) => {
       let buffer;
       try {
-        buffer = await getArrayBuffer(token.id);
+        buffer = await getArrayBuffer(token.id, token);
       } catch {
         return {
           failure: {

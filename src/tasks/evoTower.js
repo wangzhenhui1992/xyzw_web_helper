@@ -47,9 +47,18 @@ function progress(state, role, period, total) {
   };
 }
 
-// The repository's old battle shortcut supplies an assumed win count. Keep
-// hosted operations restricted to the server's already-cleared chapters.
-export async function runEvoTower({ role, read, write, now, config, claim }) {
+// A challenge round can supply the last verified state. Do not attribute
+// another session's reward, progress or energy change to this round.
+export async function runEvoTower({
+  role,
+  read,
+  write,
+  now,
+  config,
+  claim,
+  expectedTower,
+  alreadySupplied,
+}) {
   const at = now();
   const period = activePeriod(config, at);
   if (period === undefined) return deferred("怪异塔赛程待确认");
@@ -95,8 +104,27 @@ export async function runEvoTower({ role, read, write, now, config, claim }) {
   try {
     let tower = await lookup();
     if (!tower) return deferred("怪异塔进度待确认");
-    const claimed = claim === true ? tower.pending : 0;
-    for (let i = 0; i < claimed; i++) {
+    const gains = [];
+    const done = (status, reason) => ({
+      status,
+      reason,
+      until,
+      tower,
+      claimed: gains.length,
+      gains,
+    });
+    if (
+      expectedTower &&
+      (tower.cleared !== expectedTower.cleared ||
+        tower.pending !== expectedTower.pending ||
+        tower.energy !== expectedTower.energy)
+    )
+      return done("deferred", "领取前变异塔进度已变化，已暂停");
+    for (
+      let remaining = claim === true ? tower.pending : 0;
+      remaining > 0;
+      remaining--
+    ) {
       await write("evotower_claimreward", {}, guard);
       const after = await lookup();
       if (
@@ -104,13 +132,18 @@ export async function runEvoTower({ role, read, write, now, config, claim }) {
         after.cleared !== tower.cleared ||
         after.pending !== tower.pending - 1
       )
-        return deferred("怪异塔章奖回读未确认");
+        return done("deferred", "怪异塔章奖回读未确认");
+      const gain = after.energy - tower.energy;
+      gains.push(gain);
       tower = after;
+      if (gain !== 0 && (gain !== 10 || alreadySupplied))
+        return done("deferred", "章奖鱼干补给待核实");
     }
+    const claimed = gains.length;
     const reason = claimed
       ? `已核实领取 ${claimed} 份章奖`
       : `已过 ${tower.cleared} 层 · 待领 ${tower.pending} 章`;
-    return { status: claimed ? "completed" : "skipped", reason, until, tower };
+    return done(claimed ? "completed" : "skipped", reason);
   } catch (error) {
     if (!(error instanceof PeriodChanged)) throw error;
     return deferred("怪异塔赛期或游戏日已变化");

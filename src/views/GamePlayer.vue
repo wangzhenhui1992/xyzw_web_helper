@@ -3,15 +3,26 @@
     <button class="back-btn" @click="goBack">← 返回</button>
 
     <div class="iframe-wrapper">
-      <iframe :src="gameSrc" class="game-iframe" allow="fullscreen; autoplay" />
+      <GameWindow :id="id">
+        <iframe
+          :src="gameSrc"
+          class="game-iframe"
+          allow="fullscreen; autoplay"
+        />
+      </GameWindow>
     </div>
   </div>
 </template>
 
 <script setup>
+import { onUnmounted } from "vue";
 import { useRouter } from "vue-router";
+import GameWindow from "@/components/Common/GameWindow.vue";
+import { launchStorage } from "@/persistence/temporary";
 
 const router = useRouter();
+const id = launchStorage.getItem("current_bin_id") ?? undefined;
+onUnmounted(() => launchStorage.clear());
 
 const gameSrc = `${import.meta.env.BASE_URL}game/index.html`;
 
